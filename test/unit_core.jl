@@ -1404,7 +1404,7 @@ end
     function flags(crit, p, cand)
         mood  = MOOD(EPD2(), crit)
         range = HyperCloudCore._global_range(crit, U, N)
-        return HyperCloudCore._criterion_flags(mood, muscl, p, U[p], pg.neighbor.ranges[p], cand, pg, U, range)
+        return HyperCloudCore._criterion_flags(mood, muscl, p, U[p], pg.neighbor.ranges[p], cand, pg, U, range, nothing)
     end
     local_extrema(p, m) = extrema(U[k][m] for k in (p, (pg.neighbor.indices[s] for s in pg.neighbor.ranges[p])...))
 
@@ -1498,6 +1498,141 @@ end
         c0_ = build_mood_criterion(Val(:U2), Dict{Symbol, Any}(:delta_relax => 1e-4), ctx)
         @test c0_.plateau == HyperCloudCore.U2_PLATEAU_DEFAULT == MOODu2(δ).plateau && c0_.ratio == 0.5 == MOODu2(δ).ratio
         @test HyperCloudCore._global_range(MOODu2(δ; plateau = 0), U, N) === nothing   # plateau off: no reduction
+    end
+end
+
+# An equation for the criterion tests: the non-advective rate is |∂_x U| of each component, the scale 1
+struct _U3TestEq end
+HyperCloudCore.nonadvective_rate(::_U3TestEq, U::State, G) = abs.(G[1])
+HyperCloudCore.state_scale(::_U3TestEq, U::State) = one.(U)
+
+@testset "MOODu3: tolerance, smooth extrema and jumps (2-D)" begin
+    # The lattice of the MOODu2 tests with hand-set states; MOODu3 reads the first derivatives of the cached coefficients
+    # (the tolerance) and nothing of the curvatures (its smooth-extremum test takes second differences of the states)
+    n    = 20
+    dx   = 1 / n
+    geom = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); is_periodic = true)
+    pg   = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(1.0, 2.5dx), 2)
+    N    = pg.meta.N
+    muscl = MUSCL(Float64, 2, 2, 2, NoLimiter(), RusanovFlux())
+    update_size!(muscl, N)
+    fill!(pg.core.particle_orders, 2)
+    pos(i) = pg.core.positions[i]
+    nearest(c) = argmin(i -> sum(abs2, pos(i) - Space{2, Float64}(c)), 1:N)
+    function set_fields!(f1, f2; gx = x -> (0.0, 0.0))
+        for i in 1:N
+            x = pos(i)
+            pg.rhos[i] = State{2, Float64}(f1(x), f2(x))
+            muscl.gradients[i] = SVector{2, State{2, Float64}}(State{2, Float64}(gx(x)...), zero(State{2, Float64}))
+        end
+    end
+    U = pg.rhos
+    function flags(crit, p, cand; eq = nothing, dt = nothing)
+        mood = MOOD(EPD2(), crit)
+        aux  = HyperCloudCore._mood_aux(crit, U, pg, dt)
+        return HyperCloudCore._criterion_flags(mood, muscl, p, U[p], pg.neighbor.ranges[p], cand, pg, U, aux, eq)
+    end
+    local_extrema(p, m) = extrema(U[k][m] for k in (p, (pg.neighbor.indices[s] for s in pg.neighbor.ranges[p])...))
+    c0 = (0.5, 0.5)
+    gauss(x) = exp(-((x[1] - c0[1])^2 + (x[2] - c0[2])^2) / 0.1)
+    δ = 1e-8
+
+    @testset "Smooth extremum, at order 2 and by any amount" begin
+        set_fields!(x -> 1 - 0.5 * gauss(x), x -> sin(2π * x[1]))
+        p = nearest(c0)
+        lo1, _ = local_extrema(p, 1)
+        @test flags(MOODu3(δ), p, State{2, Float64}(lo1 - 10δ, U[p][2])) == false
+        @test flags(MOODu3(δ), p, State{2, Float64}(lo1 - 1e-2, U[p][2])) == false      # a smooth minimum may deepen
+        @test flags(MOODu1(δ), p, State{2, Float64}(lo1 - 10δ, U[p][2])) == true         # the plain DMP flags it
+        @test flags(MOODu3(δ; ratio = -1), p, State{2, Float64}(lo1 - 10δ, U[p][2])) == true   # override off
+        # the same undershoot of component 2 at its inflection line (the second differences change sign): flagged
+        lo2, _ = local_extrema(p, 2)
+        @test flags(MOODu3(δ), p, State{2, Float64}(U[p][1], lo2 - 10δ)) == true
+        # inside the range nothing is flagged; below `d` neither
+        @test flags(MOODu3(δ), p, U[p]) == false
+        @test flags(MOODu3(δ), p, State{2, Float64}(lo1 - δ / 2, U[p][2])) == false
+    end
+
+    @testset "A jump and its corner are flagged" begin
+        set_fields!(x -> x[1] < 0.5 ? 0.0 : 1.0, x -> 0.0)
+        for c in ((0.5 - dx, 0.5), (0.5 + dx, 0.5))                                     # below the jump, on its upper corner
+            p = nearest(c)
+            _, hi = local_extrema(p, 1)
+            for crit in (MOODu3(δ), MOODu3(δ; ratio = 0))                                # (the sign of the second differences changes)
+                @test flags(crit, p, State{2, Float64}(hi + 1e-3, 0.0)) == true
+            end
+        end
+        # a stencil that does not reach the jump is exactly constant: never flagged (the guard of MOODu1)
+        p = nearest((0.5 + 2dx, 0.5))
+        @test local_extrema(p, 1) == (1.0, 1.0) && flags(MOODu3(δ), p, State{2, Float64}(1 + 1e-3, 0.0)) == false
+    end
+
+    @testset "Tolerance: the non-advective rate, its gate and its cap" begin
+        # a grid-scale ripple (no smooth extremum: its second differences alternate) with a prescribed gradient 0.3
+        ripple(x) = 1 + 1e-3 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3)
+        set_fields!(ripple, x -> 0.0; gx = x -> (0.3, 0.0))
+        p = nearest((0.31, 0.37))
+        _, hi = local_extrema(p, 1)
+        eq, dt = _U3TestEq(), 1e-3
+        crit = MOODu3(δ; tolerance = 0.3, gate = 8)
+        cap  = 0.3 * pg.meta.N_interior^(-3 / 4)                                        # N^(−3/(2D)) = 3.4e-3
+        @test HyperCloudCore._mood_aux(crit, U, pg, dt) == (8 * dt, cap)
+        @test cap > 8 * dt * 0.3 == 2.4e-3                                               # the gate decides here
+        @test flags(crit, p, State{2, Float64}(hi + 2e-3, 0.0); eq, dt) == false        # within gate · Δt · |N|
+        @test flags(crit, p, State{2, Float64}(hi + 3e-3, 0.0); eq, dt) == true         # beyond it
+        @test flags(crit, p, State{2, Float64}(hi + 2e-3, 0.0); eq, dt = 10dt) == false # a longer step: the cap decides
+        @test flags(crit, p, State{2, Float64}(hi + 3e-3, 0.0); eq, dt = 10dt) == false
+        @test flags(crit, p, State{2, Float64}(hi + 4e-3, 0.0); eq, dt = 10dt) == true
+        # without the step or the equation (the plain functor), with gate or tolerance 0: strict
+        @test flags(crit, p, State{2, Float64}(hi + 2e-3, 0.0)) == true
+        @test MOOD(EPD2(), crit)(muscl, p, U[p], pg.neighbor.ranges[p], State{2, Float64}(hi + 2e-3, 0.0), pg, U) == true
+        @test flags(crit, p, State{2, Float64}(hi + 2e-3, 0.0); eq = nothing, dt) == true   # default rate: zero
+        @test flags(MOODu3(δ; gate = 0), p, State{2, Float64}(hi + 2e-3, 0.0); eq, dt) == true
+        @test flags(MOODu3(δ; tolerance = 0), p, State{2, Float64}(hi + 2e-3, 0.0); eq, dt) == true
+        @test HyperCloudCore._mood_aux(MOODu3(δ; gate = 0), U, pg, dt) === nothing
+        @test HyperCloudCore._mood_aux(crit, U, pg, nothing) === nothing
+        # where the state is only transported (zero gradient of the rate's terms: a contact), the criterion is strict
+        set_fields!(ripple, x -> 0.0)
+        @test flags(crit, p, State{2, Float64}(hi + 2e-3, 0.0); eq, dt) == true
+        # an interpolator without cached gradients: no tolerance
+        set_fields!(ripple, x -> 0.0; gx = x -> (0.3, 0.0))
+        aux = HyperCloudCore._mood_aux(crit, U, pg, dt)
+        @test HyperCloudCore._criterion_flags(MOOD(EPD2(), crit), CentralDivergence(Float64, 2, 2, 2), p, U[p], pg.neighbor.ranges[p],
+                                              State{2, Float64}(hi + 2e-3, 0.0), pg, U, aux, eq) == true
+    end
+
+    @testset "Round-off of the state is not a violation" begin
+        set_fields!(x -> 1 + 1e-3 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3), x -> 0.0)
+        p = nearest((0.31, 0.37))
+        _, hi = local_extrema(p, 1)
+        @test flags(MOODu3(0.0), p, State{2, Float64}(hi + 4 * eps(hi), 0.0)) == false
+        @test flags(MOODu3(0.0), p, State{2, Float64}(hi + 100 * eps(hi), 0.0)) == true
+        @test flags(MOODu1(0.0), p, State{2, Float64}(hi + 4 * eps(hi), 0.0)) == true    # (the plain DMP with δ = 0 flags it)
+    end
+
+    @testset "Float32: no Float64 arithmetic" begin
+        pg32 = make_pg_1d(20; T = Float32)
+        g32  = MUSCL(Float32, 1, 1, 2, NoLimiter(), RusanovFlux())
+        c32  = MOODu3(1f-4)
+        U32  = pg32.rhos
+        aux  = HyperCloudCore._mood_aux(c32, U32, pg32, 1f-3)
+        @test aux isa Tuple{Float32, Float32}
+        argt = (typeof(c32), typeof(g32), Int, eltype(U32), typeof(pg32.neighbor.ranges[1]), eltype(U32), typeof(pg32),
+                typeof(U32), typeof(aux), _U3TestEq)
+        ci, rt = only(code_typed(HyperCloudCore._u3_fails, argt))
+        @test rt === Bool
+        @test !any(t -> Core.Compiler.widenconst(t) === Float64, ci.ssavaluetypes)
+    end
+
+    @testset "Builder and defaults" begin
+        ctx = Dict{Symbol, Any}(:T => Float64, :Grid => pg)
+        c = build_mood_criterion(Val(:U3), Dict{Symbol, Any}(:delta_relax => 1e-4, :tolerance => 0.1, :gate => 4, :curvature_ratio => 0.25), ctx)
+        @test c isa MOODu3{Float64} && c.d ≈ 1e-4 * dx^2 && c.tolerance == 0.1 && c.gate == 4 && c.ratio == 0.25
+        c0_ = build_mood_criterion(Val(:U3), Dict{Symbol, Any}(), ctx)
+        @test c0_.d == 0 && c0_.tolerance == HyperCloudCore.U3_TOLERANCE_DEFAULT == MOODu3(δ).tolerance == 0.3
+        @test c0_.gate == HyperCloudCore.U3_GATE_DEFAULT == MOODu3(δ).gate == 8 && c0_.ratio == 0.5
+        @test nonadvective_rate(nothing, U[1], muscl.gradients[1]) == zero(U[1])          # the defaults of the API
+        @test state_scale(nothing, State{2, Float64}(-2.0, 3.0)) == State{2, Float64}(2.0, 3.0)
     end
 end
 

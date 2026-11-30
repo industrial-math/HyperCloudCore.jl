@@ -9,6 +9,8 @@ The criterion of [`build_mood`](@ref) for `:criterion = name`: `:none` ([`NoMOOD
 ([`OnlyMOOD`](@ref)), `:PAD` ([`MOODPAD`](@ref), admissibility only), `:U1` ([`MOODu1`](@ref)) or `:U2` ([`MOODu2`](@ref)). `:U1` and `:U2` require
 `:delta_relax`, which is multiplied by the cell volume `prod(context[:Grid].meta.dx)`, so they need the grid.
 `:U2` also reads `:plateau` (default `1e-3`) and `:curvature_ratio` (default `0.5`), see [`MOODu2`](@ref).
+`:U3` ([`MOODu3`](@ref)) reads `:delta_relax` (default `0`), `:tolerance` (default `0.3`), `:gate` (default `8`) and
+`:curvature_ratio` (default `0.5`).
 """
 function build_mood_criterion end
 
@@ -53,6 +55,14 @@ build_mood_strategy(::Val{:EPD0}, conf::Dict, context::Dict)   = EPD0()
 build_mood_strategy(::Val{:SEPD0}, conf::Dict, context::Dict)  = StrictEPD0()
 build_mood_strategy(::Val{:EPD1}, conf::Dict, context::Dict)   = EPD1()
 build_mood_strategy(::Val{:EPD2}, conf::Dict, context::Dict)   = EPD2()
+
+function build_mood_criterion(::Val{:U3}, conf::Dict, context::Dict)
+    T  = real_type(context)
+    pg = context[:Grid]
+    delta_relax = prod(pg.meta.dx) * T(get(conf, :delta_relax, 0))
+    return MOODu3(delta_relax; tolerance = T(get(conf, :tolerance, U3_TOLERANCE_DEFAULT)), gate = T(get(conf, :gate, U3_GATE_DEFAULT)),
+                  ratio = T(get(conf, :curvature_ratio, 0.5)))
+end
 
 # --- MOOD Builder ---
 """

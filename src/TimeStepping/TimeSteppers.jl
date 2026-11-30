@@ -617,7 +617,7 @@ function mood_checkpoint!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt:
     while true
         target, _ = form_candidate!(ts, eq, pg, i, dt, time)
         cand = _checks_substeps(ts) ? form_substep!(ts, pg, i, dt) : target
-        if !detect_and_drop!(ts.mood, work, interp, pg, ref, cand, full; eq = eq)
+        if !detect_and_drop!(ts.mood, work, interp, pg, ref, cand, full; eq = eq, dt = _mood_check_step(ts, dt))
             # Accepted. Flagged particles at order 1 were un-flagged by the decrement: count those still inadmissible.
             ts.mood.criterion isa NoMOOD || (work.inadmissible[] += _count_inadmissible(eq, pg, cand, parent(work.scratch)))
             return nothing
@@ -643,6 +643,9 @@ end
     return nothing
 end
 
+# The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or
+# else at most the step (the stage candidates against `Uⁿ`)
+@inline _mood_check_step(ts::GeneralRKTimeStepper, dt) = _checks_substeps(ts) ? dt * ts.substep_ratio : dt
 # MOOD checks the Euler substeps (an SSP tableau, a criterion that flags anything)
 @inline _checks_substeps(ts::GeneralRKTimeStepper) = ts.substep_ratio > zero(ts.substep_ratio) && !(ts.mood.criterion isa NoMOOD)
 # The reference of a MOOD check (the bounds of the DMP, the ranges of the plateau test): the state an Euler substep starts

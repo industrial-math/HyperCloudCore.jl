@@ -1,4 +1,4 @@
-export MOODu1, MOODu2, OnlyMOOD, MOODPAD, EPD0, EPD1, EPD2, StrictEPD0, Halo
+export MOODu1, MOODu2, MOODu3, OnlyMOOD, MOODPAD, EPD0, EPD1, EPD2, StrictEPD0, Halo
 
 # =========================================================================
 # STRATEGIES
@@ -200,15 +200,24 @@ end
 ) where {D, M, T} = _u2_fails(m.criterion, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing)
 
 """
-    _criterion_flags(mood, interp, p, rho_i, nb_slice, cand, pg, U_prev, range) -> Bool
+    _criterion_flags(mood, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) -> Bool
 
-What the MOOD check calls: the criterion functor, except that `MOODu2` also receives `range`, the global range
-`max − min` per component of `U_prev` (`nothing` if its plateau test is off), see `_global_range`.
+What the MOOD check calls: the criterion functor, except that `MOODu2` also receives `aux`, the global range
+`max − min` per component of `U_prev` (`nothing` if its plateau test is off), and `MOODu3` the step and the cap of its
+tolerance and the equation `eq`; see `_mood_aux`.
 """
-@inline _criterion_flags(mood::MOOD, interp, p, rho_i, nb_slice, cand, pg, U_prev, range) =
+@inline _criterion_flags(mood::MOOD, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) =
     mood(interp, p, rho_i, nb_slice, cand, pg, U_prev)
-@inline _criterion_flags(mood::MOOD{<:MOODStrategy, <:MOODu2}, interp, p, rho_i, nb_slice, cand, pg, U_prev, range) =
-    _u2_fails(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, range)
+@inline _criterion_flags(mood::MOOD{<:MOODStrategy, <:MOODu2}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) =
+    _u2_fails(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux)
+
+"""
+    _mood_aux(criterion, U_prev, pg, dt)
+
+What a criterion needs from outside the kernel for one check against the reference state `U_prev`, `dt` ahead of which the
+candidate lies (`nothing` if unknown): the global ranges of `MOODu2`'s plateau test, the tolerance data of `MOODu3`.
+"""
+_mood_aux(c::MOODCriterion, U, pg::ParticleGrid, dt) = _global_range(c, U, pg.meta.N)
 
 "Global range `max − min` per component of `U[1:N]` for the plateau test of `MOODu2` (a reduction; `nothing` if off)."
 _global_range(::MOODCriterion, U, N) = nothing
@@ -270,6 +279,135 @@ end
     return false
 end
 
+"""
+    MOODu3(d; tolerance = 0.3, gate = 8, ratio = 1/2) <: MOODCriterion
+
+The discrete maximum principle up to what the equation itself does to a state besides transporting it, with a
+smooth-extremum override from second differences. It works at every order (it needs no curvature coefficients), and for
+a system such as the Euler equations it leaves smooth flow alone where `MOODu2` drops orders: on constant or slowly
+varying components, at smooth extrema that move or grow, in shear layers and vortices.
+
+A component `m` of the candidate of particle `i` violates by `v = max(U* − max, min − U*, 0)` against the extrema of
+the previous stage over the stencil (as `MOODu1`: `v ≤ d` and stencils that are constant up to `d³` are never flagged;
+a violation below a few units of round-off of the state's scale isn't one either). A violating component is accepted if
+
+1. **it is within the tolerance** `v ≤ τ` with
+
+       τ = min( tolerance · N^(−3/(2D)) · S ,  gate · Δt · |N(U, ∇U)| ),
+
+   - `|N|` = [`nonadvective_rate`](@ref)`(eq, U_i, ∇U_i)`: along a particle path `DU/Dt = −N(U, ∇U)`, so an exact solution
+     leaves the range of the states it is transported from by `Δt |N|` in a step `Δt` (for the Euler equations the
+     compression `U div u` and the pressure terms). The maximum principle belongs to the transport alone. `|N|` is
+     evaluated with the gradient the scheme cached for the reference state; it is the size of the truncation error of
+     `div u` in smooth incompressible flow, it lets a smooth extremum grow as fast as the pressure drives it, and it is
+     exactly zero at a contact discontinuity or a slip line (uniform velocity and pressure: the gradient operator is linear
+     in the state), where the criterion therefore stays strict. The default of `nonadvective_rate` is zero (scalar
+     conservation laws, transport of kinetic models): no tolerance at all.
+   - `S` = [`state_scale`](@ref)`(eq, U_i)`, the scale of each component, and `N` the number of interior particles: the cap
+     of the tolerance at shocks and kinks, where the gradients (and with them `|N|`) are of the order of the jump over
+     the spacing. Relative to the state it shrinks like `h^(3/2)` (the relaxation of the bounds of Guermond, Nazarov,
+     Popov and Tomas for convex limiting), faster than the number of steps grows, so what the tolerance lets through in a
+     run vanishes under refinement, while it stays above what a change of order of a neighbour does to a smooth state
+     (`∝ h²`): the drops of the criterion do not trigger further drops.
+
+2. **or it is a smooth extremum**: the second differences `L_j = Σ_k w_jk (U_k − U_j) / Σ_k w_jk` of the previous stage
+   (the weighted mean deviation over the stencil of `j`; `≈ ⟨r²⟩ ΔU / 2D` for a smooth field) have one sign over the
+   stencil of `i`, and comparable magnitudes among the neighbours within `1.5 h` (`|L|_min ≥ ratio · |L|_max`; `ratio = 0`
+   tests the sign alone, a negative `ratio` switches the override off). Next to a jump the second differences change sign
+   across it or collapse beside it; on grid-scale oscillations they alternate.
+
+Otherwise the particle is flagged. `gate = 0` or `tolerance = 0` gives the strict criterion with the smooth-extremum
+override alone.
+
+The stepper hands the criterion the equation and the length of the step the candidate lies ahead of its reference;
+called without them (the plain functor), or with an interpolator without cached gradients, the tolerance is zero.
+"""
+struct MOODu3{T} <: MOODCriterion
+    d::T
+    tolerance::T
+    gate::T
+    ratio::T
+end
+MOODu3(d::T; tolerance::Real = T(U3_TOLERANCE_DEFAULT), gate::Real = T(U3_GATE_DEFAULT), ratio::Real = T(0.5)) where {T <: Real} =
+    MOODu3{T}(d, T(tolerance), T(gate), T(ratio))
+const U3_TOLERANCE_DEFAULT = 0.3
+const U3_GATE_DEFAULT = 8.0
+
+(m::MOOD{<:MOODStrategy, MOODu3{T}})(
+    g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T}, nb_slice::OrdinalRange{Int, Int},
+    newRho::State{M, T}, pg::ParticleGrid{D, M, T}, U_prev::AbstractVector{State{M, T}}
+) where {D, M, T} = _u3_fails(m.criterion, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing, nothing)
+
+@inline _criterion_flags(mood::MOOD{<:MOODStrategy, <:MOODu3}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) =
+    _u3_fails(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq)
+
+# What the flag pass hands `MOODu3` besides the equation: the step the candidate lies ahead of its reference and the cap
+# of the tolerance relative to the scale of the state (`nothing` without a step: no tolerance)
+_mood_aux(c::MOODu3, U, pg::ParticleGrid, dt::Nothing) = nothing
+function _mood_aux(c::MOODu3{T}, U, pg::ParticleGrid{D}, dt::Real) where {T, D}
+    (c.tolerance > zero(T) && c.gate > zero(T)) || return nothing
+    return (T(dt) * c.gate, c.tolerance * T(max(pg.meta.N_interior, 1))^(-T(3) / (2 * D)))
+end
+
+# The second difference of `U` at particle `j`: the weighted mean deviation of its neighbours' states
+@inline function _second_difference(j::Int, U::AbstractVector{State{M, T}}, nbs, ranges, weights) where {M, T}
+    @inbounds u_j = U[j]
+    acc = zero(u_j)
+    sw  = zero(T)
+    @inbounds for k in ranges[j]
+        w = weights[k]
+        acc += w * (nbs[k] - u_j)
+        sw  += w
+    end
+    return sw > zero(T) ? acc / sw : acc
+end
+
+# The tolerance of `MOODu3` for the reference state `rho_i` (see its docstring); zero without a step or cached gradients
+@inline _u3_tolerance(c::MOODu3, g, p_idx, rho_i::State, pg, aux::Nothing, eq) = zero(rho_i)
+@inline function _u3_tolerance(c::MOODu3{T}, g, p_idx, rho_i::State{M, T}, pg, aux::Tuple{T, T}, eq) where {M, T}
+    has_cached_gradients(g) || return zero(rho_i)
+    @inbounds G = cached_gradients(g)[p_idx]
+    return math_min.(aux[2] * state_scale(eq, rho_i), aux[1] * nonadvective_rate(eq, rho_i, G))
+end
+
+@inline function _u3_fails(c::MOODu3{T}, g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T},
+                           nb_slice::OrdinalRange{Int, Int}, newRho::State{M, T}, pg::ParticleGrid{D, M, T},
+                           U_prev::AbstractVector{State{M, T}}, aux, eq) where {D, M, T}
+    δ   = c.d
+    nbs = neighbour_states(U_prev, pg)
+    minU, maxU = findLocalExtrema(rho_i, nb_slice, nbs)
+    floor_ = (8 * eps(T)) * state_scale(eq, rho_i)          # round-off of the state is not a violation
+    v = ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
+    violating = ntuple(mm -> abs(maxU[mm] - minU[mm]) >= δ^3 && v[mm] > max(δ, floor_[mm]), Val(M))
+    any(violating) || return false
+
+    # 1. the tolerance: what the equation does to the state besides transporting it, capped
+    τ = _u3_tolerance(c, g, p_idx, rho_i, pg, aux, eq)
+    over = ntuple(mm -> violating[mm] && v[mm] > τ[mm], Val(M))
+    any(over) || return false
+
+    # 2. smooth extremum: the second differences over the stencil
+    c.ratio < zero(T) && return true
+    ranges, indices, weights = pg.neighbor.ranges, pg.neighbor.indices, get_weights(pg)
+    dists   = get_distances(pg)
+    near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
+    L_i  = _second_difference(p_idx, U_prev, nbs, ranges, weights)
+    Lmin, Lmax = L_i, L_i
+    minAbs = abs.(L_i); maxAbs = minAbs
+    @inbounds for k in nb_slice
+        L_j  = _second_difference(indices[k], U_prev, nbs, ranges, weights)
+        Lmin = math_min.(Lmin, L_j); Lmax = math_max.(Lmax, L_j)
+        if sum(abs2, dists[k]) <= near_sq
+            minAbs = math_min.(minAbs, abs.(L_j)); maxAbs = math_max.(maxAbs, abs.(L_j))
+        end
+    end
+    for mm in 1:M
+        over[mm] || continue
+        (Lmin[mm] * Lmax[mm] > zero(T) && minAbs[mm] >= c.ratio * maxAbs[mm]) || return true
+    end
+    return false
+end
+
 # Radius (in particle spacings) of the neighbours whose curvature magnitudes `MOODu2` compares: the face neighbours of a
 # lattice, for which Diot's ratio test was designed. Over a whole meshfree stencil (radius 2.5h and more) the
 # curvature of a smooth solution changes by more than a factor 2 wherever it decays on a few spacings.
@@ -289,7 +427,7 @@ const _U2_RATIO_RADIUS = 1.5
 @inline function _mood_flag!(p, mood, interp, pg, rho_prev, rho_cand, nb_slices, is_boundary, dirty, triggered, full, eq, range)
     (is_boundary[p] || !(full || dirty[p])) && return nothing
     cand = rho_cand[p]
-    (!_admissible(eq, cand) || _criterion_flags(mood, interp, p, rho_prev[p], nb_slices[p], cand, pg, rho_prev, range)) &&
+    (!_admissible(eq, cand) || _criterion_flags(mood, interp, p, rho_prev[p], nb_slices[p], cand, pg, rho_prev, range, eq)) &&
         (triggered[p] = true)
     return nothing
 end
@@ -363,10 +501,11 @@ function force_neighbours!(strategy::MOODStrategy, pg::ParticleGrid, triggered, 
 end
 
 """
-    detect_and_drop!(mood, work, interp, pg, rho_prev, rho_cand, full; eq = nothing) -> Bool
+    detect_and_drop!(mood, work, interp, pg, rho_prev, rho_cand, full; eq = nothing, dt = nothing) -> Bool
 
 With an equation `eq`, a candidate state that is not admissible (`is_admissible(eq, U)`, e.g. a NaN or a
-negative pressure) is flagged as well. Checks `rho_cand` against the neighbourhood of `rho_prev` (neighbour states read from `rho_prev`,
+negative pressure) is flagged as well. `dt` is the step the candidate lies ahead of `rho_prev` (the tolerance of
+`MOODu3` needs it and the equation). Checks `rho_cand` against the neighbourhood of `rho_prev` (neighbour states read from `rho_prev`,
 gradients cached in `interp`) for all interior particles (`full`) or only those in `work.dirty`.
 Drops one order on every flagged particle, applies forcing halos from a snapshot, and records the
 set of changed orders in `work.changed`. Returns `true` if any order changed. Three kernel passes
@@ -374,11 +513,11 @@ set of changed orders in `work.changed`. Returns `true` if any order changed. Th
 """
 function detect_and_drop!(
     mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid{D, M, T},
-    rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool; eq = nothing
+    rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool; eq = nothing, dt = nothing
 ) where {D, M, T}
     mood.criterion isa NoMOOD && return false
     _mood_reset!(work, pg.meta.N)
-    _mood_flag_pass!(mood, work, interp, pg, rho_prev, rho_cand, full, eq)
+    _mood_flag_pass!(mood, work, interp, pg, rho_prev, rho_cand, full, eq, dt)
     return _mood_drop_pass!(mood, work, pg)
 end
 
@@ -389,12 +528,12 @@ function _mood_reset!(work::MOODWork, N::Int)
     return nothing
 end
 
-# 1. Candidate check (per-particle writes only, accumulating into `triggered`); the global range feeds the plateau
-#    test of MOODu2
+# 1. Candidate check (per-particle writes only, accumulating into `triggered`); `_mood_aux`: the global range of the
+#    plateau test of MOODu2, the tolerance data of MOODu3
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
-                          rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq)
+                          rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing)
     N = pg.meta.N
-    range = _global_range(mood.criterion, rho_prev, N)
+    range = _mood_aux(mood.criterion, rho_prev, pg, dt)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),
          full, eq, range))

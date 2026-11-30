@@ -1,4 +1,5 @@
 export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, velocity, fluid_velocity
+export nonadvective_rate, state_scale
 export evaluate_nc_jump
 export pre_solve_update!, evaluate_source, implicit_solve
 export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, _extract_order, _divergence_degree, _order_reach
@@ -107,6 +108,33 @@ The material (transport) velocity of the state. Only required by Lagrangian-type
 (`LagrangianMover`, `ScaledLagrangianMover`).
 """
 @inline fluid_velocity(eq::HyperbolicPDE, u::State) = error("`fluid_velocity` not implemented for $(typeof(eq))")
+
+"""
+    nonadvective_rate(eq, U::State, G) -> State
+
+What the equation does to a state besides transporting it: along a particle path `DU/Dt = −N(U, ∇U)`, and this returns
+`|N|` per component (term by term, so nothing cancels) for the state `U` with the gradient `G` (`G[d]` is `∂U/∂x_d` for
+`d = 1 … D`, e.g. the coefficients a scheme caches, [`cached_gradients`](@ref)). An exact solution leaves the range of
+the states it is transported from by at most `Δt |N|` in a step `Δt`: the discrete maximum principle belongs to the
+transport alone, and [`MOODu3`](@ref) relaxes it by this much.
+
+The default is zero, the right value for a scalar conservation law (`u_t + f'(u)·∇u = 0`) and for the transport of a
+kinetic model. A system adds a method where its states are not just transported, e.g. the Euler equations:
+`N_ρ = ρ div u`, `N_m = m div u + ∇p`, `N_E = (E + p) div u + u·∇p`. The gradient operator of a scheme is linear in the
+state, so a method written in terms of the gradients of the conserved state is exactly zero where it should be (the
+Euler terms at a contact discontinuity, where `u` and `p` are uniform). Runs inside kernels; `eq` may be `nothing`.
+"""
+@inline nonadvective_rate(eq, U::State, G) = zero(U)
+
+"""
+    state_scale(eq, U::State) -> State
+
+The scale of each component of the state `U`: what a change of that component is measured against (the cap of the
+tolerance of [`MOODu3`](@ref), its round-off floor). The default is `abs.(U)`; a system whose components vanish without
+being small gives a scale that doesn't, e.g. the Euler equations `sqrt(2ρE)` for every momentum component (the
+largest momentum the state can hold; a fluid at rest has a momentum scale too). Runs inside kernels; `eq` may be `nothing`.
+"""
+@inline state_scale(eq, U::State) = abs.(U)
 
 """
     evaluate_nc_jump(eq::HyperbolicPDE, f_L, f_R, dist_k)
