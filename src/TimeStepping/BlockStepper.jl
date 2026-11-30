@@ -1115,9 +1115,10 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
     ref     = cand_sub ? Y_prev : inner.rho_n         # the reference of the checks (`_mood_reference`)
     cand    = _block_candidate(ts, i, cand_sub)
     off     = _block_offset(ts)
-    # MOODu2 reads the scheme's gradient cache (its curvature test), which holds another block's gradients: the block's
-    # own gradients at the previous stage are gathered first, into the cache of its launch slot (the chunks of the flux pass)
-    regather = crit isa MOODu2 && has_cached_gradients(interp)
+    # MOODu2 and MOODu3 read the scheme's gradient cache (the curvature test, the second differences), which holds
+    # another block's gradients or none: the block's own gradients at the previous stage are gathered first, into the
+    # cache of its launch slot (the chunks of the flux pass)
+    regather = (crit isa MOODu2 || crit isa MOODu3) && has_cached_gradients(interp)
     stride   = _slot_stride(inner, pg)
     for blocks in (regather ? _launch_chunks(ts, nb) : (1:nb,))
         regather && foreach_block(_rhs_gather!, backend, N, blocks,

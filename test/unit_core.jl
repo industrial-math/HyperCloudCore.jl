@@ -1641,6 +1641,40 @@ HyperCloudCore.state_scale(::_U3TestEq, U::State) = one.(U)
         @test flags(MOODu3(δ; ratio = -1, jump = 2), p_next, cand(p_next, 2e-2); eq, dt = 1e-2) == false
     end
 
+    @testset "A smooth extremum of another component is not a jump" begin
+        # component 2 has a steep, moderately resolved peak at the centre (rough there, as every extremum, and varying
+        # by more than `jump` times the scale nearby); component 1 is the resolved wave and keeps its tolerance next to it
+        set_fields!(x -> 1 + 0.5 * sin(2π * x[1]), x -> exp(-((x[1] - 0.5)^2 + (x[2] - 0.5)^2) / 0.02); gx = x -> (0.3, 0.0))
+        eq = _U3TestEq()
+        p  = nearest((0.5, 0.5))
+        lo2, hi2 = local_extrema(p, 2)
+        @test hi2 - lo2 > 0.1                                                          # (more than `jump` times the scale)
+        cand1 = State{2, Float64}(local_extrema(p, 1)[2] + 2e-2, U[p][2])
+        @test flags(MOODu3(δ), p, cand1; eq, dt = 1e-2) == false
+        @test flags(MOODu3(δ; ratio = -1), p, cand1; eq, dt = 1e-2) == true              # without the extremum test it is a jump
+    end
+
+    @testset "Second differences against the linear reconstruction (jittered cloud)" begin
+        # a linear field on an irregular cloud: with the exact gradients its second difference vanishes, without them it
+        # is the gradient times the offset of the stencil's centroid (first order in the spacing)
+        pgj = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(1.0, 2.5dx), 2; randomness = (0.3, 0.3),
+                           rng = Random.MersenneTwister(11))
+        a  = Space{2, Float64}(0.7, -0.4)
+        Uj = [State{2, Float64}(1 + sum(a .* pgj.core.positions[i]), 0.0) for i in 1:pgj.meta.N]
+        Gj = [SVector{2, State{2, Float64}}(State{2, Float64}(a[1], 0.0), State{2, Float64}(a[2], 0.0)) for _ in 1:pgj.meta.N]
+        inner = [i for i in 1:pgj.meta.N if all(x -> 0.3 < x < 0.7, pgj.core.positions[i])]   # (away from the periodic wrap of the field)
+        function sd(i, grads)
+            k   = pgj.neighbor.ranges[i]
+            nbs = HyperCloudCore.neighbour_states(Uj, pgj)
+            return HyperCloudCore._second_difference(i, Uj, nbs, pgj.neighbor.ranges, HyperCloudCore.get_weights(pgj),
+                                                     HyperCloudCore.get_distances(pgj), grads)
+        end
+        @test maximum(i -> abs(sd(i, Gj)[1][1]), inner) < 1e-13
+        @test maximum(i -> abs(sd(i, nothing)[1][1]), inner) > 1e-3
+        L, r = sd(first(inner), Gj)
+        @test r[1] > 0 && r[2] == 0                                                    # the range over the stencil, per component
+    end
+
     @testset "Round-off of the state is not a violation" begin
         set_fields!(x -> 1 + 1e-3 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3), x -> 0.0)
         p = nearest((0.31, 0.37))

@@ -76,9 +76,10 @@ cross-block check (for a discrete-velocity model the positivity of the moments),
 order of every flagged particle; the previous stage's right-hand side is then recomputed on the affected
 particles for all blocks (the explicit sources reuse their parameters there) and the candidates are re-formed,
 until nothing is flagged. The Euler substeps of SSP tableaus, the forcing halos and the diagnostics
-(`mood_flags`, `mood_inadmissible`) are the same. `MOODu2`'s curvature test reads the scheme's gradient cache,
-which holds the last block's gradients, so the block's gradients at the previous stage are gathered before its
-flag pass (one pre-pass per block and checkpoint).
+(`mood_flags`, `mood_inadmissible`) are the same. `MOODu2`'s curvature test and the second differences of `MOODu3`
+read the scheme's gradient cache, which holds the last block's gradients, so the block's gradients at the previous
+stage are gathered before its flag pass (one pre-pass per block and checkpoint). `MOODu3` has no tolerance on blocks
+(the pipeline hands it neither the equation nor the step): it is the strict principle with its smooth-extremum test.
 
 ## Moving grids on blocks
 
@@ -126,8 +127,8 @@ chain; `ExtrapolationBC` and `MirrorBC` with the geometry of the fit, the donor,
 of the moment matrix, computed once per ghost into a scratch of the stepper and the fit per (ghost, block) from it),
 the CFL step of the state (`get_time_step` of a block state, into its `cfl` buffer), and the plateau ranges of `MOODu2`
 in one reduction per launch. The passes that use per-particle
-scratch of the scheme, the pre-pass and the flux pass (the interaction buffer, the gradient cache) and the `MOODu2`
-pre-pass, run over `blocks_per_launch` blocks at a time (the keyword of the stepper; `:auto`, the default, is
+scratch of the scheme, the pre-pass and the flux pass (the interaction buffer, the gradient cache) and the `MOODu2` /
+`MOODu3` pre-pass, run over `blocks_per_launch` blocks at a time (the keyword of the stepper; `:auto`, the default, is
 `256 ÷ W` blocks, at least one, so that a launch covers about 256 components whatever the width; `0`: all blocks) with
 the scratch replicated once per block of the launch, which `memory_estimate` prices (at `W = 8` the default 32 costs 32
 times the scheme's slot buffers and gradient cache of one block; a width of 60 with 32 blocks per launch ran out of

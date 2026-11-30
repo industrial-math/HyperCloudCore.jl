@@ -307,8 +307,10 @@ a violation below a few units of round-off of the state's scale isn't one either
      tolerance at all.
    - A component is **rough** where the largest second difference over the stencil (below) exceeds both `smooth` times
      the range of the component over the stencil and `noise` times its scale `S` = [`state_scale`](@ref)`(eq, U_i)`. A
-     jump of any strength has second differences of a third of its height, a profile resolved by more than a few
-     particles has not; the second bound keeps the grid noise of a nearly constant component from counting as rough.
+     jump of any strength has second differences of a third of its height, the slope of a profile resolved by more
+     than a few particles has not; the second bound keeps the grid noise of a nearly constant component from counting
+     as rough. At an extremum both the second differences and the range are `∝ h²`: an extremum is rough at every
+     resolution (it is accepted by 2. instead).
    - The **cap** `tolerance · N^(−3/(2D)) · S` (`N` the number of interior particles) bounds the tolerance at weak
      shocks and kinks, where the gradients (and with them `|N|`) are of the order of the jump over the spacing and
      `Δt |N|` says nothing. Relative to the state it shrinks like `h^(3/2)` (the relaxation of the bounds of Guermond,
@@ -317,10 +319,10 @@ a violation below a few units of round-off of the state's scale isn't one either
      (`∝ h²`): the drops of the criterion do not trigger further drops. Where the component is smooth there is no cap: a
      resolved compression (the cold gas ahead of the Noh shock gains 0.1 to 1 % of density per step) is the equation
      at work, not a violation.
-   - The stencil is **next to a jump** if some component is rough and varies by more than `jump · S` over the stencil of
-     `i` or of one of its neighbours. All components are then held to the strict principle: at a strong shock, a
-     contact or a slip line the gradients behind `|N|` are the jump over the spacing times the irregularity of the
-     cloud, also in the components that do not jump.
+   - The stencil is **next to a jump** if some component is rough, is no smooth extremum (2. below) and varies by more
+     than `jump · S` over the stencil of `i` or of one of its neighbours. All components are then held to the strict
+     principle: at a strong shock, a contact or a slip line the gradients behind `|N|` are the jump over the spacing
+     times the irregularity of the cloud, also in the components that do not jump.
 
 2. **or it is a smooth extremum**: the second differences `L_j = Σ_k w_jk (U_k − U_j − ∇U_j · x_jk) / Σ_k w_jk` of the
    previous stage (the weighted mean over the stencil of `j` of what the neighbours differ from the linear
@@ -340,7 +342,9 @@ does not depend on the criterion (the admissibility check is separate).
 
 The stepper hands the criterion the equation and the length of the step the candidate lies ahead of its reference;
 called without them (the plain functor, the block pipeline), or with an interpolator without cached gradients, the
-tolerance is zero. The cancellation at a weak contact (one below `jump`) needs the unlimited gradients of the scheme:
+tolerance is zero. The cached gradients are those of the previous stage, which is the reference of the check for the
+Euler substeps of an SSP tableau; for other tableaus the reference is `Uⁿ` and the gradients are a stage off (as for
+the curvatures of `MOODu2`). The cancellation at a weak contact (one below `jump`) needs the unlimited gradients of the scheme:
 with a gradient limiter the cached gradients are the limited ones, and the tolerance there is of the size of the cap.
 """
 struct MOODu3{T} <: MOODCriterion
@@ -446,12 +450,15 @@ end
     end
     rate, cap = _u3_tolerance(c, g, p_idx, rho_i, scale, pg, aux, eq)
     # A component is rough where its second differences are neither small against its range over the stencil nor against
-    # its scale, and the stencil holds a jump where a rough component varies by more than `jump` times its scale nearby.
-    # The gradients behind the rate mean nothing next to a jump of any component: no tolerance there at all.
+    # its scale, and a smooth extremum where they have one sign and comparable magnitudes (rough as well: both the second
+    # differences and the range are ∝ h² there). The stencil holds a jump where a rough component that is no smooth
+    # extremum varies by more than `jump` times its scale nearby. The gradients behind the rate mean nothing next to a
+    # jump of any component: no tolerance there at all.
     # (broadcasts, no closures: the variables of the loop above are reassigned, a closure would box them)
-    Labs  = math_max.(abs.(Lmin), abs.(Lmax))
-    rough = (Labs .> c.smooth .* (maxU .- minU)) .& (Labs .> c.noise .* scale)
-    jump  = any(rough .& (near .> c.jump .* scale))
+    Labs     = math_max.(abs.(Lmin), abs.(Lmax))
+    rough    = (Labs .> c.smooth .* (maxU .- minU)) .& (Labs .> c.noise .* scale)
+    extremum = (c.ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= c.ratio .* maxAbs)
+    jump     = any(rough .& (.!extremum) .& (near .> c.jump .* scale))
     for mm in 1:M
         violating[mm] || continue
         # 1. the tolerance: what the equation does to the state besides transporting it, capped where the component is
@@ -459,7 +466,7 @@ end
         τ = jump ? zero(T) : rough[mm] ? min(rate[mm], cap[mm]) : rate[mm]
         v[mm] <= τ && continue
         # 2. a smooth extremum
-        (c.ratio >= zero(T) && Lmin[mm] * Lmax[mm] > zero(T) && minAbs[mm] >= c.ratio * maxAbs[mm]) && continue
+        extremum[mm] && continue
         return true
     end
     return false
