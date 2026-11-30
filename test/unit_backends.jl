@@ -32,7 +32,7 @@
         ("MUSCL2 Minmod MOODu1 EPD2 SSPRK54", () -> MUSCL(Float64, 1, 1, 2, MinmodLimiter(:hard), RusanovFlux()), MOOD(EPD2(), MOODu1(1e-6)), RK4_SSP_Tableau(Float64), NoGridMover()),
         ("MUSCL3 BJ soft MOODu2 streamed", () -> MUSCL(Float64, 1, 1, 3, BarthJespersenLimiter(:soft), RusanovFlux(); streamed = true), MOOD(EPD1(), MOODu2(1e-6)), RK2_SSP_Tableau(Float64), NoGridMover()),
         ("MUSCL5 aligned streamed",       () -> MUSCL(Float64, 1, 1, 5, NoLimiter(), AlignedRusanovFlux(); div_order = 5, streamed = true), MOOD(EPD1(), MOODu2(1e-6)), RK3_SSP_Tableau(Float64), NoGridMover()),
-        ("MUSCL4 IMEX ARS222",            () -> MUSCL(Float64, 1, 1, 4, NoLimiter(), RusanovFlux()), MOOD(EPD1(), MOODu1(1e-6)), IMEX_ARS222_Tableau(Float64), NoGridMover()),
+        ("MUSCL4 IMEX ARS222 MOODu3",     () -> MUSCL(Float64, 1, 1, 4, NoLimiter(), RusanovFlux()), MOOD(EPD1(), MOODu3(1e-6)), IMEX_ARS222_Tableau(Float64), NoGridMover()),
         ("MUSCL3 sinusoidal RK2",         () -> MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux()), MOOD(), RK2_SSP_Tableau(Float64), sinus),
         ("MUSCL1 moment moving",          () -> MUSCL(Float64, 1, 1, 1, NoLimiter(), AlignedRusanovFlux(); moment_correction = true), MOOD(), RK2_SSP_Tableau(Float64), mover),
         ("Central2 RK2",                  () -> CentralDivergence(Float64, 1, 1, 2), MOOD(), RK2_SSP_Tableau(Float64), NoGridMover()),
