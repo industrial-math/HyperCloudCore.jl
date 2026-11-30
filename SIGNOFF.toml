@@ -1,5 +1,5 @@
 # AI declarations, checked by aisignoff: file-level annotations below, line-level declarations from [history].
-# Scheme: https://github.com/industrial-mathematics-group/.github/blob/main/.github/CONTRIBUTING.md#ai-assisted-contributions
+# Scheme: https://github.com/industrial-math/.github/blob/main/.github/CONTRIBUTING.md#ai-assisted-contributions
 version = 4
 
 # Line by line: the commit that landed a line on main declares it. For a pull request into main that is its

@@ -13,4 +13,4 @@ permissions:
 
 jobs:
   pr-signoff:
-    uses: industrial-mathematics-group/.github/.github/workflows/pr-signoff.yml@main
+    uses: industrial-math/.github/.github/workflows/pr-signoff.yml@main
