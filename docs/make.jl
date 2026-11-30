@@ -8,8 +8,8 @@ using HyperCloudCore
 # to check references to names that are not deployed yet.
 links = InterLinks(
     "HyperCloud" => (
-        "https://industrial-math.github.io/HyperCloud.jl/dev/",
-        get(ENV, "HYPERCLOUD_INVENTORY", "https://industrial-math.github.io/HyperCloud.jl/dev/objects.inv"),
+        "https://www.industrial-mathematics.org/HyperCloud.jl/dev/",
+        get(ENV, "HYPERCLOUD_INVENTORY", "https://www.industrial-mathematics.org/HyperCloud.jl/dev/objects.inv"),
     ),
 )
 
@@ -22,7 +22,7 @@ makedocs(
     checkdocs = :exports,
     format = Documenter.HTML(
         prettyurls = get(ENV, "CI", "false") == "true",
-        canonical = "https://industrial-math.github.io/HyperCloudCore.jl/",
+        canonical = "https://www.industrial-mathematics.org/HyperCloudCore.jl/",
         edit_link = "main",
         # The sidebar logo needs no entry here: Documenter shows docs/src/assets/logo.svg (and logo-dark.svg for the
         # dark themes) automatically. `assets` only takes CSS/JS files and favicons.

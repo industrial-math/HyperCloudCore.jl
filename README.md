@@ -6,13 +6,13 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23124663.svg)](https://doi.org/10.5281/zenodo.23124663)
 [![Build Status](https://github.com/industrial-math/HyperCloudCore.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/industrial-math/HyperCloudCore.jl/actions/workflows/CI.yml)
 [![Coverage](https://codecov.io/gh/industrial-math/HyperCloudCore.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/industrial-math/HyperCloudCore.jl)
-[![Dev Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://industrial-math.github.io/HyperCloudCore.jl/dev/)
-[![Stable Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://industrial-math.github.io/HyperCloudCore.jl/stable/)
+[![Dev Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://www.industrial-mathematics.org/HyperCloudCore.jl/dev/)
+[![Stable Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://www.industrial-mathematics.org/HyperCloudCore.jl/stable/)
 
-[![AI generation](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-generation.json)](https://industrial-math.github.io/HyperCloudCore.jl/dev/aisignoff/)
-[![Human review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-human-review.json)](https://industrial-math.github.io/HyperCloudCore.jl/dev/aisignoff/)
-[![AI review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-ai-review.json)](https://industrial-math.github.io/HyperCloudCore.jl/dev/aisignoff/)
-[![AI review findings](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-findings.json)](https://industrial-math.github.io/HyperCloudCore.jl/dev/aisignoff/)
+[![AI generation](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-generation.json)](https://www.industrial-mathematics.org/HyperCloudCore.jl/dev/aisignoff/)
+[![Human review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-human-review.json)](https://www.industrial-mathematics.org/HyperCloudCore.jl/dev/aisignoff/)
+[![AI review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-ai-review.json)](https://www.industrial-mathematics.org/HyperCloudCore.jl/dev/aisignoff/)
+[![AI review findings](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/HyperCloudCore.jl/badges/aisignoff-findings.json)](https://www.industrial-mathematics.org/HyperCloudCore.jl/dev/aisignoff/)
 
 </div>
 
