@@ -6,11 +6,12 @@ const U2_PLATEAU_DEFAULT = 1e-3
     build_mood_criterion(::Val{name}, mood_conf, context) -> MOODCriterion
 
 The criterion of [`build_mood`](@ref) for `:criterion = name`: `:none` ([`NoMOOD`](@ref)), `:only`
-([`OnlyMOOD`](@ref)), `:PAD` ([`MOODPAD`](@ref), admissibility only), `:U1` ([`MOODu1`](@ref)) or `:U2` ([`MOODu2`](@ref)). `:U1` and `:U2` require
-`:delta_relax`, which is multiplied by the cell volume `prod(context[:Grid].meta.dx)`, so they need the grid.
+([`OnlyMOOD`](@ref)), `:PAD` ([`MOODPAD`](@ref), admissibility only), `:U1` ([`MOODu1`](@ref)), `:U2` ([`MOODu2`](@ref)) or `:U3`
+([`MOODu3`](@ref)). `:U1`, `:U2` and `:U3` require `:delta_relax`, which is multiplied by the cell volume
+`prod(context[:Grid].meta.dx)`, so they need the grid.
 `:U2` also reads `:plateau` (default `1e-3`) and `:curvature_ratio` (default `0.5`), see [`MOODu2`](@ref).
-`:U3` ([`MOODu3`](@ref)) reads `:delta_relax` (default `0`), `:tolerance` (default `0.3`), `:gate` (default `8`) and
-`:curvature_ratio` (default `0.5`).
+`:U3` also reads `:tolerance` (default `0.3`), `:gate` (default `8`), `:curvature_ratio` (default `0.5`), `:smooth`
+(default `0.05`), `:jump` (default `0.1`) and `:noise` (default `1e-3`), see [`MOODu3`](@ref).
 """
 function build_mood_criterion end
 
@@ -59,9 +60,10 @@ build_mood_strategy(::Val{:EPD2}, conf::Dict, context::Dict)   = EPD2()
 function build_mood_criterion(::Val{:U3}, conf::Dict, context::Dict)
     T  = real_type(context)
     pg = context[:Grid]
-    delta_relax = prod(pg.meta.dx) * T(get(conf, :delta_relax, 0))
+    delta_relax = prod(pg.meta.dx) * T(conf[:delta_relax])
     return MOODu3(delta_relax; tolerance = T(get(conf, :tolerance, U3_TOLERANCE_DEFAULT)), gate = T(get(conf, :gate, U3_GATE_DEFAULT)),
-                  ratio = T(get(conf, :curvature_ratio, 0.5)))
+                  ratio = T(get(conf, :curvature_ratio, 0.5)), smooth = T(get(conf, :smooth, U3_SMOOTH_DEFAULT)),
+                  jump = T(get(conf, :jump, U3_JUMP_DEFAULT)), noise = T(get(conf, :noise, U3_NOISE_DEFAULT)))
 end
 
 # --- MOOD Builder ---

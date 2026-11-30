@@ -1568,13 +1568,14 @@ HyperCloudCore.state_scale(::_U3TestEq, U::State) = one.(U)
     end
 
     @testset "Tolerance: the non-advective rate, its gate and its cap" begin
-        # a grid-scale ripple (no smooth extremum: its second differences alternate) with a prescribed gradient 0.3
-        ripple(x) = 1 + 1e-3 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3)
+        # a grid-scale ripple (rough: its second differences alternate, and are as large as its range and above the
+        # noise level of 1e-3 of the scale, so the cap applies) with a prescribed gradient 0.3
+        ripple(x) = 1 + 1e-2 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3)
         set_fields!(ripple, x -> 0.0; gx = x -> (0.3, 0.0))
         p = nearest((0.31, 0.37))
         _, hi = local_extrema(p, 1)
         eq, dt = _U3TestEq(), 1e-3
-        crit = MOODu3(δ; tolerance = 0.3, gate = 8)
+        crit = MOODu3(δ; tolerance = 0.3, gate = 8)                                     # (explicit: the test's numbers)
         cap  = 0.3 * pg.meta.N_interior^(-3 / 4)                                        # N^(−3/(2D)) = 3.4e-3
         @test HyperCloudCore._mood_aux(crit, U, pg, dt) == (8 * dt, cap)
         @test cap > 8 * dt * 0.3 == 2.4e-3                                               # the gate decides here
@@ -1594,11 +1595,50 @@ HyperCloudCore.state_scale(::_U3TestEq, U::State) = one.(U)
         # where the state is only transported (zero gradient of the rate's terms: a contact), the criterion is strict
         set_fields!(ripple, x -> 0.0)
         @test flags(crit, p, State{2, Float64}(hi + 2e-3, 0.0); eq, dt) == true
+        # a ripple below the noise level is not rough: no cap (the grid noise of a nearly constant component)
+        set_fields!(x -> 1 + 1e-4 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3), x -> 0.0; gx = x -> (0.3, 0.0))
+        _, hi_n = local_extrema(p, 1)
+        @test flags(crit, p, State{2, Float64}(hi_n + 2e-2, 0.0); eq, dt = 10dt) == false                       # 2e-2 ≤ 8 · 1e-2 · 0.3
+        @test flags(MOODu3(δ; noise = 0), p, State{2, Float64}(hi_n + 2e-2, 0.0); eq, dt = 10dt) == true       # capped at 3.4e-3
         # an interpolator without cached gradients: no tolerance
         set_fields!(ripple, x -> 0.0; gx = x -> (0.3, 0.0))
         aux = HyperCloudCore._mood_aux(crit, U, pg, dt)
         @test HyperCloudCore._criterion_flags(MOOD(EPD2(), crit), CentralDivergence(Float64, 2, 2, 2), p, U[p], pg.neighbor.ranges[p],
                                               State{2, Float64}(hi + 2e-3, 0.0), pg, U, aux, eq) == true
+    end
+
+    @testset "A smooth stencil has no cap" begin
+        # the slope of a resolved wave (20 particles per wavelength: second differences well below 5 % of the range of the
+        # stencil, changing sign at the inflection, so no smooth extremum either): the tolerance is gate · Δt · |N| alone
+        set_fields!(x -> 1 + 0.5 * sin(2π * x[1]), x -> 0.0; gx = x -> (0.3, 0.0))
+        p = nearest((0.5, 0.5))
+        lo, hi = local_extrema(p, 1)
+        eq, crit = _U3TestEq(), MOODu3(δ; ratio = -1)
+        cap = 0.3 * pg.meta.N_interior^(-3 / 4)
+        @test hi - lo > 0.5                                                             # a steep slope
+        @test flags(crit, p, State{2, Float64}(hi + 2e-2, 0.0); eq, dt = 1e-2) == false  # 2e-2 ≤ 8 · 1e-2 · 0.3, six times the cap
+        @test 2e-2 > 5 * cap
+        @test flags(crit, p, State{2, Float64}(hi + 3e-2, 0.0); eq, dt = 1e-2) == true   # beyond the rate
+        @test flags(MOODu3(δ; ratio = -1, smooth = 0), p, State{2, Float64}(hi + 2e-2, 0.0); eq, dt = 1e-2) == true   # every stencil capped
+        @test flags(crit, p, State{2, Float64}(hi + 2e-2, 0.0)) == true                 # no step: no tolerance
+    end
+
+    @testset "Next to a jump of any component there is no tolerance" begin
+        # the resolved wave in component 1, a band with jumps at y = 0.15 and 0.85 in component 2
+        set_fields!(x -> 1 + 0.5 * sin(2π * x[1]), x -> abs(x[2] - 0.5) < 0.35 ? 1.0 : 0.0; gx = x -> (0.3, 0.0))
+        eq, crit = _U3TestEq(), MOODu3(δ; ratio = -1)
+        cand(p, dv) = State{2, Float64}(local_extrema(p, 1)[2] + dv, U[p][2])
+        p_far  = nearest((0.5, 0.5))                         # no stencil nearby reaches the jump
+        p_jump = nearest((0.5, 0.85 - dx))                   # its own stencil holds the jump
+        p_next = nearest((0.5, 0.85 - 3.5dx))                # its own stencil does not, those of its neighbours do
+        @test local_extrema(p_jump, 2) == (0.0, 1.0) && local_extrema(p_next, 2) == (1.0, 1.0)
+        @test flags(crit, p_far, cand(p_far, 2e-2); eq, dt = 1e-2) == false              # within the rate
+        @test flags(crit, p_jump, cand(p_jump, 2e-2); eq, dt = 1e-2) == true             # strict, in the smooth component too
+        @test flags(crit, p_next, cand(p_next, 2e-2); eq, dt = 1e-2) == true
+        @test flags(crit, p_jump, cand(p_jump, δ / 2); eq, dt = 1e-2) == false           # (inside the bounds up to `d`)
+        # a jump below `jump` times the scale is none: the smooth component keeps its tolerance
+        @test flags(MOODu3(δ; ratio = -1, jump = 2), p_jump, cand(p_jump, 2e-2); eq, dt = 1e-2) == false
+        @test flags(MOODu3(δ; ratio = -1, jump = 2), p_next, cand(p_next, 2e-2); eq, dt = 1e-2) == false
     end
 
     @testset "Round-off of the state is not a violation" begin
@@ -1626,11 +1666,17 @@ HyperCloudCore.state_scale(::_U3TestEq, U::State) = one.(U)
 
     @testset "Builder and defaults" begin
         ctx = Dict{Symbol, Any}(:T => Float64, :Grid => pg)
-        c = build_mood_criterion(Val(:U3), Dict{Symbol, Any}(:delta_relax => 1e-4, :tolerance => 0.1, :gate => 4, :curvature_ratio => 0.25), ctx)
-        @test c isa MOODu3{Float64} && c.d ≈ 1e-4 * dx^2 && c.tolerance == 0.1 && c.gate == 4 && c.ratio == 0.25
-        c0_ = build_mood_criterion(Val(:U3), Dict{Symbol, Any}(), ctx)
-        @test c0_.d == 0 && c0_.tolerance == HyperCloudCore.U3_TOLERANCE_DEFAULT == MOODu3(δ).tolerance == 0.3
-        @test c0_.gate == HyperCloudCore.U3_GATE_DEFAULT == MOODu3(δ).gate == 8 && c0_.ratio == 0.5
+        c = build_mood_criterion(Val(:U3), Dict{Symbol, Any}(:delta_relax => 1e-4, :tolerance => 0.1, :gate => 4, :curvature_ratio => 0.25,
+                                                             :smooth => 0.1, :jump => 0.2, :noise => 1e-2), ctx)
+        @test c isa MOODu3{Float64} && c.d ≈ 1e-4 * dx^2 && c.tolerance == 0.1 && c.gate == 4 && c.ratio == 0.25 && c.smooth == 0.1
+        @test c.jump == 0.2 && c.noise == 1e-2
+        c0_ = build_mood_criterion(Val(:U3), Dict{Symbol, Any}(:delta_relax => 1e-4), ctx)
+        @test c0_.tolerance == HyperCloudCore.U3_TOLERANCE_DEFAULT == MOODu3(δ).tolerance
+        @test c0_.gate == HyperCloudCore.U3_GATE_DEFAULT == MOODu3(δ).gate && c0_.ratio == 0.5
+        @test c0_.smooth == HyperCloudCore.U3_SMOOTH_DEFAULT == MOODu3(δ).smooth == 0.05
+        @test c0_.jump == HyperCloudCore.U3_JUMP_DEFAULT == MOODu3(δ).jump == 0.1
+        @test c0_.noise == HyperCloudCore.U3_NOISE_DEFAULT == MOODu3(δ).noise == 1e-3
+        @test_throws KeyError build_mood_criterion(Val(:U3), Dict{Symbol, Any}(), ctx)   # :delta_relax is mandatory, as for :U1 and :U2
         @test nonadvective_rate(nothing, U[1], muscl.gradients[1]) == zero(U[1])          # the defaults of the API
         @test state_scale(nothing, State{2, Float64}(-2.0, 3.0)) == State{2, Float64}(2.0, 3.0)
     end
