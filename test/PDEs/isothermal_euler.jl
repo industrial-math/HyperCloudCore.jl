@@ -19,3 +19,9 @@ end
 end
 @inline fluid_velocity(::IsothermalEuler{T}, U::State{2, T}) where {T} = Space{1, T}(U[2] / U[1])
 @inline HyperCloudCore.is_admissible(::IsothermalEuler, U::State) = all(isfinite, U) && U[1] > 0   # (not imported here: qualified)
+# D U / D t = −N along a particle path: N_ρ = ρ u_x, N_m = m u_x + c² ρ_x (the tolerance of MOODu3)
+@inline function HyperCloudCore.nonadvective_rate(eq::IsothermalEuler{T}, U::State{2, T}, G) where {T}
+    ρ, m = U[1], U[2]
+    ux = (G[1][2] - m / ρ * G[1][1]) / ρ
+    return State{2, T}(ρ * abs(ux), abs(m * ux) + eq.c^2 * abs(G[1][1]))
+end

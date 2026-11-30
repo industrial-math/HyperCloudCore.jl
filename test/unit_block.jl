@@ -4,11 +4,13 @@
 # =========================================================================
 
 "Periodic (or tagged) 1-D particle grid on [-1, 1] with `W` components per particle."
-function block_pg_1d(N::Int, W::Int; T = Float64, bc = nothing, range = 2.5)
+function block_pg_1d(N::Int, W::Int; T = Float64, bc = nothing, range = 2.5, jitter = 0)
     dx   = T(2) / N
     geom = bc === nothing ? get_rectangular_domain(T, (-1.0,), (1.0,); is_periodic = true) :
                             get_rectangular_domain(T, (-1.0,), (1.0,); bc_map = bc)
-    return ParticleGrid(geom, (dx,), ExponentialWeightFunction(one(T), T(range) * dx), W)
+    wf   = ExponentialWeightFunction(one(T), T(range) * dx)
+    jitter == 0 && return ParticleGrid(geom, (dx,), wf, W)
+    return ParticleGrid(geom, (dx,), wf, W; randomness = (T(jitter),), rng = Random.MersenneTwister(7))   # (the same cloud for every W)
 end
 
 "Periodic 2-D particle grid on [0, 1]² with `W` components per particle."
@@ -159,14 +161,14 @@ end
 @inline HyperCloudCore.block_is_admissible(g::GuardedTransport, U::State, b::Int) = all(isfinite, U)
 
 "Both pipelines on the 8-velocity transport with a box per component (a discontinuity), MUSCL3 without a limiter, with MOOD."
-function mood_runs(eq_f, eq_b, mood, tableau; sources_b = (), sources_f = (), N = 80, tend = 0.3, order = 3)
+function mood_runs(eq_f, eq_b, mood, tableau; sources_b = (), sources_f = (), N = 80, tend = 0.3, order = 3, jitter = 0)
     box(x, k) = 1 + (abs(x) < 0.3 ? 1.0 : 0.0) * (1 + 0.1k)
-    pg_f = block_pg_1d(N, 8)
+    pg_f = block_pg_1d(N, 8; jitter)
     for i in 1:N
         x = pg_f.core.positions[i][1]
         pg_f.rhos[i] = State{8, Float64}(ntuple(k -> box(x, k), 8))
     end
-    pg_b = block_pg_1d(N, 2)
+    pg_b = block_pg_1d(N, 2; jitter)
     bs   = BlockState(eq_b, pg_b)
     set_block_states!((x, b) -> State{2, Float64}(box(x[1], 2b - 1), box(x[1], 2b)), bs, pg_b)
     interp_f = MUSCL(Float64, 1, 8, order, NoLimiter(), RusanovFlux())
@@ -801,6 +803,13 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         eq_b = DiscreteTransport(Val(2), sym)
         # MOODu2 (the plateau and the curvature test need the block's own gradients): the same particles drop as in the standard run
         dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, MOOD(EPD1(), MOODu2(1e-3)), RK3_SSP_Tableau(Float64))
+        @test dev < 1e-12
+        @test any(mood_flags(ts_b)) && mood_flags(ts_b) == mood_flags(ts_f)
+        @test pg_b.core.particle_orders[1:pg_b.meta.N] == pg_f.core.particle_orders[1:pg_f.meta.N]
+        # MOODu3 on a jittered cloud (its second differences take the block's own gradients, which only matter off a
+        # lattice): the same particles drop as in the standard run
+        dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, MOOD(EPD1(), MOODu3(1e-3)), RK3_SSP_Tableau(Float64); jitter = 0.05)
+        @test pg_b.core.positions[1:pg_b.meta.N] == pg_f.core.positions[1:pg_f.meta.N]
         @test dev < 1e-12
         @test any(mood_flags(ts_b)) && mood_flags(ts_b) == mood_flags(ts_f)
         @test pg_b.core.particle_orders[1:pg_b.meta.N] == pg_f.core.particle_orders[1:pg_f.meta.N]

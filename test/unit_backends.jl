@@ -32,7 +32,7 @@
         ("MUSCL2 Minmod MOODu1 EPD2 SSPRK54", () -> MUSCL(Float64, 1, 1, 2, MinmodLimiter(:hard), RusanovFlux()), MOOD(EPD2(), MOODu1(1e-6)), RK4_SSP_Tableau(Float64), NoGridMover()),
         ("MUSCL3 BJ soft MOODu2 streamed", () -> MUSCL(Float64, 1, 1, 3, BarthJespersenLimiter(:soft), RusanovFlux(); streamed = true), MOOD(EPD1(), MOODu2(1e-6)), RK2_SSP_Tableau(Float64), NoGridMover()),
         ("MUSCL5 aligned streamed",       () -> MUSCL(Float64, 1, 1, 5, NoLimiter(), AlignedRusanovFlux(); div_order = 5, streamed = true), MOOD(EPD1(), MOODu2(1e-6)), RK3_SSP_Tableau(Float64), NoGridMover()),
-        ("MUSCL4 IMEX ARS222",            () -> MUSCL(Float64, 1, 1, 4, NoLimiter(), RusanovFlux()), MOOD(EPD1(), MOODu1(1e-6)), IMEX_ARS222_Tableau(Float64), NoGridMover()),
+        ("MUSCL4 IMEX ARS222 MOODu3",     () -> MUSCL(Float64, 1, 1, 4, NoLimiter(), RusanovFlux()), MOOD(EPD1(), MOODu3(1e-6)), IMEX_ARS222_Tableau(Float64), NoGridMover()),
         ("MUSCL3 sinusoidal RK2",         () -> MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux()), MOOD(), RK2_SSP_Tableau(Float64), sinus),
         ("MUSCL1 moment moving",          () -> MUSCL(Float64, 1, 1, 1, NoLimiter(), AlignedRusanovFlux(); moment_correction = true), MOOD(), RK2_SSP_Tableau(Float64), mover),
         ("Central2 RK2",                  () -> CentralDivergence(Float64, 1, 1, 2), MOOD(), RK2_SSP_Tableau(Float64), NoGridMover()),
@@ -66,6 +66,44 @@
     end
 
     if TEST_GROUP != "backends-a"                       # the remaining checks run once, in `backends-b`
+        @testset "MOODu3 with a non-advective rate through the stepper (isothermal Euler)" begin
+            # A gas that is compressed at x = 0 (u = −0.3 sin πx) with a density that barely varies there: the density
+            # rises above its neighbours by Δt ρ |u_x| per substep, which is the equation at work. The stepper hands the
+            # criterion the equation and the substep; the rate runs inside the flag kernel, on every backend. The
+            # smooth-extremum override is off (ratio < 0), so only the tolerance can accept the violation.
+            eqi = IsothermalEuler(1.0)
+            function iso(backend, crit; N = 80, steps = 5)
+                set_backend!(backend)
+                dxi = 2 / N
+                pg  = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (dxi,),
+                                   ExponentialWeightFunction(1.0, 2.5dxi), 2)
+                for i in 1:pg.meta.N
+                    x = pg.core.positions[i][1]; ρ = 1 + 1e-3 * x
+                    pg.rhos[i] = State{2, Float64}(ρ, -0.3ρ * sin(π * x))
+                end
+                ts = GeneralRKTimeStepper(eqi, MUSCL(Float64, 1, 2, 2, NoLimiter(), RusanovFlux()), MOOD(EPD1(), crit), RK2_SSP_Tableau(Float64))
+                dti = 0.2 * dxi / 1.3
+                near = [i for i in 1:pg.meta.N if abs(pg.core.positions[i][1]) < 0.2]
+                nflag = 0
+                for k in 0:steps - 1
+                    ts(eqi, pg, k * dti, dti)
+                    nflag += count(i -> mood_flags(ts)[i], near)
+                end
+                return copy(view(pg.rhos, 1:pg.meta.N)), nflag
+            end
+            try
+                ref, n_tol  = iso(PolyesterBackend(), MOODu3(1e-10; ratio = -1))
+                _, n_strict = iso(PolyesterBackend(), MOODu3(1e-10; ratio = -1, gate = 0))
+                @test n_tol == 0                    # within gate · Δt · |N| on a smooth stencil
+                @test n_strict > 0                  # without the tolerance the compression is flagged at every step
+                dev, n_dev = iso(ka, MOODu3(1e-10; ratio = -1))       # the rate compiled as a device kernel (PoCL)
+                @test n_dev == 0
+                @test all(i -> isapprox(dev[i], ref[i]; atol = 1e-12), eachindex(ref))
+            finally
+                set_backend!(PolyesterBackend())
+            end
+        end
+
         @testset "Kernel views and device grids" begin
             pg = make_pg_1d(20)
             kv = HyperCloudCore.Adapt.adapt(Array, pg)                      # what a kernel receives

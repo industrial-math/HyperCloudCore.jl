@@ -72,6 +72,7 @@ end
         methods[Symbol("plain$o")] = muscl(o)
         methods[Symbol("mood$o")]  = muscl(o; mood = (:U2, :EPD1))
     end
+    methods[:u3_2] = muscl(2; mood = (:U3, :EPD1))        # MOODu3: the smooth-extremum test needs no curvature coefficients
     sim = run_suite(shared, methods; varied = Dict(:Grid_Ns => [(200,), (400,)]))
 
     errs = Dict{Symbol, Float64}()
@@ -96,6 +97,12 @@ end
         for o in 2:5
             @test errs[Symbol("mood$o")] <= 3 * errs[Symbol("plain$o")]
         end
+    end
+    @testset "MOODu3 keeps the smooth peak at order 2" begin
+        coarse, fine = sim(:u3_2; Grid_Ns = (200,)), sim(:u3_2; Grid_Ns = (400,))
+        e3 = final_stat(fine, :relative_l2error)
+        @test e3 <= 1.02 * errs[:plain2] < errs[:mood2]      # as without MOOD; MOODu2 at order 2 clips the peak
+        @test 1.5 < eoc(coarse, fine) < 2.5
     end
 end
 
