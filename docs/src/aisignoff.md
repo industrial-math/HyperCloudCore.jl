@@ -11,8 +11,8 @@ severity it left open, from none or trivial (F0) to critical (F3), and F- where 
 line since it last changed.
 
 The declarations are in `SIGNOFF.toml` and in the descriptions of the merged pull requests, and
-[aisignoff](https://industrial-mathematics-group.github.io/aisignoff/) checks them on every pull request. The levels
-are defined in the [aisignoff documentation](https://industrial-mathematics-group.github.io/aisignoff/levels/).
+[aisignoff](https://industrial-math.github.io/aisignoff/) checks them on every pull request. The levels
+are defined in the [aisignoff documentation](https://industrial-math.github.io/aisignoff/levels/).
 
 The report below was generated from the commit these pages were built from. Click a folder in the sunburst to zoom
 in, and a file to see the level of each line.

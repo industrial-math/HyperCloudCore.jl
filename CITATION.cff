@@ -8,7 +8,7 @@ authors:
 title: "HyperCloudCore.jl: High-performance, physics-agnostic meshless solver backend for hyperbolic PDEs"
 version: 0.9.12
 date-released: 2026-11-30
-url: "https://github.com/industrial-mathematics-group/HyperCloudCore.jl"
+url: "https://github.com/industrial-math/HyperCloudCore.jl"
 identifiers:
   - type: doi
     value: 10.5281/zenodo.23124663
