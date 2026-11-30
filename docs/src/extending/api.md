@@ -20,7 +20,7 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 | `max_eigenvalue(eq, U, d, shift) -> T` | optional | exact relative wave speed on moving grids |
 | `is_admissible(eq, U) -> Bool` | optional | MOOD's physical admissibility detection (default: all components finite) |
 | `nonadvective_rate(eq, U, G) -> State` | optional | what the equation does to a state besides transporting it: the tolerance of `MOODu3` (default: zero) |
-| `state_scale(eq, U) -> State` | optional | the scale of each component: the cap of that tolerance (default: `abs.(U)`) |
+| `state_scale(eq, U) -> State` | optional | the scale of each component: the cap of that tolerance, what `MOODu3` takes for a jump or for noise (default: `abs.(U)`) |
 | `prim2cons`, `cons2prim` | optional | conversions (identity by default) |
 
 Write PDE-dependent code against these methods rather than against fields of `eq`. On moving grids the schemes receive the PDE wrapped in an `ALEFrame`, and only the API methods are forwarded through that wrapper.

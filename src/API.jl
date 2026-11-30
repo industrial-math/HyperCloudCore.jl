@@ -114,9 +114,9 @@ The material (transport) velocity of the state. Only required by Lagrangian-type
 
 What the equation does to a state besides transporting it: along a particle path `DU/Dt = −N(U, ∇U)`, and this returns
 `|N|` per component (term by term, so nothing cancels) for the state `U` with the gradient `G` (`G[d]` is `∂U/∂x_d` for
-`d = 1 … D`, e.g. the coefficients a scheme caches, [`cached_gradients`](@ref)). An exact solution leaves the range of
-the states it is transported from by at most `Δt |N|` in a step `Δt`: the discrete maximum principle belongs to the
-transport alone, and [`MOODu3`](@ref) relaxes it by this much.
+`d = 1 … D`, e.g. the coefficients a scheme caches, see [`has_cached_gradients`](@ref)). An exact solution leaves the
+range of the states it is transported from by at most `Δt |N|` in a step `Δt`: the discrete maximum principle belongs
+to the transport alone, and [`MOODu3`](@ref) relaxes it by this much.
 
 The default is zero, the right value for a scalar conservation law (`u_t + f'(u)·∇u = 0`) and for the transport of a
 kinetic model. A system adds a method where its states are not just transported, e.g. the Euler equations:
@@ -129,10 +129,11 @@ Euler terms at a contact discontinuity, where `u` and `p` are uniform). Runs ins
 """
     state_scale(eq, U::State) -> State
 
-The scale of each component of the state `U`: what a change of that component is measured against (the cap of the
-tolerance of [`MOODu3`](@ref), its round-off floor). The default is `abs.(U)`; a system whose components vanish without
-being small gives a scale that doesn't, e.g. the Euler equations `sqrt(2ρE)` for every momentum component (the
-largest momentum the state can hold; a fluid at rest has a momentum scale too). Runs inside kernels; `eq` may be `nothing`.
+The scale of each component of the state `U`: what a change of that component is measured against ([`MOODu3`](@ref):
+the cap of its tolerance, what counts as a jump or as noise, its round-off floor). The default is `abs.(U)`; a system
+whose components vanish without being small gives a scale that doesn't, e.g. the Euler equations `sqrt(2ρE)` for every
+momentum component (the largest momentum the state can hold; a fluid at rest has a momentum scale too). Runs inside
+kernels; `eq` may be `nothing`.
 """
 @inline state_scale(eq, U::State) = abs.(U)
 

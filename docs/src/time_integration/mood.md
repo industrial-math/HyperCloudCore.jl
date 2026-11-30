@@ -45,7 +45,7 @@ Next to a wall the neighbours include ghosts, whose gradients and curvatures are
 
 Without cached coefficients, or at order ≤ 2, the smooth-extremum test is not available: there `MOODu2` accepts plateaus only, and a smooth peak is clipped, which costs some accuracy at extrema.
 
-**`MOODu3(δ; tolerance = 0.3, gate = 8, ratio = 1/2)`: the DMP up to what the equation does besides transport, with a smooth-extremum test from second differences.** The discrete maximum principle is a property of transport: a state that is only carried along cannot leave the range of the states it comes from. A system does more to its states. Along a particle path
+**`MOODu3(δ; tolerance = 0.3, gate = 8, ratio = 1/2, smooth = 0.05, jump = 0.1, noise = 1e-3)`: the DMP up to what the equation does besides transport, with a smooth-extremum test from second differences.** The discrete maximum principle is a property of transport: a state that is only carried along cannot leave the range of the states it comes from. A system does more to its states. Along a particle path
 
 ```math
 \frac{DU}{Dt} = -N(U, \nabla U), \qquad
@@ -57,23 +57,29 @@ so an exact solution leaves the range of its neighbourhood by up to $\Delta t\,|
 1. it is **within the tolerance** $v \le \tau$,
 
    ```math
-   \tau = \min\Big(\texttt{tolerance}\cdot N_p^{-3/(2D)}\; S,\quad \texttt{gate}\cdot\Delta t\,|N(U_i, \nabla U_i)|\Big),
+   \tau = \begin{cases}
+   \texttt{gate}\cdot\Delta t\,|N(U_i, \nabla U_i)| & \text{where the component is smooth,}\\[2pt]
+   \min\big(\texttt{gate}\cdot\Delta t\,|N(U_i, \nabla U_i)|,\ \ \texttt{tolerance}\cdot N_p^{-3/(2D)}\, S\big) & \text{where it is rough,}\\[2pt]
+   0 & \text{next to a jump of any component,}
+   \end{cases}
    ```
 
    with $|N|$ from [`nonadvective_rate`](@ref)`(eq, U, G)` (term by term, evaluated with the gradient the scheme cached for the reference state), $S$ from [`state_scale`](@ref)`(eq, U)`, $N_p$ the number of interior particles and $\Delta t$ the step the candidate lies ahead of its reference (the Euler substep of an SSP tableau).
 
-   - The **gate** $\Delta t\,|N|$ is the size of the truncation error of $\nabla\!\cdot u$ in smooth incompressible flow, it lets a smooth extremum grow as fast as the pressure drives it (the mode of a Kelvin–Helmholtz layer), and it is **exactly zero at a contact discontinuity or a slip line**: velocity and pressure are uniform there, and the gradient operator of the scheme is linear in the state, so $\nabla\!\cdot u$ and $\nabla p$ computed from the gradients of the conserved state vanish to round-off whatever the density does. The criterion stays strict where a tolerance would let overshoots creep.
-   - The **cap** bounds the tolerance at shocks and kinks, where the gradients are the jump over the spacing and $\Delta t\,|N|$ is a fraction of the jump. Relative to the state it shrinks like $h^{3/2}$ (the relaxation of the bounds in the convex limiting of Guermond, Nazarov, Popov and Tomas): faster than the number of steps grows, so what it lets through in a run vanishes under refinement, and more slowly than the $h^2$ by which a change of order of a neighbour perturbs a smooth state, so the drops of the criterion do not trigger further drops. With a fixed cap of $10^{-4}$ the Gresho vortex ran at full order at $100^2$ and $200^2$ and collapsed to first order at $50^2$: the kinks of its profile violate by about $4\cdot10^{-4}$ there, the particles next to them drop, and the grid noise of the flickering first-order patches trips the next ones.
+   - The **rate** $\Delta t\,|N|$ is the size of the truncation error of $\nabla\!\cdot u$ in smooth incompressible flow, and it lets a smooth extremum grow as fast as the pressure drives it (the mode of a Kelvin–Helmholtz layer) or the flow compresses it (the cold gas ahead of the Noh shock gains 0.1 to 1 % of density per step). It is **zero to round-off at a contact discontinuity**: velocity and pressure are uniform there, and the gradient operator of the scheme is linear in the state, so $\nabla\!\cdot u$ and $\nabla p$ computed from the gradients of the conserved state vanish whatever the density does. A plain tolerance $\varepsilon\,|U|$ instead lets the overshoot of an advected contact creep in proportion to $\varepsilon$ (1 % after 2 periods and 7 % after 10 for $\varepsilon = 10^{-4}$).
+   - A component is **rough** where the largest second difference over the stencil ($L_j$ below) exceeds both `smooth` times the range of the component over the stencil and `noise` times its scale $S$. A jump of any strength has second differences of a third of its height, a profile resolved by more than a few particles has not. The second bound keeps the grid noise of a nearly constant component from counting as rough.
+   - The **cap** bounds the tolerance at weak shocks and kinks, where the gradients are the jump over the spacing and $\Delta t\,|N|$ is a fraction of the jump. Relative to the state it shrinks like $h^{3/2}$ (the relaxation of the bounds in the convex limiting of Guermond, Nazarov, Popov and Tomas): faster than the number of steps grows, so what it lets through in a run vanishes under refinement, and more slowly than the $h^2$ by which a change of order of a neighbour perturbs a smooth state, so the drops of the criterion do not trigger further drops. With a fixed cap of $10^{-4}$ the Gresho vortex ran at full order at $100^2$ and $200^2$ and collapsed to first order at $50^2$: the kinks of its profile violate by about $4\cdot10^{-4}$ there, the particles next to them drop, and the grid noise of the flickering first-order patches trips the next ones.
+   - The stencil is **next to a jump** if some component is rough and varies by more than `jump` times its scale over the stencil of $i$ or of one of its neighbours. Every component is then held to the strict principle. At a strong shock, a contact or a slip line the gradients behind $|N|$ are the jump over the spacing times the irregularity of the cloud, also in the components that do not jump: the discrete $\nabla\!\cdot u$ across a slip line on a jittered cloud is not small, and the tolerance it would give the density and the energy is what the velocity then overshoots by.
 
-   The default [`nonadvective_rate`](@ref) is zero: for a scalar conservation law and for the transport of a kinetic model the maximum principle holds as it is, and `MOODu3` is strict.
+   The default [`nonadvective_rate`](@ref) is zero: for a scalar conservation law and for the transport of a kinetic model the maximum principle holds as it is, and `MOODu3` is strict. So it is in the block pipeline, which hands the criterion neither the equation nor the step.
 
-2. or it is a **smooth extremum**: the second differences of the previous stage,
+2. or it is a **smooth extremum**: the second differences of the previous stage against the linear reconstruction,
 
    ```math
-   L_j = \frac{\sum_{k \in \nu(j)} w_{jk}\,(U_k - U_j)}{\sum_{k \in \nu(j)} w_{jk}} \;\approx\; \frac{\langle r^2\rangle}{2D}\,\Delta U_j ,
+   L_j = \frac{\sum_{k \in \nu(j)} w_{jk}\,(U_k - U_j - \nabla U_j\cdot x_{jk})}{\sum_{k \in \nu(j)} w_{jk}} \;\approx\; \frac{\langle r^2\rangle}{2D}\,\Delta U_j ,
    ```
 
-   have one sign over $\nu(i) \cup \{i\}$ and comparable magnitudes among the neighbours within $1.5h$ ($\min_j |L_j| \ge \texttt{ratio}\,\max_j |L_j|$). Next to a jump they change sign across it or collapse beside it, and on a grid-scale oscillation they alternate. The test needs no curvature coefficients, so it also works at order 2 and for schemes without a gradient cache, and there is no bound on $v$: a smooth extremum may move and grow.
+   have one sign over $\nu(i) \cup \{i\}$ and comparable magnitudes among the neighbours within $1.5h$ ($\min_j |L_j| \ge \texttt{ratio}\,\max_j |L_j|$). Next to a jump they change sign across it or collapse beside it, and on a grid-scale oscillation they alternate. The gradient is the cached one (without a gradient cache the term is left out, which leaves a first-order term on an irregular cloud). The test needs no curvature coefficients, so it also works at order 2, and there is no bound on $v$: a smooth extremum may move and grow.
 
 Otherwise the particle is flagged. There is no plateau test: a component that barely varies is covered by the tolerance where the equation acts on it, and is held to the strict principle where it is only transported.
 
@@ -83,16 +89,24 @@ Measured with HyperCloud's Euler equations (Float64, jittered clouds, $R = 2.5\,
 |:--|:--|:--|:--|:--|:--|
 | Gresho vortex, $t = 1$, K2, $50^2$ | $L^1(\rho u)$ | 0.153 | 0.054 | 0.054 | 0.075 |
 | Gresho, K2, $100^2$ | $L^1(\rho u)$ | 0.135 | 0.0158 | 0.0160 | 0.0283 |
-| Gresho, K4 (MLS 4), $100^2$ | $L^1(\rho u)$ | 0.121 | 0.00264 | 0.00265 | |
+| Gresho, K2, $200^2$ | $L^1(\rho u)$ | 0.1075 | 0.0074 | 0.0074 | |
+| Gresho, K4 (MLS 4), $100^2$ | $L^1(\rho u)$ | 0.121 | 0.00262 | 0.00265 | |
+| isentropic vortex, $t = 1$, K2, $50^2$ / $100^2$ | $L^1(\rho)$ | 0.0075 / 0.0043 | 0.0032 / 0.00067 | 0.0030 / 0.00067 | |
 | Kelvin–Helmholtz, $256^2$, $t = 1.5$, K2 | mode amplitude | $9.2\cdot10^{-4}$ | $6.8\cdot10^{-2}$ | $6.8\cdot10^{-2}$ | $5.6\cdot10^{-2}$ |
+| Noh, $200^2$, $t = 0.6$, K2 | $L^1(\rho)$ | 0.164 | 0.156 | 0.086 | |
 | advected density box (1-D, 200 particles, 2 periods), K2 | overshoot | $2.3\cdot10^{-3}$ | $4\cdot10^{-5}$ | 0.105 | $10^{-5}$ |
-| the same after 10 periods, K2 | overshoot | $1.4\cdot10^{-2}$ | $1.2\cdot10^{-4}$ | | |
-| the same, K4, 2 / 10 periods | overshoot | $5\cdot10^{-4}$ / $1.8\cdot10^{-3}$ | $10^{-5}$ / $5\cdot10^{-5}$ | $7\cdot10^{-2}$ | |
+| the same after 10 periods, K2 | overshoot | $1.4\cdot10^{-2}$ | $1.3\cdot10^{-4}$ | | |
+| the same, K4, 2 / 10 periods | overshoot | $5\cdot10^{-4}$ / $1.8\cdot10^{-3}$ | $10^{-5}$ / $4\cdot10^{-5}$ | $7\cdot10^{-2}$ | |
 | advected sine, 25 particles per wavelength, K2 | $L^1(\rho)$ | 0.231 | 0.091 | 0.091 | |
-| Sod tube, 400 particles ($R = 5.5\,\Delta x$), K2 | $L^1(\rho)$, overshoot, TV excess | 0.0125, $9\cdot10^{-5}$, 0.45 % | 0.0124, $2\cdot10^{-5}$, 0.35 % | 0.0088, $1.3\cdot10^{-2}$, 13 % | 0.0086, 0, 1.9 % |
+| Sod tube, 400 particles ($R = 5.5\,\Delta x$), K2 | $L^1(\rho)$, overshoot, TV excess | 0.0125, $9\cdot10^{-5}$, 0.45 % | 0.0128, $4\cdot10^{-5}$, 0.35 % | 0.0088, $1.3\cdot10^{-2}$, 13 % | 0.0086, 0, 1.9 % |
 | Sod tube, K4 (MLS 4) | $L^1(\rho)$, overshoot, TV excess | 0.0068, $5\cdot10^{-4}$, 0.5 % | 0.0069, $1.5\cdot10^{-3}$, 0.9 % | 0.0041, $7\cdot10^{-3}$, 18 % | |
+| weak pressure jump (ratio 1.02) in a periodic box, 1-D, K2 | total variation of $\rho$ | 0.0567 | 0.0584 | 0.0708 | |
+| sharp slip line ($u = \pm 0.5$), $64^2$, $t = 0.2$, K2 | velocity overshoot | 0 | 0.026 | 0.062 | |
+| the same, K4 (MLS 4) | velocity overshoot | 0.006 | 0.030 | 0.118 | |
 
-The mode of the Kelvin–Helmholtz layer and the Gresho vortex are what `MOODu2` loses (it suppresses the first and dissipates the second at every resolution); at the contact `MOODu3` is stricter than `MOODu2`, whose plateau test lets small overshoots through at every step. At shocks the two are close.
+The mode of the Kelvin–Helmholtz layer and the Gresho vortex are what `MOODu2` loses (it suppresses the first and dissipates the second at every resolution); at the contact `MOODu3` is stricter than `MOODu2`, whose plateau test lets small overshoots through at every step. At shocks the two are close, and at a strong one both are more dissipative than the admissibility check alone (Noh: 0.156 and 0.164 against 0.086): the drops at the front lower the density plateau behind it (13.5 and 13.4 against 14.7, exact 16).
+
+**What `MOODu3` does not bound** is the last block of the table. A jump is strict only while it is a jump: once the first-order scheme has smeared a slip line over a few spacings it is a resolved shear layer to the criterion, and the rate of a marginally resolved layer on an irregular cloud is not small. The velocity then overshoots by 2 to 3 % of the jump at $t = 0.2$, the same at $64^2$, $128^2$ and $256^2$, and by about 5 % at $t = 1$ (without a criterion: 6 %). This is the other side of letting a shear layer roll up, and a sharp slip line is unstable at every wavelength; `MOODu2` holds it by suppressing the instability altogether. Positivity does not depend on the criterion (see PAD below). With a gradient limiter the cached gradients are the limited ones, so the cancellation of the rate at a weak contact (one below `jump`) is lost; MOOD schemes run without a limiter.
 
 **`OnlyMOOD()`** flags every particle (useful for testing: one step drives everything to order 1). **`NoMOOD`** (via `MOOD()`) never flags, and switches the checks off altogether. **`MOODPAD()`** never flags on the solution either, but keeps the admissibility check below active: the choice for schemes with an a priori limiter (e.g. `VenkatakrishnanLimiter`, which is not positivity preserving) that only need the positivity safeguard.
 
