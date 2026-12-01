@@ -72,7 +72,8 @@ end
 
 `MOOD` namespace. `:criterion` and `:strategy` (both default `:none`) select
 [`build_mood_criterion`](@ref) and [`build_mood_strategy`](@ref); with both `:none` MOOD is disabled
-(`MOOD()`), otherwise both have to be set. See
+(`MOOD()`), otherwise both have to be set. `:diagnostics => true` (default `false`) makes the stepper record what MOOD
+does and why ([`MOODDiagnostics`](@ref)). See
 [Multi-Dimensional Optimal Order Detection (MOOD)](@ref).
 """
 function build_mood end
@@ -88,5 +89,5 @@ function build_mood(mood_conf::Dict, context::Dict)
     criterion = build_mood_criterion(Val(crit_sym), mood_conf, context)
     strategy  = build_mood_strategy(Val(strat_sym), mood_conf, context)
     
-    return MOOD(strategy, criterion)
+    return MOOD(strategy, criterion; diagnostics = Bool(get(mood_conf, :diagnostics, false)))
 end

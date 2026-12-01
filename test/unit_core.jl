@@ -1675,6 +1675,86 @@ HyperCloudCore.state_scale(::_U3TestEq, U::State) = one.(U)
         @test r[1] > 0 && r[2] == 0                                                    # the range over the stencil, per component
     end
 
+    @testset "Diagnostics: the event of a check (which components, why, how far)" begin
+        R = mood_reasons()
+        has(bits, names...) = all(n -> (bits & getproperty(R, n)) != 0, names)
+        function event(crit, p, cand; eq = nothing, dt = nothing)
+            mood = MOOD(EPD2(), crit)
+            aux  = HyperCloudCore._mood_aux(crit, U, pg, dt)
+            return HyperCloudCore._criterion_check(mood, muscl, p, U[p], pg.neighbor.ranges[p], cand, pg, U, aux, eq,
+                                                   HyperCloudCore._new_event(true, cand))
+        end
+        # a jump in both components: both rejected next to it, the worst by the violation relative to its range
+        set_fields!(x -> x[1] < 0.5 ? 0.0 : 1.0, x -> x[1] < 0.5 ? 0.0 : 2.0)
+        p = nearest((0.5 - dx, 0.5))
+        flagged, ev = event(MOODu3(δ), p, State{2, Float64}(1 + 1e-3, 2.0))
+        @test flagged && ev.rejected == (true, false) && ev.component == 1 && ev.violation ≈ 1e-3 && ev.hi - ev.lo == 1.0
+        @test has(ev.reasons, :dmp, :near_jump) && !has(ev.reasons, :rough) && !has(ev.reasons, :smooth) && !has(ev.reasons, :no_tolerance)
+        @test has(ev.reasons, :extremum_sign) || has(ev.reasons, :extremum_ratio)
+        @test ev.tolerance == 0 && ev.threshold == δ
+        flagged, ev = event(MOODu3(δ), p, State{2, Float64}(1 + 1e-3, 2 + 1e-1))
+        @test flagged && ev.rejected == (true, true) && ev.component == 2 && ev.violation ≈ 1e-1 && ev.hi - ev.lo == 2.0   # 0.05 > 0.001
+        @test mood_reason_names(ev.reasons) == [n for n in keys(R) if has(ev.reasons, n)] && :dmp in mood_reason_names(ev.reasons)
+        # the same check without an event: the flag alone, as before
+        mood = MOOD(EPD2(), MOODu3(δ))
+        @test HyperCloudCore._criterion_check(mood, muscl, p, U[p], pg.neighbor.ranges[p], State{2, Float64}(1 + 1e-3, 2.0), pg, U, nothing, nothing, nothing) === (true, nothing)
+        @test event(MOODu3(δ), p, U[p]) == (false, HyperCloudCore._new_event(true, U[p]))                 # nothing rejected: an empty event
+        # MOODu1, and MOODu2 at order 2 (no curvature test): the strict principle
+        for crit in (MOODu1(δ), MOODu2(δ; plateau = 0))
+            flagged, ev = event(crit, p, State{2, Float64}(1 + 1e-3, 2.0))
+            @test flagged && ev.reasons == R.dmp | R.no_tolerance | R.extremum_off && ev.component == 1 && ev.violation ≈ 1e-3
+        end
+        @test event(OnlyMOOD(), p, U[p])[2].reasons == R.unspecified
+        @test event(MOODPAD(), p, U[p]) == (false, HyperCloudCore._new_event(true, U[p]))
+        # a rough component (the ripple): the cap is the tolerance; without the equation there is none
+        set_fields!(x -> 1 + 1e-2 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3), x -> 0.0; gx = x -> (0.3, 0.0))
+        p = nearest((0.31, 0.37))
+        hi = local_extrema(p, 1)[2]
+        eq = _U3TestEq()
+        flagged, ev = event(MOODu3(δ; ratio = -1), p, State{2, Float64}(hi + 4e-3, 0.0); eq, dt = 1e-2)
+        @test flagged && has(ev.reasons, :dmp, :rough, :extremum_off) && !has(ev.reasons, :no_tolerance) && !has(ev.reasons, :near_jump)
+        @test ev.tolerance ≈ 0.3 * pg.meta.N_interior^(-3 / 4) && ev.scale == 1.0
+        flagged, ev = event(MOODu3(δ; ratio = -1), p, State{2, Float64}(hi + 4e-3, 0.0))
+        @test flagged && has(ev.reasons, :dmp, :rough, :no_tolerance) && ev.tolerance == 0
+        # a smooth component beyond the rate
+        set_fields!(x -> 1 + 0.5 * sin(2π * x[1]), x -> 0.0; gx = x -> (0.3, 0.0))
+        p = nearest((0.5, 0.5))
+        hi = local_extrema(p, 1)[2]
+        flagged, ev = event(MOODu3(δ; ratio = -1), p, State{2, Float64}(hi + 3e-2, 0.0); eq, dt = 1e-2)
+        @test flagged && has(ev.reasons, :dmp, :smooth) && !has(ev.reasons, :rough) && ev.tolerance ≈ 8 * 1e-2 * 0.3 && ev.violation ≈ 3e-2
+    end
+
+    @testset "Diagnostics: the edges a drop lowers (the end-of-step pass)" begin
+        # one particle at order 1 among particles at order 2: with EPD1 (and EPD0) its own edges run at order 1, with
+        # EPD2 every edge of every neighbour does
+        K  = 2
+        p0 = nearest((0.5, 0.5))
+        nb(i) = [pg.neighbor.indices[k] for k in pg.neighbor.ranges[i]]
+        hop1 = Set(nb(p0)); hop2 = union(hop1, (Set(nb(j)) for j in hop1)...)
+        counts = Dict{Symbol, Any}()
+        for (name, strategy) in ((:EPD0, EPD0()), (:EPD1, EPD1()), (:EPD2, EPD2()))
+            fill!(pg.core.particle_orders, K); pg.core.particle_orders[p0] = 1
+            d = HyperCloudCore.MOODDiagnostics{Float64}(Array, 2)
+            work = HyperCloudCore.MOODWork(Array; diagnostics = d)
+            HyperCloudCore.update_size!(work, N)
+            for _ in 1:3
+                HyperCloudCore._step_diagnostics!(d, MOOD(strategy, MOODu1(δ)), work, pg, K)
+            end
+            f = mood_diagnostic_fields(d)
+            @test d.steps[] == 3 && f.dropped_steps == [i == p0 ? 3 : 0 for i in 1:N]
+            reach = strategy isa EPD2 ? hop2 : union(hop1, Set(p0))
+            @test Set(findall(>(0), f.lowered_steps)) == union(reach, Set(p0)) && all(i -> f.lowered_steps[i] in (0, 3), 1:N)
+            @test f.lowered_edges[p0] ≈ 3                                              # every edge of the dropped particle
+            j = first(hop1)
+            @test f.lowered_edges[j] ≈ (strategy isa EPD2 ? 3 : 3 / length(nb(j)))      # EPD1: only the edge to it
+            counts[name] = count(>(0), f.lowered_steps)
+            reset_mood_diagnostics!(d)
+            @test d.steps[] == 0 && all(iszero, mood_diagnostic_fields(d).lowered_steps)
+        end
+        @test counts[:EPD0] == counts[:EPD1] < counts[:EPD2]
+        fill!(pg.core.particle_orders, 2)
+    end
+
     @testset "Round-off of the state is not a violation" begin
         set_fields!(x -> 1 + 1e-3 * sin(20π * x[1] + 0.7) * cos(20π * x[2] + 0.3), x -> 0.0)
         p = nearest((0.31, 0.37))
@@ -1711,6 +1791,10 @@ HyperCloudCore.state_scale(::_U3TestEq, U::State) = one.(U)
         @test c0_.jump == HyperCloudCore.U3_JUMP_DEFAULT == MOODu3(δ).jump == 0.1
         @test c0_.noise == HyperCloudCore.U3_NOISE_DEFAULT == MOODu3(δ).noise == 1e-3
         @test_throws KeyError build_mood_criterion(Val(:U3), Dict{Symbol, Any}(), ctx)   # :delta_relax is mandatory, as for :U1 and :U2
+        # the diagnostics are asked for through the MOOD object
+        mconf = Dict{Symbol, Any}(:criterion => :U3, :strategy => :EPD2, :delta_relax => 1e-4)
+        @test !build_mood(mconf, ctx).diagnostics && build_mood(merge(mconf, Dict{Symbol, Any}(:diagnostics => true)), ctx).diagnostics
+        @test MOOD(EPD1(), MOODu1(δ)).diagnostics == false && MOOD(EPD1(), MOODu1(δ); diagnostics = true).diagnostics
         @test nonadvective_rate(nothing, U[1], muscl.gradients[1]) == zero(U[1])          # the defaults of the API
         @test state_scale(nothing, State{2, Float64}(-2.0, 3.0)) == State{2, Float64}(2.0, 3.0)
     end

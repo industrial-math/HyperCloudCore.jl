@@ -72,7 +72,7 @@
             # criterion the equation and the substep; the rate runs inside the flag kernel, on every backend. The
             # smooth-extremum override is off (ratio < 0), so only the tolerance can accept the violation.
             eqi = IsothermalEuler(1.0)
-            function iso(backend, crit; N = 80, steps = 5)
+            function iso(backend, crit; N = 80, steps = 5, diagnostics = false)
                 set_backend!(backend)
                 dxi = 2 / N
                 pg  = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (dxi,),
@@ -81,7 +81,7 @@
                     x = pg.core.positions[i][1]; ρ = 1 + 1e-3 * x
                     pg.rhos[i] = State{2, Float64}(ρ, -0.3ρ * sin(π * x))
                 end
-                ts = GeneralRKTimeStepper(eqi, MUSCL(Float64, 1, 2, 2, NoLimiter(), RusanovFlux()), MOOD(EPD1(), crit), RK2_SSP_Tableau(Float64))
+                ts = GeneralRKTimeStepper(eqi, MUSCL(Float64, 1, 2, 2, NoLimiter(), RusanovFlux()), MOOD(EPD1(), crit; diagnostics), RK2_SSP_Tableau(Float64))
                 dti = 0.2 * dxi / 1.3
                 near = [i for i in 1:pg.meta.N if abs(pg.core.positions[i][1]) < 0.2]
                 nflag = 0
@@ -89,6 +89,7 @@
                     ts(eqi, pg, k * dti, dti)
                     nflag += count(i -> mood_flags(ts)[i], near)
                 end
+                diagnostics && return copy(view(pg.rhos, 1:pg.meta.N)), mood_diagnostic_fields(mood_diagnostics(ts)), mood_component_rejections(mood_diagnostics(ts))
                 return copy(view(pg.rhos, 1:pg.meta.N)), nflag
             end
             try
@@ -99,6 +100,20 @@
                 dev, n_dev = iso(ka, MOODu3(1e-10; ratio = -1))       # the rate compiled as a device kernel (PoCL)
                 @test n_dev == 0
                 @test all(i -> isapprox(dev[i], ref[i]; atol = 1e-12), eachindex(ref))
+                # the diagnostics of the strict run (gate = 0): the compression is a violation without a tolerance (or next
+                # to what counts as a jump of the momentum, which passes zero), among them of the smooth density; the same
+                # record from the host and from the device kernels, and the same states as without
+                strict = MOODu3(1e-10; ratio = -1, gate = 0)
+                u_h, f_h, c_h = iso(PolyesterBackend(), strict; diagnostics = true)
+                u_k, f_k, c_k = iso(ka, strict; diagnostics = true)
+                u_0, _ = iso(PolyesterBackend(), strict)
+                R = mood_reasons()
+                @test u_h == u_0 && sum(f_h.rejections) > 0 && c_h[1] > 0
+                @test all(i -> f_h.reasons[i] == 0 || (f_h.reasons[i] & R.dmp != 0 && f_h.reasons[i] & (R.no_tolerance | R.near_jump) != 0), eachindex(f_h.reasons))
+                @test any(i -> f_h.reasons[i] & R.smooth != 0, eachindex(f_h.reasons)) && all(iszero, f_h.tolerance)
+                @test f_k.rejections == f_h.rejections && f_k.reasons == f_h.reasons && f_k.component == f_h.component && c_k == c_h
+                @test f_k.drops == f_h.drops && f_k.lowered_steps == f_h.lowered_steps && all(isnan, f_h.transport)
+                @test all(i -> isapprox(f_k.violation[i], f_h.violation[i]; rtol = 1e-6, atol = 1e-14), eachindex(f_h.violation))
             finally
                 set_backend!(PolyesterBackend())
             end

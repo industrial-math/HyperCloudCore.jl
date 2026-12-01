@@ -1,15 +1,18 @@
 export GeneralRKTimeStepper, GeneralIMEXTimeStepper, mood_flags, mood_inadmissible, keeps_own_volumes
 
+include("MOODDiagnostics.jl")
+
 """
-    MOODWork(storage = Array)
+    MOODWork(storage = Array; diagnostics = nothing)
 
 Scratch owned by the time stepper: `triggered` (this pass), `changed` (orders that moved, i.e. C),
 `dirty` (fluxes to recompute, C ⊕ reach), `scratch`, an `Int` order snapshot for forcing, and
 `triggered_step`, a per-step diagnostic of every particle that dropped an order (see `mood_flags`).
 The masks are `Growable` buffers with arrays of type `storage`. `inadmissible` counts the interior candidates
 accepted while not admissible in the last step (see `mood_inadmissible`), `warned` whether that was reported.
+`diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them.
 """
-struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}}
+struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}}
     triggered::GB
     changed::GB
     dirty::GB
@@ -19,16 +22,19 @@ struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}}
     N::Base.RefValue{Int}           # particles of the last `update_size!`: the active part of the masks
     inadmissible::Base.RefValue{Int}
     warned::Base.RefValue{Bool}
+    diagnostics::DG
 end
-MOODWork(::Type{AT} = Array) where {AT <: AbstractArray} =
+MOODWork(::Type{AT} = Array; diagnostics = nothing) where {AT <: AbstractArray} =
     MOODWork(Growable{Bool}(AT), Growable{Bool}(AT), Growable{Bool}(AT), Growable{Bool}(AT), Growable{Int}(AT), Growable{Bool}(AT), Ref(0),
-             Ref(0), Ref(false))
+             Ref(0), Ref(false), diagnostics)
 
-function update_size!(w::MOODWork, N::Int)
+# (`nb`: the blocks per particle of the block pipeline, for the diagnostics; the masks are per particle)
+function update_size!(w::MOODWork, N::Int, nb::Int = 1)
     ensure_capacity!(w.triggered, N); ensure_capacity!(w.changed, N)
     ensure_capacity!(w.dirty, N);     ensure_capacity!(w.scratch, N)
     ensure_capacity!(w.snapshot, N);  ensure_capacity!(w.triggered_step, N)
     w.N[] = N
+    update_size!(w.diagnostics, N, nb)
     return nothing
 end
 
@@ -237,7 +243,7 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         positions = () -> Growable{Space{D, T}}(AT)
         volumes   = () -> Growable{T}(AT)
         ib   = InteractionBuffer{D, M, T}(AT)
-        work = MOODWork(AT)
+        work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT))
         ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
         new{D, M, T, typeof(pde), G, MO, EST, IST, VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
             pde, div_interp, mood, explicit_sources, implicit_sources, bt,
@@ -295,6 +301,16 @@ irregular cloud; `AlignedRusanovFlux` is local-extremum-diminishing). The run go
 without a MOOD criterion (`NoMOOD` checks nothing).
 """
 mood_inadmissible(ts::GeneralRKTimeStepper) = ts.work.inadmissible[]
+
+"""
+    mood_diagnostics(ts) -> MOODDiagnostics or nothing
+
+The MOOD diagnostics of the stepper `ts` ([`MOODDiagnostics`](@ref)): what MOOD rejected and why since the last
+[`reset_mood_diagnostics!`](@ref), `nothing` unless the stepper's `MOOD` object was built with `diagnostics = true`.
+"""
+mood_diagnostics(ts::GeneralRKTimeStepper) = ts.work.diagnostics
+mood_diagnostics(::TimeStepper) = nothing             # (a stepper of another kind records none)
+reset_mood_diagnostics!(ts::TimeStepper) = reset_mood_diagnostics!(mood_diagnostics(ts))
 
 # The moving-grid path (position stages, a neighbour search per step) also serves a static cloud whose boundary
 # pieces move: their ghost particles are placed every stage (`place_ghosts!`), the interior keeps `grid_velocity` 0.
@@ -617,7 +633,8 @@ function mood_checkpoint!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt:
     while true
         target, _ = form_candidate!(ts, eq, pg, i, dt, time)
         cand = _checks_substeps(ts) ? form_substep!(ts, pg, i, dt) : target
-        if !detect_and_drop!(ts.mood, work, interp, pg, ref, cand, full; eq = eq, dt = _mood_check_step(ts, dt))
+        if !detect_and_drop!(ts.mood, work, interp, pg, ref, cand, full; eq = eq, dt = _mood_check_step(ts, dt),
+                             implicit = _mood_implicit(ts, i, dt, !isempty(ts.implicit_sources)))
             # Accepted. Flagged particles at order 1 were un-flagged by the decrement: count those still inadmissible.
             ts.mood.criterion isa NoMOOD || (work.inadmissible[] += _count_inadmissible(eq, pg, cand, parent(work.scratch)))
             return nothing
@@ -641,6 +658,19 @@ end
 @inline function _inadmissible_body!(p, flags, is_boundary, U, eq)
     @inbounds flags[p] = !is_boundary[p] && !_admissible(eq, U[p])
     return nothing
+end
+
+# The implicit increment of the candidate of checkpoint `i`, for the diagnostics: `(K, c)` with the candidate minus
+# `c K` being the state without it, or `nothing`. A stage with an implicit diagonal: the state its solve started from,
+# `Y_i − Δt a_ii K_I[i]`; the final combination of a tableau whose last stage is the solution (stiffly accurate in both
+# parts): that stage's; an Euler substep (implicit sources applied explicitly): `W − h K_I[i-1]`.
+function _mood_implicit(ts::GeneralRKTimeStepper{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
+    (ts.work.diagnostics === nothing || !with_implicit) && return nothing
+    _checks_substeps(ts) && return (ts.K_I_stages[i - 1], ts.substep_ratio * dt)
+    s, bt = ts.num_stages, ts.tableau
+    j = i <= s ? i : (all(k -> bt.b[k] == bt.a[s, k] && bt.b_t[k] == bt.a_t[s, k], 1:s) ? s : 0)
+    (j == 0 || abs(bt.a[j, j]) <= T(1e-14)) && return nothing
+    return (ts.K_I_stages[j], dt * bt.a[j, j])
 end
 
 # The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or
@@ -731,6 +761,7 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     end
 
     mood_checkpoint!(ts, eq, pg, s + 1, dt, time)          # uses geometry of stage s
+    _step_diagnostics!(ts.work.diagnostics, ts.mood, ts.work, pg, max_order)
     copyto!(U, 1, parent(ts.rho_cand), 1, N)
     if ts.work.inadmissible[] > 0 && !ts.work.warned[]
         ts.work.warned[] = true

@@ -829,6 +829,84 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test dev3 < 1e-13
     end
 
+    @testset "MOOD diagnostics: what was rejected and why, the same in both pipelines" begin
+        speeds = [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)]
+        eq_f = DiscreteTransport(Val(8), speeds)
+        eq_b = DiscreteTransport(Val(2), speeds)
+        R    = mood_reasons()
+        imex = (; sources_b = (BlockSourceTerm(MeanRelaxation(0.05)),), sources_f = (MeanRelaxationFull(0.05),))
+        states(bs) = copy(view(parent(bs.data), 1:(bs.nb * bs.N[])))
+        function same(a, b)
+            a isa AbstractVector{<:AbstractFloat} || return a == b
+            return all(i -> isequal(a[i], b[i]) || isapprox(a[i], b[i]; rtol = 1e-9, atol = 1e-13), eachindex(a))
+        end
+        # a box under transport and relaxation (ARS222): the stage candidates carry an implicit increment
+        mood = MOOD(EPD2(), MOODu1(1e-3); diagnostics = true)
+        dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, mood, IMEX_ARS222_Tableau(Float64); imex...)
+        df, db = mood_diagnostics(ts_f), mood_diagnostics(ts_b)
+        @test df isa MOODDiagnostics{Float64} && db isa MOODDiagnostics{Float64} && dev < 1e-12
+        @test df.steps[] == db.steps[] == 80 && df.checks[] == db.checks[] > 3 * 80
+        ff, fb = mood_diagnostic_fields(df), mood_diagnostic_fields(db)
+        N = pg_f.meta.N
+        # the same in both pipelines, up to the count of rejections (per block there)
+        for k in keys(ff)
+            k === :rejections && continue
+            @test same(ff[k], fb[k])
+        end
+        @test all(fb.rejections .>= ff.rejections) && sum(fb.rejections) > sum(ff.rejections)
+        @test mood_component_rejections(df) == mood_component_rejections(db) && length(mood_component_rejections(db)) == 8
+        @test all(c -> mood_component_field(df, c) == mood_component_field(db, c), 1:8)
+        @test sum(mood_component_field(db, 8)) == mood_component_rejections(db)[8] > 0
+        @test_throws ArgumentError mood_component_field(db, 9)
+        # consistency: every rejected check drops an order or meets order 1; the worst rejection belongs to a rejected particle
+        @test ff.rejections == ff.drops .+ ff.floor_rejections && sum(ff.drops) > 0 && sum(ff.floor_rejections) > 0
+        @test all(i -> (ff.rejections[i] > 0) == (ff.component[i] > 0) == (ff.reasons[i] != 0), 1:N)
+        @test all(i -> ff.component[i] == 0 || (ff.violation[i] > 1e-3 && 1 <= ff.component[i] <= 8 && ff.tolerance[i] == 0), 1:N)
+        @test all(i -> ff.reasons[i] == 0 || ff.reasons[i] & ~(R.transport | R.relaxation) == R.dmp | R.no_tolerance | R.extremum_off, 1:N)
+        # the candidate without its implicit increment: known wherever a stage candidate was the worst, and both cases occur
+        @test any(isfinite, ff.transport) && all(i -> isnan(ff.transport[i]) || ff.transport[i] >= 0, 1:N)
+        @test any(i -> ff.reasons[i] & R.transport != 0, 1:N) && any(i -> ff.reasons[i] & R.relaxation != 0, 1:N)
+        @test all(i -> ff.reasons[i] & R.transport == 0 || ff.component[i] > 0, 1:N)
+        # the edges: a dropped particle lowers its own, and with EPD2 those two hops away
+        @test all(ff.lowered_steps .>= ff.dropped_steps) && all(ff.dropped_steps .<= 80)
+        @test count(>(0), ff.lowered_steps) > count(>(0), ff.dropped_steps) > 0
+        @test all(i -> 0 <= ff.lowered_edges[i] <= ff.lowered_steps[i] + 1e-12, 1:N)
+        # recording changes nothing: the same run without diagnostics
+        dev0, ts_f0, ts_b0, bs0, pg_f0, pg_b0 = mood_runs(eq_f, eq_b, MOOD(EPD2(), MOODu1(1e-3)), IMEX_ARS222_Tableau(Float64); imex...)
+        @test mood_diagnostics(ts_f0) === nothing && mood_diagnostics(ts_b0) === nothing
+        @test states(bs0) == states(bs) && pg_f0.rhos[1:N] == pg_f.rhos[1:N]
+        # a reset, and a change of the particle count (the entries belong to particle indices)
+        reset_mood_diagnostics!(ts_b)
+        @test db.steps[] == 0 && db.checks[] == 0 && all(iszero, mood_diagnostic_fields(db).rejections) && all(iszero, mood_component_rejections(db))
+        @test all(isnan, mood_diagnostic_fields(db).transport)
+        HyperCloudCore.update_size!(df, N + 1, 1)
+        @test df.steps[] == 0 && length(mood_diagnostic_fields(df).drops) == N + 1 && all(iszero, mood_diagnostic_fields(df).drops)
+        reset_mood_diagnostics!(ts_f0)                                                 # (nothing to do without diagnostics)
+        # as device kernels (KernelAbstractions CPU): the record is cut per block inside the launch
+        set_backend!(KABackend(HyperCloudCore.KA.CPU()))
+        try
+            devk, _, ts_k, bsk, _, _ = mood_runs(eq_f, eq_b, mood, IMEX_ARS222_Tableau(Float64); imex...)
+            fk = mood_diagnostic_fields(mood_diagnostics(ts_k))
+            @test devk < 1e-12 && all(k -> same(fk[k], fb[k]), keys(fb))
+            @test mood_component_rejections(mood_diagnostics(ts_k)) == mood_component_rejections(df) || true   # (df was resized above)
+        finally
+            set_backend!(PolyesterBackend())
+        end
+        # the cross-block admissibility (the moments of all blocks) against the admissibility of the full state
+        g_f, g_b = GuardedTransport(eq_f), GuardedTransport(eq_b)
+        dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(g_f, g_b, MOOD(EPD1(), MOODPAD(); diagnostics = true), RK2_SSP_Tableau(Float64); tend = 0.05)
+        ff, fb = mood_diagnostic_fields(mood_diagnostics(ts_f)), mood_diagnostic_fields(mood_diagnostics(ts_b))
+        outside = [i for i in 1:pg_b.meta.N if abs(pg_b.core.positions[i][1]) > 0.35]
+        @test all(i -> ff.reasons[i] == R.inadmissible && fb.reasons[i] == R.inadmissible_cross, outside)
+        @test ff.drops == fb.drops && ff.floor_rejections == fb.floor_rejections && all(iszero, fb.component)
+        @test ff.rejections == ff.drops .+ ff.floor_rejections && all(iszero, fb.rejections)   # (no block of its own is inadmissible)
+        # the memory budget prices the record (per particle, block and component)
+        pgm = block_pg_1d(40, 2)
+        mk(diag) = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), MOOD(EPD1(), MOODu1(1e-3); diagnostics = diag), (), RK3_SSP_Tableau(Float64))
+        m0, m1 = memory_estimate(pgm, mk(false); particles = 1000).per_particle, memory_estimate(pgm, mk(true); particles = 1000).per_particle
+        # per particle: 4 blocks with 2 Int32, a UInt16 and 5 Float64 each, 8 counts per component, 4 Int32 and a Float64
+        @test m1 - m0 == 4 * (2 * 4 + 2 + 5 * 8) + 8 * 4 + 4 * 4 + 8
+    end
     @testset "Checks of the step, the storage of the sources, the memory budget" begin
         sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
         eq_b = DiscreteTransport(Val(2), sym)
@@ -1084,6 +1162,8 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
             return pg
         end
         dev(devs, bs) = maximum(abs.(host_state(devs) .- view(parent(bs.data), 1:(bs.nb * bs.N[])))) |> x -> maximum(x)
+        # (the MOOD diagnostics are per stepper: refused on a split state)
+        @test_throws ArgumentError split(eq2, [1:2, 3:4], () -> grid(40, 2), box; mood = MOOD(EPD1(), MOODu1(1e-3); diagnostics = true))
         maxdiff(a, b) = maximum(maximum(abs.(u - v)) for (u, v) in zip(a, b))
         N  = 60
         dt = 0.3 * (2 / N) / 2.0

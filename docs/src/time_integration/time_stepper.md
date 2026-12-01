@@ -97,5 +97,6 @@ end
 GeneralRKTimeStepper
 mood_flags
 mood_inadmissible
+mood_diagnostics
 keeps_own_volumes
 ```

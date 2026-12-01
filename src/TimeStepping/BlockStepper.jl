@@ -327,9 +327,12 @@ end
 end
 
 # The cross-block admissibility check of MOOD (flags into `triggered`) and the count of inadmissible candidates
-@inline function _block_admissible_flag!(p, triggered, is_boundary, dirty, full, eq, Y, N, nb)
+@inline function _block_admissible_flag!(p, triggered, is_boundary, dirty, full, eq, Y, N, nb, cross)
     (is_boundary[p] || !(full || dirty[p])) && return nothing
-    block_admissible(eq, Y, N, nb, p) || (triggered[p] = true)
+    if !block_admissible(eq, Y, N, nb, p)
+        triggered[p] = true
+        _note_cross!(cross, p)
+    end
     return nothing
 end
 @inline function _block_inadmissible_body!(p, flags, is_boundary, eq, Y, N, nb, off)
@@ -763,7 +766,7 @@ function _block_update_size!(inner::GeneralRKTimeStepper, N::Int, nb::Int, M_nei
         end
     end
     uses_slot_buffers(inner.divergence_interpolator) && update_size!(inner.int_buffer, nc * M_neighbors)   # (once per block of a launch)
-    update_size!(inner.work, N)
+    update_size!(inner.work, N, nb)
     return nothing
 end
 
@@ -791,6 +794,8 @@ The per-step MOOD diagnostics of the block pipeline (those of the inner stepper,
 """
 mood_flags(ts::BlockTimeStepper) = mood_flags(ts.inner)
 mood_inadmissible(ts::BlockTimeStepper) = mood_inadmissible(ts.inner)
+"The MOOD diagnostics of the block pipeline: recorded per particle and block, read per particle (see [`MOODDiagnostics`](@ref))."
+mood_diagnostics(ts::BlockTimeStepper) = mood_diagnostics(ts.inner)
 
 function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::ParticleGrid{D, W, T}, bs::BlockState{W, T},
                                          time::Real, dt::T) where {D, W, T}
@@ -822,6 +827,7 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
         _block_rhs!(ts, eq, pg, i, time + bt.c_t[i] * dt, true)
     end
     _block_checkpoint!(ts, eq, pg, s + 1, dt, time)
+    _step_diagnostics!(inner.work.diagnostics, inner.mood, inner.work, pg, max_order)
     _block_step_end!(ts, eq, pg, bs, time, dt)
     moving && has_moving_pieces(pg.geometry) &&
         _with_block_vectors(v -> sweep_boundaries!(pg, time, time + dt, max_order; states = v), bs, pg)
@@ -1091,20 +1097,22 @@ end
 # `detect_and_drop!` of the block pipeline: the flag pass over the blocks (the criterion on the block's components, the
 # per-block admissibility; a particle is flagged if any block flags it), the cross-block admissibility, one drop pass
 # (the particle's order is shared by its blocks)
-function _block_detect_and_drop!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool)
+function _block_detect_and_drop!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, implicit = nothing)
     inner = ts.inner
     work  = inner.work
     inner.mood.criterion isa NoMOOD && return false
     N  = pg.meta.N
     nb = _num_local(ts)
     _mood_reset!(work, N)
-    _launch_flag_pass!(ts, eq, pg, i, cand_sub, full, N, nb)
+    _launch_flag_pass!(ts, eq, pg, i, cand_sub, full, N, nb, implicit)
     foreach_particle(_block_admissible_flag!, get_backend(), N,
-        (parent(work.triggered), pg.core.is_boundary, parent(work.dirty), full, eq, _block_candidate_array(ts, i, cand_sub), N, nb))
+        (parent(work.triggered), pg.core.is_boundary, parent(work.dirty), full, eq, _block_candidate_array(ts, i, cand_sub), N, nb,
+         _cross_record(work.diagnostics)))
     return _mood_drop_pass!(inner.mood, work, pg)
 end
-# The flag pass of the criterion over the blocks of the stepper (into `work.triggered`, which is only ever set)
-function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, N::Int, nb::Int)
+# The flag pass of the criterion over the blocks of the stepper (into `work.triggered`, which is only ever set);
+# `implicit`: the implicit increment of the candidate for the diagnostics (`_mood_implicit`)
+function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, N::Int, nb::Int, implicit = nothing)
     inner   = ts.inner
     work    = inner.work
     crit    = inner.mood.criterion
@@ -1120,6 +1128,7 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
     # cache of its launch slot (the chunks of the flux pass)
     regather = (crit isa MOODu2 || crit isa MOODu3) && has_cached_gradients(interp)
     stride   = _slot_stride(inner, pg)
+    rec      = _mood_record(work.diagnostics, implicit)    # (cut per block by the launch: every pair writes its own entries)
     for blocks in (regather ? _launch_chunks(ts, nb) : (1:nb,))
         regather && foreach_block(_rhs_gather!, backend, N, blocks,
             (PerBlock(Y_prev), isb, pg.neighbor.ranges, PerSlot(inner.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
@@ -1128,8 +1137,10 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
         # otherwise view the scratch beyond its `blocks_per_launch` slots, which a bounds-checked run refuses)
         foreach_block(_mood_flag!, backend, N, blocks,
             (inner.mood, regather ? PerSlot((interp, ts.grad_scratch), N) : interp, pg, PerBlock(ref), PerBlock(cand), pg.neighbor.ranges, isb,
-             parent(work.dirty), parent(work.triggered), full, PerBlockEq(eq), _block_global_ranges!(ts, crit, ref, blocks, N)); block_offset = off)
+             parent(work.dirty), parent(work.triggered), full, PerBlockEq(eq), _block_global_ranges!(ts, crit, ref, blocks, N), rec);
+            block_offset = off)
     end
+    _count_check!(work.diagnostics)
     return nothing
 end
 
@@ -1169,7 +1180,7 @@ function _block_checkpoint!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, dt::T
         _block_form_candidate!(ts, eq, pg, i, dt, time)
         cand_sub = _checks_substeps(inner)
         cand_sub && _block_form_substep!(ts, pg, i, dt)
-        if !_block_detect_and_drop!(ts, eq, pg, i, cand_sub, full)
+        if !_block_detect_and_drop!(ts, eq, pg, i, cand_sub, full, _mood_implicit(inner, i, dt, !isempty(ts.implicit_sources)))
             inner.mood.criterion isa NoMOOD || (work.inadmissible[] += _block_count_inadmissible(ts, eq, pg, i, cand_sub))
             return nothing
         end
@@ -1234,6 +1245,7 @@ function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockStat
     fill!(view(pg.core.particle_orders, 1:N), _extract_order(interp))
     fill!(view(inner.work.triggered_step, 1:N), false)
     inner.work.inadmissible[] = 0
+    inner.work.diagnostics === nothing || (inner.work.diagnostics.block_offset[] = _block_offset(ts))
     return nothing
 end
 function _block_step_end!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockState{W, T}, time::Real, dt::T) where {D, W, T}

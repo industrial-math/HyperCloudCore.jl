@@ -86,6 +86,9 @@ end
     return (o, o)
 end
 
+# (the level of a particle for the diagnostics of the lowered edges, see MOODDiagnostics.jl)
+@inline _edge_level(::EPD2, pg, i) = _nb_min_order(pg, i)
+
 # Locality (`_order_reach`), CFL degree (`_divergence_degree`) and cached-gradient access
 # (`has_cached_gradients`, `cached_gradients`) have generic defaults in API.jl; the scheme-specific
 # overrides live next to the scheme (MUSCL block at the end of MUSCL.jl), so this file loads first.
@@ -171,17 +174,26 @@ end
     return mini, maxi, minAbs, maxAbs
 end
 
+# The checks of the criteria take an event `ev` (MOODDiagnostics.jl) and return `(flagged, ev)`. Without diagnostics
+# `ev` is `nothing`: `_note` returns `nothing`, and the check leaves at the first rejected component, as it always did.
+# With an event it goes through all components and notes every rejected one.
+
 # `neighbour_fs` is slot-indexed: the neighbour states of the previous stage (`neighbour_states(U_prev, pg)`).
-@inline function _dmp_fails(δ::T, rho_i::State{M, T}, nb_slice, newRho::State{M, T}, neighbour_fs) where {M, T}
+@inline function _dmp_check(δ::T, rho_i::State{M, T}, nb_slice, newRho::State{M, T}, neighbour_fs, ev) where {M, T}
     minU, maxU = findLocalExtrema(rho_i, nb_slice, neighbour_fs)
+    flagged = false
     # `δ³`: skip an (exactly) constant stencil; a numerical cut-off, not a dimensional bound (see `MOODu1`)
     for m in 1:M
         if abs(maxU[m] - minU[m]) >= δ^3 && (newRho[m] < minU[m] - δ || newRho[m] > maxU[m] + δ)
-            return true
+            ev = _note(ev, m, MOOD_DMP | MOOD_NO_TOLERANCE | MOOD_EXTREMUM_OFF, max(newRho[m] - maxU[m], minU[m] - newRho[m]),
+                       minU[m], maxU[m], abs(rho_i[m]), zero(T), δ)
+            ev === nothing && return true, nothing
+            flagged = true
         end
     end
-    return false
+    return flagged, ev
 end
+@inline _dmp_fails(δ, rho_i, nb_slice, newRho, neighbour_fs) = first(_dmp_check(δ, rho_i, nb_slice, newRho, neighbour_fs, nothing))
 
 (m::MOOD{<:MOODStrategy, NoMOOD})(args...) = false
 (m::MOOD{<:MOODStrategy, OnlyMOOD})(args...) = true
@@ -200,16 +212,26 @@ end
 ) where {D, M, T} = _u2_fails(m.criterion, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing)
 
 """
-    _criterion_flags(mood, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) -> Bool
+    _criterion_check(mood, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) -> (Bool, ev)
 
 What the MOOD check calls: the criterion functor, except that `MOODu2` also receives `aux`, the global range
 `max − min` per component of `U_prev` (`nothing` if its plateau test is off), and `MOODu3` the step and the cap of its
-tolerance and the equation `eq`; see `_mood_aux`.
+tolerance and the equation `eq`; see `_mood_aux`. `ev` is the event of the diagnostics (`nothing` without them), which
+the criteria of the package fill in; another criterion is asked through its functor and noted without details.
+`_criterion_flags(…)` is the check without an event.
 """
+@inline function _criterion_check(mood::MOOD, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev)
+    flagged = mood(interp, p, rho_i, nb_slice, cand, pg, U_prev)
+    return flagged, (flagged ? _note_reason(ev, MOOD_UNSPECIFIED) : ev)
+end
+@inline _criterion_check(mood::MOOD{<:MOODStrategy, <:Union{NoMOOD, MOODPAD}}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
+    (false, ev)
+@inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODu1}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
+    _dmp_check(mood.criterion.d, rho_i, nb_slice, cand, neighbour_states(U_prev, pg), ev)
+@inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODu2}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
+    _u2_check(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, ev)
 @inline _criterion_flags(mood::MOOD, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) =
-    mood(interp, p, rho_i, nb_slice, cand, pg, U_prev)
-@inline _criterion_flags(mood::MOOD{<:MOODStrategy, <:MOODu2}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) =
-    _u2_fails(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux)
+    first(_criterion_check(mood, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, nothing))
 
 """
     _mood_aux(criterion, U_prev, pg, dt)
@@ -229,9 +251,20 @@ function _global_range(c::MOODu2, U::AbstractVector{State{M, T}}, N::Int) where 
     return hi - lo
 end
 
-@inline function _u2_fails(c::MOODu2{T}, g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T},
+@inline _u2_fails(c::MOODu2, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, range) =
+    first(_u2_check(c, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, range, nothing))
+# All violating components are rejected for the same reasons `bits` (no curvature test available)
+@inline _u2_note_all(::Nothing, violating, bits, newRho, minU, maxU, rho_i, δ) = nothing
+@inline function _u2_note_all(ev::MOODEvent{M, T}, violating, bits, newRho, minU, maxU, rho_i, δ) where {M, T}
+    for mm in 1:M
+        violating[mm] && (ev = _note(ev, mm, bits, max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm]), minU[mm], maxU[mm],
+                                     abs(rho_i[mm]), zero(T), δ))
+    end
+    return ev
+end
+@inline function _u2_check(c::MOODu2{T}, g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T},
                            nb_slice::OrdinalRange{Int, Int}, newRho::State{M, T}, pg::ParticleGrid{D, M, T},
-                           U_prev::AbstractVector{State{M, T}}, range) where {D, M, T}
+                           U_prev::AbstractVector{State{M, T}}, range, ev) where {D, M, T}
     δ = c.d
     nbs = neighbour_states(U_prev, pg)
     minU, maxU = findLocalExtrema(rho_i, nb_slice, nbs)
@@ -240,14 +273,14 @@ end
         abs(maxU[mm] - minU[mm]) >= δ^3 && (newRho[mm] < minU[mm] - δ || newRho[mm] > maxU[mm] + δ) &&
             !(range !== nothing && maxU[mm] - minU[mm] < c.plateau * range[mm])
     end
-    any(violating) || return false
+    any(violating) || return false, ev
 
     # The curvature override needs cached gradients with a degree-2 reconstruction, i.e. a scheme
     # that caches them (trait) at consistency order ≥ 3. Otherwise behave like MOODu1.
-    has_cached_gradients(g) || return true
-    if _extract_order(g) < 3 || pg.core.particle_orders[p_idx] < 3
-        return true
+    if !has_cached_gradients(g) || _extract_order(g) < 3 || pg.core.particle_orders[p_idx] < 3
+        return true, _u2_note_all(ev, violating, MOOD_DMP | MOOD_NO_TOLERANCE | MOOD_EXTREMUM_OFF, newRho, minU, maxU, rho_i, δ)
     end
+    flagged = false
 
     grad_vec  = cached_gradients(g)
     neighbors = pg.neighbor.indices
@@ -273,10 +306,14 @@ end
             max(abs(mini[mm]), abs(maxi[mm])) * h2 < δ && continue   # negligible curvature: variation below δ per spacing
             same_sign  = (mini[mm] * h2) * (maxi[mm] * h2) > -δ^2
             comparable = c.ratio <= zero(T) || minAbs[mm] >= c.ratio * maxAbs[mm]
-            (same_sign && comparable) || return true
+            (same_sign && comparable) && continue
+            ev = _note(ev, mm, MOOD_DMP | MOOD_NO_TOLERANCE | (same_sign ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN),
+                       max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm]), minU[mm], maxU[mm], abs(rho_i[mm]), zero(T), δ)
+            ev === nothing && return true, nothing
+            flagged = true
         end
     end
-    return false
+    return flagged, ev
 end
 
 """
@@ -370,8 +407,8 @@ const U3_SMOOTH_DEFAULT = 0.05
     newRho::State{M, T}, pg::ParticleGrid{D, M, T}, U_prev::AbstractVector{State{M, T}}
 ) where {D, M, T} = _u3_fails(m.criterion, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing, nothing)
 
-@inline _criterion_flags(mood::MOOD{<:MOODStrategy, <:MOODu3}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq) =
-    _u3_fails(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq)
+@inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODu3}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
+    _u3_check(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev)
 
 # What the flag pass hands `MOODu3` besides the equation: the step the candidate lies ahead of its reference and the cap
 # of the tolerance relative to the scale of the state (`nothing` without a step: no tolerance)
@@ -419,9 +456,11 @@ end
     return (aux[1] * nonadvective_rate(eq, rho_i, G), aux[2] * scale)
 end
 
-@inline function _u3_fails(c::MOODu3{T}, g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T},
+@inline _u3_fails(c::MOODu3, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, aux, eq) =
+    first(_u3_check(c, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, aux, eq, nothing))
+@inline function _u3_check(c::MOODu3{T}, g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T},
                            nb_slice::OrdinalRange{Int, Int}, newRho::State{M, T}, pg::ParticleGrid{D, M, T},
-                           U_prev::AbstractVector{State{M, T}}, aux, eq) where {D, M, T}
+                           U_prev::AbstractVector{State{M, T}}, aux, eq, ev) where {D, M, T}
     δ   = c.d
     nbs = neighbour_states(U_prev, pg)
     minU, maxU = findLocalExtrema(rho_i, nb_slice, nbs)
@@ -429,7 +468,7 @@ end
     floor_ = (8 * eps(T)) * scale                           # round-off of the state is not a violation
     v = ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
     violating = ntuple(mm -> abs(maxU[mm] - minU[mm]) >= δ^3 && v[mm] > max(δ, floor_[mm]), Val(M))
-    any(violating) || return false
+    any(violating) || return false, ev
 
     # The second differences of the previous stage over the stencil: their size tells a smooth stencil from a jump or
     # a kink (where the tolerance is capped or dropped), their signs and ratios a smooth extremum
@@ -459,6 +498,7 @@ end
     rough    = (Labs .> c.smooth .* (maxU .- minU)) .& (Labs .> c.noise .* scale)
     extremum = (c.ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= c.ratio .* maxAbs)
     jump     = any(rough .& (.!extremum) .& (near .> c.jump .* scale))
+    flagged  = false
     for mm in 1:M
         violating[mm] || continue
         # 1. the tolerance: what the equation does to the state besides transporting it, capped where the component is
@@ -467,9 +507,15 @@ end
         v[mm] <= τ && continue
         # 2. a smooth extremum
         extremum[mm] && continue
-        return true
+        # rejected (the reasons: how the stencil was classed, whether there was a tolerance, why it is no smooth extremum)
+        bits = MOOD_DMP | (jump ? MOOD_NEAR_JUMP : rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) |
+               ((!jump && τ <= zero(T)) ? MOOD_NO_TOLERANCE : 0x0000) |
+               (c.ratio < zero(T) ? MOOD_EXTREMUM_OFF : Lmin[mm] * Lmax[mm] > zero(T) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN)
+        ev = _note(ev, mm, bits, v[mm], minU[mm], maxU[mm], scale[mm], τ, max(δ, floor_[mm]))
+        ev === nothing && return true, nothing
+        flagged = true
     end
-    return false
+    return flagged, ev
 end
 
 # Radius (in particle spacings) of the neighbours whose curvature magnitudes `MOODu2` compares: the face neighbours of a
@@ -488,24 +534,35 @@ const _U2_RATIO_RADIUS = 1.5
 
 # Kernel body of the candidate check (see Backend.jl): a candidate is flagged if it is not admissible
 # (PAD) or fails the criterion.
-@inline function _mood_flag!(p, mood, interp, pg, rho_prev, rho_cand, nb_slices, is_boundary, dirty, triggered, full, eq, range)
+# `rec`: the record of the diagnostics (`nothing` without them, MOODDiagnostics.jl); with it the criterion is asked for an
+# inadmissible candidate too.
+@inline function _mood_flag!(p, mood, interp, pg, rho_prev, rho_cand, nb_slices, is_boundary, dirty, triggered, full, eq, range, rec)
     (is_boundary[p] || !(full || dirty[p])) && return nothing
     cand = rho_cand[p]
-    (!_admissible(eq, cand) || _criterion_flags(mood, interp, p, rho_prev[p], nb_slices[p], cand, pg, rho_prev, range, eq)) &&
-        (triggered[p] = true)
+    ev   = _new_event(rec, cand)
+    if !_admissible(eq, cand)
+        triggered[p] = true
+        ev === nothing && return nothing
+        ev = _note_reason(ev, MOOD_INADMISSIBLE)
+    end
+    flagged, ev = _criterion_check(mood, interp, p, rho_prev[p], nb_slices[p], cand, pg, rho_prev, range, eq, ev)
+    flagged && (triggered[p] = true)
+    _record!(rec, p, ev, cand)
     return nothing
 end
 
 # Kernel body of the decrement: a flagged particle drops one order; one already at order 1 is un-flagged
 # so it does not force its neighbours.
-@inline function _mood_drop!(p, orders, triggered, changed, triggered_step)
+@inline function _mood_drop!(p, orders, triggered, changed, triggered_step, counters)
     triggered[p] || return nothing
     if orders[p] > 1
         orders[p] -= 1
         changed[p] = true
         triggered_step[p] = true              # diagnostic, accumulated per step
+        _count_drop!(counters, 1, p)
     else
         triggered[p] = false
+        _count_drop!(counters, 2, p)
     end
     return nothing
 end
@@ -565,11 +622,12 @@ function force_neighbours!(strategy::MOODStrategy, pg::ParticleGrid, triggered, 
 end
 
 """
-    detect_and_drop!(mood, work, interp, pg, rho_prev, rho_cand, full; eq = nothing, dt = nothing) -> Bool
+    detect_and_drop!(mood, work, interp, pg, rho_prev, rho_cand, full; eq = nothing, dt = nothing, implicit = nothing) -> Bool
 
 With an equation `eq`, a candidate state that is not admissible (`is_admissible(eq, U)`, e.g. a NaN or a
 negative pressure) is flagged as well. `dt` is the step the candidate lies ahead of `rho_prev` (the tolerance of
-`MOODu3` needs it and the equation). Checks `rho_cand` against the neighbourhood of `rho_prev` (neighbour states read from `rho_prev`,
+`MOODu3` needs it and the equation). `implicit = (K, c)` tells the diagnostics the implicit increment `c K` of the
+candidate (see [`MOODDiagnostics`](@ref)). Checks `rho_cand` against the neighbourhood of `rho_prev` (neighbour states read from `rho_prev`,
 gradients cached in `interp`) for all interior particles (`full`) or only those in `work.dirty`.
 Drops one order on every flagged particle, applies forcing halos from a snapshot, and records the
 set of changed orders in `work.changed`. Returns `true` if any order changed. Three kernel passes
@@ -577,11 +635,11 @@ set of changed orders in `work.changed`. Returns `true` if any order changed. Th
 """
 function detect_and_drop!(
     mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid{D, M, T},
-    rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool; eq = nothing, dt = nothing
+    rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool; eq = nothing, dt = nothing, implicit = nothing
 ) where {D, M, T}
     mood.criterion isa NoMOOD && return false
     _mood_reset!(work, pg.meta.N)
-    _mood_flag_pass!(mood, work, interp, pg, rho_prev, rho_cand, full, eq, dt)
+    _mood_flag_pass!(mood, work, interp, pg, rho_prev, rho_cand, full, eq, dt; implicit = implicit)
     return _mood_drop_pass!(mood, work, pg)
 end
 
@@ -595,12 +653,13 @@ end
 # 1. Candidate check (per-particle writes only, accumulating into `triggered`); `_mood_aux`: the global range of the
 #    plateau test of MOODu2, the tolerance data of MOODu3
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
-                          rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing)
+                          rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; implicit = nothing)
     N = pg.meta.N
     range = _mood_aux(mood.criterion, rho_prev, pg, dt)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),
-         full, eq, range))
+         full, eq, range, _mood_record(work.diagnostics, implicit)))
+    _count_check!(work.diagnostics)
     return nothing
 end
 
@@ -610,7 +669,7 @@ function _mood_drop_pass!(mood::MOOD, work::MOODWork, pg::ParticleGrid)
     N      = pg.meta.N
     orders = pg.core.particle_orders
     triggered, changed, snapshot = parent(work.triggered), parent(work.changed), parent(work.snapshot)
-    foreach_particle(_mood_drop!, get_backend(), N, (orders, triggered, changed, parent(work.triggered_step)))
+    foreach_particle(_mood_drop!, get_backend(), N, (orders, triggered, changed, parent(work.triggered_step), _drop_counters(work.diagnostics)))
     any(view(changed, 1:N)) || return false
     forces_neighbours(mood.strategy) || return true
     copyto!(snapshot, 1, orders, 1, N)

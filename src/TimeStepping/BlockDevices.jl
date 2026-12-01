@@ -111,6 +111,8 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
          length(pt.ts.explicit_sources) == length(p1.ts.explicit_sources) && length(pt.ts.implicit_sources) == length(p1.ts.implicit_sources)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the tableau and the sources"))
         has_moving_pieces(pt.pg.geometry) && throw(ArgumentError("BlockDevices: moving boundary pieces are not supported on a split state"))
+        mood_diagnostics(pt.ts) === nothing ||
+            throw(ArgumentError("BlockDevices: the MOOD diagnostics are not available on a split state (build the steppers without `diagnostics`)"))
     end
     # every part owns its cloud and its sources' parameters: on a shared grid every part's drop pass lowered the orders
     # once more (MOOD silently wrong), shared parameter arrays race between the concurrent parts
