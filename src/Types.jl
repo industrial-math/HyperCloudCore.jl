@@ -88,11 +88,14 @@ struct NoMOOD <: MOODCriterion end
     MOOD{S <: MOODStrategy, C <: MOODCriterion}
 
 Wrapper coupling a `MOODCriterion` (the trigger) with a `MOODStrategy` (the response).
+`MOOD(strategy, criterion; diagnostics = true)` makes the stepper record what MOOD does and why (`MOODDiagnostics`).
 """
 struct MOOD{S <: MOODStrategy, C <: MOODCriterion}
     strategy::S
     criterion::C
+    diagnostics::Bool
 end
+MOOD(strategy::MOODStrategy, criterion::MOODCriterion; diagnostics::Bool = false) = MOOD(strategy, criterion, diagnostics)
 
 # Default fallback for schemes without MOOD
 MOOD() = MOOD(NoStrategy(), NoMOOD())
