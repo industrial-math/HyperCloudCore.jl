@@ -139,28 +139,28 @@ kernels; `eq` may be `nothing`.
 
 """
     specific_entropy(eq, U::State) -> Real
-    has_specific_entropy(eq) -> Bool
 
 The specific (per mass) physical entropy of the state `U`, the quantity that satisfies a minimum principle for the
 equation: for an ideal gas `log(p / ρ^γ)` (any increasing function of it serves the principle; the tolerances of the
 criteria are in its units). Read by the entropy criteria of MOOD ([`MOODsmin`](@ref), [`MOODsprod`](@ref)). Optional:
-an equation that has one adds the method and `has_specific_entropy(eq) = true` (the stepper refuses the criteria
-otherwise). Runs inside kernels; a state without an entropy (negative density or pressure) gives `NaN`.
+an equation that has one adds the method and [`has_specific_entropy`](@ref)`(eq) = true` (the stepper refuses the
+criteria otherwise). Runs inside kernels; a state without an entropy (negative density or pressure) gives `NaN`.
 """
 specific_entropy(eq, U::State) = throw(ArgumentError("`specific_entropy` is not implemented for this equation"))
+"`true` for an equation that implements [`specific_entropy`](@ref) (default: `false`)."
 has_specific_entropy(eq) = false
 
 """
     shock_sensor(eq, U::State, G) -> (compression, pressure_jump)
-    has_shock_sensor(eq) -> Bool
 
 Where the flow is compressed across a pressure jump, for the state `U` with the gradient `G` (`G[d]` is `∂U/∂x_d`,
 e.g. the coefficients a scheme caches): `compression = −div u / c` (`c` the sound speed) and
 `pressure_jump = |∇p| / p`, both per length. [`ShockOnly`](@ref) asks its criterion only where both, times the particle
-spacing, exceed its thresholds. Optional: an equation that has one adds the method and `has_shock_sensor(eq) = true`.
+spacing, exceed its thresholds. Optional: an equation that has one adds the method and [`has_shock_sensor`](@ref)`(eq) = true`.
 Runs inside kernels.
 """
 shock_sensor(eq, U::State, G) = throw(ArgumentError("`shock_sensor` is not implemented for this equation"))
+"`true` for an equation that implements [`shock_sensor`](@ref) (default: `false`)."
 has_shock_sensor(eq) = false
 
 """
