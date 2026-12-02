@@ -104,6 +104,7 @@ end
 
 include("ButcherTableaus.jl")
 include("MOOD.jl")
+include("MOODCriteria.jl")
 include("GridMovers.jl")
 
 # =========================================================================
@@ -246,6 +247,7 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         positions = () -> Growable{Space{D, T}}(AT)
         volumes   = () -> Growable{T}(AT)
         ib   = InteractionBuffer{D, M, T}(AT)
+        _check_criterion(mood.criterion, pde, div_interp)
         work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
         ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
         new{D, M, T, typeof(pde), G, MO, EST, IST, VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
@@ -637,7 +639,8 @@ function mood_checkpoint!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt:
         target, _ = form_candidate!(ts, eq, pg, i, dt, time)
         cand = _checks_substeps(ts) ? form_substep!(ts, pg, i, dt) : target
         if !detect_and_drop!(ts.mood, work, interp, pg, ref, cand, full; eq = eq, dt = _mood_check_step(ts, dt),
-                             implicit = _mood_implicit(ts, i, dt, !isempty(ts.implicit_sources)))
+                             implicit = _mood_implicit(ts, i, dt, !isempty(ts.implicit_sources)),
+                             parts = _mood_implicit_parts(ts, i, dt, !isempty(ts.implicit_sources)))
             # Accepted. Flagged particles at order 1 were un-flagged by the decrement: count those still inadmissible.
             ts.mood.criterion isa NoMOOD || (work.inadmissible[] += _count_inadmissible(eq, pg, cand, parent(work.scratch)))
             return nothing
@@ -663,17 +666,33 @@ end
     return nothing
 end
 
-# The implicit increment of the candidate of checkpoint `i`, for the diagnostics and for `MOODk`: `(K, c)` with the candidate minus
+# The implicit increment of the candidate of checkpoint `i`, for the diagnostics and the criteria that ask for it
+# (`_needs_implicit`: `MOODk`, `BeforeImplicit`): `(K, c)` with the candidate minus
 # `c K` being the state without it, or `nothing`. A stage with an implicit diagonal: the state its solve started from,
 # `Y_i − Δt a_ii K_I[i]`; the final combination of a tableau whose last stage is the solution (stiffly accurate in both
 # parts): that stage's; an Euler substep (implicit sources applied explicitly): `W − h K_I[i-1]`.
 function _mood_implicit(ts::GeneralRKTimeStepper{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
-    ((ts.work.diagnostics === nothing && !_needs_scale(ts.mood.criterion)) || !with_implicit) && return nothing
+    ((ts.work.diagnostics === nothing && !_needs_implicit(ts.mood.criterion)) || !with_implicit) && return nothing
     _checks_substeps(ts) && return (ts.K_I_stages[i - 1], ts.substep_ratio * dt)
     s, bt = ts.num_stages, ts.tableau
     j = i <= s ? i : (all(k -> bt.b[k] == bt.a[s, k] && bt.b_t[k] == bt.a_t[s, k], 1:s) ? s : 0)
     (j == 0 || abs(bt.a[j, j]) <= T(1e-14)) && return nothing
     return (ts.K_I_stages[j], dt * bt.a[j, j])
+end
+
+# Every implicit term of the candidate of checkpoint `i`, for a criterion that checks its transport part
+# (`_needs_implicit_parts`: `BeforeImplicit`): `(K_j, c_j)` over the stages, the candidate minus `Σ_j c_j K_j` being the
+# state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
+# sources applied explicitly): `h` for the stage it starts from. (Point values: in the content form of a moving grid the
+# terms carry the stage volumes, which this ignores.)
+function _mood_implicit_parts(ts::GeneralRKTimeStepper{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
+    (_needs_implicit_parts(ts.mood.criterion) && with_implicit) || return nothing
+    s, bt = ts.num_stages, ts.tableau
+    S  = Val(length(ts.K_I_stages))
+    cs = _checks_substeps(ts) ? ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S) :
+         i <= s               ? ntuple(j -> j <= i ? T(dt * bt.a[i, j]) : zero(T), S) :
+                                ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
+    return (ts.K_I_stages, cs)
 end
 
 # The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or

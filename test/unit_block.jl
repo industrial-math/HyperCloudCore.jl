@@ -882,6 +882,58 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test all(pt -> all(i -> isapprox(parent(pt.ts.inner.work.scale)[i], sc1[i]; rtol = 1e-12), 1:60), devs.parts)
         @test maximum(view(sc1, 1:60)) > 2                                         # (the largest component of all blocks, on every part)
     end
+    @testset "Criteria from the literature on blocks: NAD, the check before the implicit solve" begin
+        sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+        eq_f = DiscreteTransport(Val(8), sym)
+        eq_b = DiscreteTransport(Val(2), sym)
+        imex = (; sources_b = (BlockSourceTerm(MeanRelaxation(0.05)),), sources_f = (MeanRelaxationFull(0.05),))
+        # a box under transport and relaxation (ARS222): the same particles drop as in the standard run. Around MOODk
+        # the wrapper reads the block's own gradients on a jittered cloud (the regather is asked for through the
+        # trait), its scales and the implicit increment per block
+        for (crit, jitter) in ((MOODNAD(1e-6; epsilon = 1e-4), 0), (BeforeImplicit(MOODu1(1e-3)), 0), (BeforeImplicit(MOODk(1e-3)), 0.05))
+            # (two steps: the box is still sharp, so the transport alone leaves the range and the last step drops particles)
+            dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, MOOD(EPD1(), crit), IMEX_ARS222_Tableau(Float64); jitter, tend = 0.0075, imex...)
+            N = pg_b.meta.N
+            @test dev < 1e-11
+            @test any(mood_flags(ts_b))
+            @test mood_flags(ts_b) == mood_flags(ts_f)
+            @test pg_b.core.particle_orders[1:N] == pg_f.core.particle_orders[1:N]
+            @test (ts_b.inner.work.scale !== nothing) == (crit isa BeforeImplicit{<:MOODk})
+        end
+        # as device kernels (KernelAbstractions CPU): the nested argument of the wrapper, cut per block inside the launch
+        set_backend!(KABackend(HyperCloudCore.KA.CPU()))
+        try
+            devk, ts_fk, ts_bk, _, pg_fk, pg_bk = mood_runs(eq_f, eq_b, MOOD(EPD1(), BeforeImplicit(MOODk(1e-3))), IMEX_ARS222_Tableau(Float64);
+                                                            jitter = 0.05, tend = 0.02, imex...)
+            @test devk < 1e-11 && mood_flags(ts_bk) == mood_flags(ts_fk)
+            @test pg_bk.core.particle_orders[1:pg_bk.meta.N] == pg_fk.core.particle_orders[1:pg_fk.meta.N]
+        finally
+            set_backend!(PolyesterBackend())
+        end
+        # a state split over parts: every part subtracts the implicit terms of its own blocks; flags, orders and states as the
+        # single stepper's
+        pre = MOOD(EPD1(), BeforeImplicit(MOODu1(1e-3)))
+        mk_part(r) = begin
+            pg = block_pg_1d(60, 2)
+            ts = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), pre, (BlockSourceTerm(PartialMean(0.05)),), IMEX_ARS222_Tableau(Float64); blocks = r)
+            bsp = BlockState(eq_b, pg; blocks = r)
+            set_block_states!((x, b) -> State{2, Float64}(1 + (abs(x[1]) < 0.3) * (1 + 0.1 * (2b - 1)), 1 + (abs(x[1]) < 0.3) * (1 + 0.1 * 2b)), bsp, pg)
+            BlockPart(pg, ts, bsp)
+        end
+        devs = BlockDevices(eq_b, [mk_part(1:1), mk_part(2:4)])
+        one  = mk_part(1:4)
+        advance!((t, d) -> (devs(t, d); one.ts(eq_b, one.pg, one.bs, t, d)), 0.01, 0.3 * (2 / 60) / 2.0)      # (two steps, as above)
+        Y1 = view(parent(one.bs.data), 1:(4 * one.bs.N[]))
+        @test maximum(maximum(abs.(u - v)) for (u, v) in zip(host_state(devs), Y1)) < 1e-12
+        @test any(mood_flags(one.ts))
+        @test all(pt -> mood_flags(pt.ts) == mood_flags(one.ts), devs.parts)
+        @test all(pt -> pt.pg.core.particle_orders[1:60] == one.pg.core.particle_orders[1:60], devs.parts)
+        # the criteria that read the whole state of a particle are refused on blocks
+        for crit in (MOODsmin(), MOODsprod(1.0), ShockOnly(MOODu1(1e-3)), BeforeImplicit(MOODsmin()), MOODNAD(1e-6; primitive = true),
+                     OnComponents(MOODu1(1e-3), 1), BeforeImplicit(OnComponents(MOODNAD(1e-6), 1)))
+            @test_throws ArgumentError BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), MOOD(EPD1(), crit), (), RK3_SSP_Tableau(Float64))
+        end
+    end
     @testset "MOOD diagnostics: what was rejected and why, the same in both pipelines" begin
         speeds = [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)]
         eq_f = DiscreteTransport(Val(8), speeds)

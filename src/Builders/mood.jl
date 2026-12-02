@@ -14,6 +14,13 @@ multiplied by the cell volume `prod(context[:Grid].meta.dx)`, so they need the g
 (default `0.05`), `:jump` (default `0.1`) and `:noise` (default `1e-3`), see [`MOODu3`](@ref).
 `:K` also reads `:relative` (default `0.02`), `:relax` (default `1`), `:flat` (default `1e-5`), `:curvature_ratio` (default
 `0.5`), `:smooth` (default `0.05`) and `:rough` (default `4`), see [`MOODk`](@ref).
+
+Criteria from the literature, for comparisons: `:NAD` ([`MOODNAD`](@ref), the range-relaxed maximum principle; reads
+`:delta0`, default `1e-4`, `:epsilon`, default `1e-3`, `:epsilon2`, default `:epsilon`, and `:primitive`, default
+`false`, and no `:delta_relax`), `:SMIN` ([`MOODsmin`](@ref), the minimum principle of the specific entropy;
+`:entropy_tolerance`, default `0`) and `:SPROD` ([`MOODsprod`](@ref), the entropy-production indicator of eMOOD;
+`:beta` is mandatory, `:beta2_factor` defaults to `5`, `:entropy_scaling` to `:times_h`). [`build_mood`](@ref) wraps
+any criterion on request (`:components`, `:shock_only`, `:before_implicit`).
 """
 function build_mood_criterion end
 
@@ -77,6 +84,15 @@ function build_mood_criterion(::Val{:K}, conf::Dict, context::Dict)
                  smooth = T(get(conf, :smooth, K_SMOOTH_DEFAULT)), rough = T(get(conf, :rough, K_ROUGH_DEFAULT)))
 end
 
+function build_mood_criterion(::Val{:NAD}, conf::Dict, context::Dict)
+    T = real_type(context)
+    ε = T(get(conf, :epsilon, 1e-3))
+    return MOODNAD(T(get(conf, :delta0, 1e-4)); epsilon = ε, epsilon2 = T(get(conf, :epsilon2, ε)), primitive = Bool(get(conf, :primitive, false)))
+end
+build_mood_criterion(::Val{:SMIN}, conf::Dict, context::Dict) = MOODsmin(real_type(context)(get(conf, :entropy_tolerance, 0)))
+build_mood_criterion(::Val{:SPROD}, conf::Dict, context::Dict) =
+    MOODsprod(real_type(context)(conf[:beta]); second = get(conf, :beta2_factor, 5), scaling = Symbol(get(conf, :entropy_scaling, :times_h)))
+
 # --- MOOD Builder ---
 """
     build_mood(mood_conf, context) -> MOOD
@@ -84,7 +100,13 @@ end
 `MOOD` namespace. `:criterion` and `:strategy` (both default `:none`) select
 [`build_mood_criterion`](@ref) and [`build_mood_strategy`](@ref); with both `:none` MOOD is disabled
 (`MOOD()`), otherwise both have to be set. `:diagnostics => true` (default `false`) makes the stepper record what MOOD
-does and why ([`MOODDiagnostics`](@ref)). See
+does and why ([`MOODDiagnostics`](@ref)).
+
+Three keys wrap the criterion, whichever it is, in this order from the inside: `:components => (1, 4)` (or one index)
+restricts its verdict to these components ([`OnComponents`](@ref)), `:shock_only => true` asks it only where the flow
+is strongly compressed or the pressure gradient is strong ([`ShockOnly`](@ref), with `:sigma_v` and `:sigma_p`, both
+default `5`), and `:before_implicit => true` applies it to the candidate without the implicit terms of its stage
+([`BeforeImplicit`](@ref)). See
 [Multi-Dimensional Optimal Order Detection (MOOD)](@ref).
 """
 function build_mood end
@@ -98,6 +120,13 @@ function build_mood(mood_conf::Dict, context::Dict)
     end
     
     criterion = build_mood_criterion(Val(crit_sym), mood_conf, context)
+    comps = get(mood_conf, :components, nothing)
+    comps === nothing || (criterion = OnComponents(criterion, comps))
+    if Bool(get(mood_conf, :shock_only, false))
+        T = real_type(context)
+        criterion = ShockOnly(criterion, T(get(mood_conf, :sigma_v, 5)), T(get(mood_conf, :sigma_p, 5)))
+    end
+    Bool(get(mood_conf, :before_implicit, false)) && (criterion = BeforeImplicit(criterion))
     strategy  = build_mood_strategy(Val(strat_sym), mood_conf, context)
     
     return MOOD(strategy, criterion; diagnostics = Bool(get(mood_conf, :diagnostics, false)))

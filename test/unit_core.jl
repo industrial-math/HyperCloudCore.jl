@@ -2039,6 +2039,346 @@ end
     end
 end
 
+# Equations for the tests of the criteria from the literature: the first component is the "entropy" (both of them), the
+# sensor reads the prescribed gradient, the "primitive" variables are (U₁, U₂ − U₁)
+struct _EntropyTestEq end
+HyperCloudCore.specific_entropy(::_EntropyTestEq, U::State) = U[1]
+HyperCloudCore.entropy_density(::_EntropyTestEq, U::State) = U[1]
+HyperCloudCore.has_entropy(::_EntropyTestEq) = true
+HyperCloudCore.shock_sensor(::_EntropyTestEq, U::State, G) = (G[1][1], abs(G[1][2]))
+HyperCloudCore.has_shock_sensor(::_EntropyTestEq) = true
+HyperCloudCore.cons2prim(::_EntropyTestEq, U::State{2, T}) where {T} = State{2, T}(U[1], U[2] - U[1])
+# An implicit source that lets the state grow where it is large (new maxima without any transport)
+struct _GrowthSource <: AbstractImplicitSourceTerm; λ::Float64; end
+HyperCloudCore.evaluate_source(s::_GrowthSource, U, i::Int, pg, t::Real) = s.λ * U .* U
+HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::Real) = U_in .* (1 .+ γ * s.λ .* U_in)   # (one Picard step: enough for a test)
+
+@testset "MOOD criteria from the literature: NAD, OnComponents, BeforeImplicit, ShockOnly, the entropy criteria (2-D)" begin
+    n    = 20
+    dx   = 1 / n
+    geom = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); is_periodic = true)
+    pg   = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(1.0, 2.5dx), 2)
+    N    = pg.meta.N
+    muscl = MUSCL(Float64, 2, 2, 2, NoLimiter(), RusanovFlux())
+    update_size!(muscl, N)
+    fill!(pg.core.particle_orders, 2)
+    pos(i) = pg.core.positions[i]
+    nearest(c) = argmin(i -> sum(abs2, pos(i) - Space{2, Float64}(c)), 1:N)
+    S2 = State{2, Float64}
+    function set_fields!(f1, f2; gx = x -> (0.0, 0.0))
+        for i in 1:N
+            x = pos(i)
+            pg.rhos[i] = S2(f1(x), f2(x))
+            muscl.gradients[i] = SVector{2, S2}(S2(gx(x)...), zero(S2))
+        end
+    end
+    U = pg.rhos
+    check(crit, p, cand; aux = nothing, eq = nothing, ev = nothing) =
+        HyperCloudCore._criterion_check(MOOD(EPD2(), crit), muscl, p, U[p], pg.neighbor.ranges[p], cand, pg, U, aux, eq, ev)
+    flags(crit, p, cand; kw...) = first(check(crit, p, cand; kw...))
+    event(crit, p, cand; kw...) = check(crit, p, cand; ev = HyperCloudCore._new_event(true, cand), kw...)
+    functor(crit, p, cand) = MOOD(EPD2(), crit)(muscl, p, U[p], pg.neighbor.ranges[p], cand, pg, U)
+    local_extrema(p, m) = extrema(U[k][m] for k in (p, (pg.neighbor.indices[s] for s in pg.neighbor.ranges[p])...))
+    # (a particle that has dropped an order in this step: the second pass of a cascade)
+    function dropped(f, p)
+        pg.core.particle_orders[p] = 1
+        try f() finally pg.core.particle_orders[p] = 2 end
+    end
+    R = mood_reasons()
+    has(bits, names...) = all(nm -> (bits & getproperty(R, nm)) != 0, names)
+    wave(x) = 1 + 0.5 * sin(2π * x[1])
+    c0 = (0.5, 0.5)
+    work = HyperCloudCore.MOODWork(Array; scale = HyperCloudCore.Growable{Float64}(Array))
+    HyperCloudCore.update_size!(work, N)
+    adv  = make_advection_1d()
+    m1(order) = MUSCL(Float64, 1, 1, order, NoLimiter(), RusanovFlux())
+
+    @testset "MOODNAD: δ = max(δ0, ε (max − min))" begin
+        set_fields!(wave, x -> 100.0)
+        p = nearest(c0)
+        lo, hi = local_extrema(p, 1)
+        r = hi - lo
+        @test MOODNAD() == MOODNAD(1e-4; epsilon = 1e-3, epsilon2 = 1e-3, primitive = false) && MOODNAD(1f-4) isa MOODNAD{Float32}
+        @test MOODNAD(0.0; epsilon = 0.01).epsilon2 == 0.01                        # (the second pass as the first unless given)
+        @test flags(MOODNAD(0.0), p, S2(hi + 0.5e-3r, 100.0)) == false            # within ε r
+        @test flags(MOODNAD(0.0), p, S2(hi + 2e-3r, 100.0)) == true
+        @test flags(MOODNAD(0.0), p, S2(lo - 2e-3r, 100.0)) == true
+        @test flags(MOODNAD(0.0; epsilon = 0.01), p, S2(hi + 2e-3r, 100.0)) == false
+        @test flags(MOODNAD(1e-2), p, S2(hi + 5e-3, 100.0)) == false              # within δ0 (above ε r = 6e-4)
+        @test flags(MOODNAD(1e-2), p, S2(hi + 2e-2, 100.0)) == true
+        # a constant component: δ0 is all there is; without it only round-off of the bound
+        @test flags(MOODNAD(1e-4), p, S2(U[p][1], 100.0 + 5e-5)) == false
+        @test flags(MOODNAD(1e-4), p, S2(U[p][1], 100.0 + 2e-4)) == true
+        @test flags(MOODNAD(0.0), p, S2(U[p][1], 100.0 + 4 * eps(100.0))) == false
+        @test flags(MOODNAD(0.0), p, S2(U[p][1], 100.0 + 100 * eps(100.0))) == true
+        @test functor(MOODNAD(0.0), p, S2(hi + 2e-3r, 100.0)) == true && functor(MOODNAD(0.0), p, U[p]) == false
+        flagged, ev = event(MOODNAD(1e-5), p, S2(hi + 2e-3r, 100.0))
+        @test flagged && ev.rejected == (true, false) && has(ev.reasons, :dmp, :extremum_off) && !has(ev.reasons, :no_tolerance)
+        @test ev.component == 1 && ev.violation ≈ 2e-3r && ev.tolerance ≈ 1e-3r && ev.hi - ev.lo ≈ r
+        @test event(MOODNAD(1e-5), p, S2(hi + 2e-3r, 101.0))[2].rejected == (true, true)
+        @test has(event(MOODNAD(0.0; epsilon = 0), p, S2(hi + 2e-3r, 100.0))[2].reasons, :no_tolerance)
+        @test !HyperCloudCore._needs_scale(MOODNAD()) && !HyperCloudCore._needs_implicit(MOODNAD()) && !HyperCloudCore._reads_gradients(MOODNAD())
+        # the second pass (eMOOD: α = 1e-3, then 1e-1): the share for a particle that has dropped an order in this step
+        two = MOODNAD(0.0; epsilon = 1e-3, epsilon2 = 0.1)
+        @test flags(two, p, S2(hi + 2e-3r, 100.0)) == true
+        @test dropped(() -> flags(two, p, S2(hi + 2e-3r, 100.0)), p) == false
+        @test dropped(() -> flags(two, p, S2(hi + 0.2r, 100.0)), p) == true
+        @test dropped(() -> event(two, p, S2(hi + 0.2r, 100.0))[2].tolerance, p) ≈ 0.1r
+        # the primitive variables (here U₁ and U₂ − U₁): a candidate that moves along U₁ keeps the second one …
+        eq   = _EntropyTestEq()
+        prim = MOODNAD(1e-6; primitive = true)
+        v    = lo + 0.25r
+        @test abs(v - U[p][1]) > 1e-3
+        @test flags(prim, p, S2(v, 100.0 + (v - U[p][1])); eq) == false
+        @test flags(MOODNAD(1e-6), p, S2(v, 100.0 + (v - U[p][1]))) == true        # (the conserved U₂ left its constant)
+        # … and one beyond the range of U₂ − U₁ is rejected in it
+        flagged, ev = event(prim, p, S2(U[p][1], 100.0 + 2r); eq)
+        @test flagged && ev.rejected == (false, true) && ev.hi ≈ 100.0 - lo && ev.lo ≈ 100.0 - hi
+        @test_throws ArgumentError functor(prim, p, U[p])
+        @test HyperCloudCore._needs_whole_state(prim) && !HyperCloudCore._needs_whole_state(MOODNAD()) && isbits(prim)
+    end
+
+    @testset "OnComponents: the verdict on some components" begin
+        set_fields!(wave, x -> 100 + 0.1 * cos(2π * x[2]))
+        p = nearest(c0)
+        lo, hi = local_extrema(p, 1)
+        r = hi - lo
+        δ = 1e-9
+        @test OnComponents(MOODu1(δ), 1) == OnComponents(MOODu1(δ), (1,)) && OnComponents(MOODNAD(), [1, 2]).components == (1, 2)
+        second = S2(U[p][1], 101.0)                                                # only the second component leaves its bounds
+        both   = S2(hi + 0.1r, 101.0)
+        for inner in (MOODu1(δ), MOODu2(δ; plateau = 0), MOODu3(δ; ratio = -1), MOODNAD(δ))    # (no smooth-extremum override: the cached gradients of the fixture are zero)
+            @test flags(inner, p, second) == true
+            @test flags(OnComponents(inner, 1), p, second) == false
+            @test flags(OnComponents(inner, 2), p, second) == true
+            @test flags(OnComponents(inner, (1, 2)), p, second) == true
+            @test flags(OnComponents(inner, 1), p, both) == true
+            @test flags(OnComponents(inner, 1), p, U[p]) == false
+            # the diagnostics: the criterion's event if a selected component was rejected, untouched if not
+            flagged, ev = event(OnComponents(inner, 2), p, both)
+            @test flagged && ev.rejected == (true, true)
+            @test event(OnComponents(inner, 1), p, second) == (false, HyperCloudCore._new_event(true, second))
+            @test HyperCloudCore._reports_components(OnComponents(inner, 1))
+        end
+        @test functor(OnComponents(MOODu1(δ), 1), p, second) == false && functor(OnComponents(MOODu1(δ), 2), p, second) == true
+        # around MOODk (its scales through the wrapper), and inside the other wrappers
+        HyperCloudCore._state_scales!(work, U, N, 1)
+        k    = OnComponents(MOODk(δ; ratio = -1), 1)
+        auxk = HyperCloudCore._check_aux(k, work, U, pg, 1e-3, nothing, nothing)
+        @test auxk[1] === parent(work.scale)
+        @test flags(k.criterion, p, second; aux = auxk) == true && flags(k, p, second; aux = auxk) == false
+        @test flags(OnComponents(k.criterion, 2), p, second; aux = auxk) == true
+        @test HyperCloudCore._needs_scale(k) && HyperCloudCore._needs_implicit(k) && HyperCloudCore._reads_gradients(k) && !HyperCloudCore._needs_whole_state(k)
+        @test HyperCloudCore._needs_whole_state(OnComponents(MOODNAD(; primitive = true), 1))
+        @test isbits(BeforeImplicit(ShockOnly(OnComponents(MOODu2(δ; plateau = 0), 1))))
+        # what the stepper refuses when it is built: a criterion that does not say which components it rejects, a
+        # component the state does not have
+        @test !HyperCloudCore._reports_components(MOODsmin()) && !HyperCloudCore._reports_components(OnComponents(MOODsprod(1.0), 1))
+        @test_throws ArgumentError GeneralRKTimeStepper(IsothermalEuler(1.0), m1(2), MOOD(EPD1(), OnComponents(MOODsmin(), 1)), RK2_SSP_Tableau(Float64))
+        @test_throws ArgumentError GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), OnComponents(MOODu1(δ), 2)), RK2_SSP_Tableau(Float64))
+        @test_throws ArgumentError GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), BeforeImplicit(OnComponents(MOODu1(δ), (1, 0)))), RK2_SSP_Tableau(Float64))
+        @test GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), OnComponents(MOODu1(δ), 1)), RK2_SSP_Tableau(Float64)) isa GeneralRKTimeStepper
+    end
+
+    @testset "BeforeImplicit: the criterion on the transport part of the candidate" begin
+        set_fields!(wave, x -> 1.0)
+        p = nearest(c0)
+        lo, hi = local_extrema(p, 1)
+        r = hi - lo
+        δ = 1e-12
+        # the implicit terms of three stages: 0.1 (0.1, 0) + 0 · K₂ + 0.2 (0.1, −0.1) = (0.03, −0.02)
+        Ks = ([S2(0.1, 0.0) for _ in 1:N], [S2(7.0, 7.0) for _ in 1:N], [S2(0.1, -0.1) for _ in 1:N])
+        cs = (0.1, 0.0, 0.2)
+        crit = BeforeImplicit(MOODu1(δ))
+        aux  = HyperCloudCore._check_aux(crit, work, U, pg, 1e-3, nothing, (Ks, cs))
+        @test aux === (nothing, Ks, cs)
+        @test HyperCloudCore._check_aux(crit, work, U, pg, 1e-3, nothing, nothing) === (nothing, nothing, nothing)
+        @test HyperCloudCore._transport_part(aux, p, S2(1.0, 1.0)) ≈ S2(0.97, 1.02)
+        @test flags(crit, p, S2(hi + 0.02, 1.0 - 0.02); aux) == false               # the transported state is inside the range
+        @test flags(MOODu1(δ), p, S2(hi + 0.02, 1.0 - 0.02)) == true                # the candidate itself is not
+        @test flags(crit, p, S2(hi + 0.04, 1.0 - 0.02); aux) == true                # beyond the implicit terms
+        @test flags(crit, p, S2(hi - 0.01, 1.0 - 0.02); aux) == false
+        @test flags(crit, p, S2(lo + 0.01, 1.0 - 0.02); aux) == true                # (inside the range, but its transported state is below it)
+        # without implicit terms (an explicit tableau, the plain functor): the criterion itself
+        @test flags(crit, p, S2(hi + 0.02, 1.0); aux = (nothing, nothing, nothing)) == true
+        @test flags(crit, p, S2(hi + 0.02, 1.0)) == true && functor(crit, p, S2(hi + 0.02, 1.0)) == true && functor(crit, p, U[p]) == false
+        # around MOODk: its scales and level, no tolerance for the increment (none is left); MOODk with `relax = 1`
+        # accepts what the wrapper accepts when the stage's own increment is all there is
+        critk = BeforeImplicit(MOODk(δ; rough = 1))
+        HyperCloudCore._state_scales!(work, U, N, 1)
+        K1   = [S2(0.3, -0.2) for _ in 1:N]
+        auxk = HyperCloudCore._check_aux(critk, work, U, pg, 1e-3, (K1, 0.1), ((K1,), (0.1,)))
+        @test auxk[1][1] === parent(work.scale) && auxk[1][2] === nothing && auxk[2] === (K1,) && auxk[3] === (0.1,)
+        @test flags(critk, p, S2(hi + 0.03 + 0.015r, 1.0 - 0.02); aux = auxk) == false   # transported: hi + 1.5 % of the range
+        @test flags(critk, p, S2(hi + 0.03 + 0.03r, 1.0 - 0.02); aux = auxk) == true
+        kaux = HyperCloudCore._check_aux(MOODk(δ; rough = 1), work, U, pg, 1e-3, (K1, 0.1), nothing)
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.03 + 0.015r, 1.0 - 0.02); aux = kaux) == false
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.03 + 0.03r, 1.0 - 0.02); aux = kaux) == true
+        # … and more: a candidate inside the range whose transported state is not
+        @test flags(critk, p, S2(lo + 0.01, 1.0 - 0.02); aux = auxk) == true
+        @test flags(MOODk(δ; rough = 1), p, S2(lo + 0.01, 1.0 - 0.02); aux = kaux) == false
+        # the diagnostics see the transported violation
+        flagged, ev = event(crit, p, S2(hi + 0.04, 1.0 - 0.02); aux)
+        @test flagged && ev.component == 1 && ev.violation ≈ 0.01 && has(ev.reasons, :dmp)
+        # the traits: every implicit term instead of the stage's increment, the rest follows the criterion
+        @test HyperCloudCore._needs_implicit_parts(crit) && !HyperCloudCore._needs_implicit(crit) && !HyperCloudCore._needs_scale(crit) && !HyperCloudCore._reads_gradients(crit)
+        @test HyperCloudCore._needs_scale(critk) && HyperCloudCore._reads_gradients(critk) && HyperCloudCore._needs_implicit(MOODk(δ)) && !HyperCloudCore._needs_implicit_parts(MOODk(δ))
+        @test HyperCloudCore._reads_gradients(BeforeImplicit(MOODu2(δ))) && !HyperCloudCore._needs_implicit(MOODu3(δ))
+        @test HyperCloudCore._needs_implicit_parts(ShockOnly(BeforeImplicit(MOODu1(δ)))) && HyperCloudCore._needs_implicit_parts(OnComponents(BeforeImplicit(MOODu1(δ)), 1))
+        @test isbits(critk) && isbits(BeforeImplicit(ShockOnly(MOODNAD())))
+
+        # what the stepper hands it: the implicit sources of all stages with the coefficients of the candidate
+        ars = GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), crit), (), (_GrowthSource(1.0),), IMEX_ARS222_Tableau(Float64))
+        bt, s = ars.tableau, ars.num_stages
+        @test length(ars.K_I_stages) == s
+        for i in 1:s
+            Kp, cp = HyperCloudCore._mood_implicit_parts(ars, i, 0.1, true)
+            @test Kp === ars.K_I_stages && all(j -> cp[j] ≈ (j <= i ? 0.1 * bt.a[i, j] : 0.0), 1:s)
+        end
+        @test all(j -> HyperCloudCore._mood_implicit_parts(ars, s + 1, 0.1, true)[2][j] ≈ 0.1 * bt.b[j], 1:s)
+        @test HyperCloudCore._mood_implicit_parts(ars, 2, 0.1, false) === nothing                       # no implicit sources
+        plain = GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), MOODu1(δ)), (), (_GrowthSource(1.0),), IMEX_ARS222_Tableau(Float64))
+        @test HyperCloudCore._mood_implicit_parts(plain, 2, 0.1, true) === nothing                      # (not asked for)
+        ssp = GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), crit), (), (_GrowthSource(1.0),), RK3_SSP_Tableau(Float64))
+        @test HyperCloudCore._checks_substeps(ssp)
+        @test HyperCloudCore._mood_implicit_parts(ssp, 3, 0.1, true)[2] == ntuple(j -> j == 2 ? ssp.substep_ratio * 0.1 : 0.0, length(ssp.K_I_stages))
+
+        # through whole steps: a gas at rest (no transport) under a source that raises its maxima. The transport part
+        # of every candidate is the reference itself, so the wrapper accepts all of them (to round-off: a wrong
+        # coefficient of one implicit term would leave a part of the growth in it); the criterion alone rejects them
+        rest = make_advection_1d(0.0)
+        for tab in (IMEX_ARS222_Tableau(Float64), IMEX_ARS233_Tableau(Float64), IMEX_PRSSP3_Tableau(Float64), IMEX_SSP2332_Tableau(Float64),
+                    IMEX_Euler_Tableau(Float64), RK3_SSP_Tableau(Float64))
+            run(c) = begin
+                pg1 = set_ic!(make_pg_1d(40), x -> 1 + exp(-x^2 / 0.02))
+                ts  = GeneralRKTimeStepper(rest, m1(2), MOOD(EPD1(), c), (), (_GrowthSource(2.0),), tab)
+                nfl = 0
+                for k in 0:2
+                    ts(rest, pg1, k * 0.02, 0.02)
+                    nfl += count(mood_flags(ts))
+                end
+                nfl, maximum(u -> u[1], view(pg1.rhos, 1:pg1.meta.N))
+            end
+            n_pre, top = run(BeforeImplicit(MOODu1(1e-11)))
+            n_u1, _    = run(MOODu1(1e-11))
+            @test n_pre == 0 && top > 2.2                 # (the maximum grew: 2 → 2.27 at t = 0.06)
+            @test n_u1 > 0
+        end
+    end
+
+    @testset "ShockOnly: the criterion where the flow is compressed or the pressure gradient is strong" begin
+        eq = _EntropyTestEq()
+        # a jump of component 1 that MOODu1 flags; the sensor reads the prescribed gradient: (div u, |∇p| / p)
+        sensor(div_u, grad_p) = set_fields!(x -> x[1] < 0.5 ? 1.0 : 2.0, x -> 1.0; gx = x -> (div_u, grad_p))
+        p = nearest((0.5 - dx, 0.5))
+        cand = S2(2 + 1e-3, 1.0)
+        crit = ShockOnly(MOODu1(1e-12))
+        @test crit.sigma_v == 5.0 && crit.sigma_p == 5.0 && ShockOnly(MOODu1(1e-12); sigma_v = 1, sigma_p = 2).sigma_p == 2.0   # GP-MOOD's defaults
+        sensor(-6.0, 6.0); @test flags(crit, p, cand; eq) == true                  # a shock: the criterion is asked
+        sensor(-6.0, 0.0); @test flags(crit, p, cand; eq) == true                  # strong compression alone
+        sensor(0.0, 6.0);  @test flags(crit, p, cand; eq) == true                  # a strong pressure gradient alone
+        sensor(-4.0, 4.0); @test flags(crit, p, cand; eq) == false                 # neither: accepted without the criterion
+        sensor(6.0, 4.0);  @test flags(crit, p, cand; eq) == false                 # an expansion
+        sensor(-6.0, 6.0)
+        @test flags(crit, p, S2(1.5, 1.0); eq) == false                             # (inside the range: the criterion accepts)
+        @test flags(ShockOnly(MOODu1(1e-12); sigma_v = 10, sigma_p = 10), p, cand; eq) == false
+        @test flags(ShockOnly(MOODu1(1e-12); sigma_v = 10), p, cand; eq) == true
+        @test flags(ShockOnly(MOODu1(1e-12); sigma_v = -Inf), p, cand; eq) == true  # always asked
+        flagged, ev = event(crit, p, cand; eq)
+        @test flagged && ev.component == 1 && has(ev.reasons, :dmp)
+        @test event(ShockOnly(MOODu1(1e-12); sigma_v = 10, sigma_p = 10), p, cand; eq) == (false, HyperCloudCore._new_event(true, cand))
+        # GP-MOOD's criterion behind the detection: the density alone
+        @test flags(ShockOnly(OnComponents(MOODu1(1e-12), 1)), p, cand; eq) == true
+        @test flags(ShockOnly(OnComponents(MOODu1(1e-12), 2)), p, cand; eq) == false
+        @test_throws ArgumentError functor(crit, p, cand)
+        @test HyperCloudCore._reads_gradients(crit) && HyperCloudCore._needs_whole_state(crit) && !HyperCloudCore._needs_implicit(crit)
+        @test HyperCloudCore._check_aux(ShockOnly(MOODu2(1e-12; plateau = 0)), work, U, pg, 1e-3, nothing, nothing) === nothing   # (its criterion's)
+        # what the stepper refuses when it is built
+        @test_throws ArgumentError GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), ShockOnly(MOODu1(1e-6))), RK2_SSP_Tableau(Float64))   # no sensor
+        iso = IsothermalEuler(1.0)
+        @test_throws ArgumentError GeneralRKTimeStepper(iso, CentralDivergence(Float64, 1, 2, 2), MOOD(EPD1(), ShockOnly(MOODu1(1e-6))), RK2_SSP_Tableau(Float64))   # no gradient cache
+    end
+
+    @testset "MOODsmin and MOODsprod: the entropy" begin
+        eq = _EntropyTestEq()                                                       # (its entropies: the first component)
+        set_fields!(wave, x -> x[1] < 0.5 ? 0.0 : 1.0)
+        p = nearest(c0)
+        lo, hi = local_extrema(p, 1)
+        # the minimum principle: below the entropies of the stencil, whatever the other component does
+        @test flags(MOODsmin(), p, S2(lo - 1e-6, U[p][2]); eq) == true
+        @test flags(MOODsmin(), p, S2(lo + 1e-6, U[p][2]); eq) == false
+        @test flags(MOODsmin(), p, S2(hi + 1.0, U[p][2] + 5.0); eq) == false         # (a maximum of the entropy, a new extremum of the rest)
+        @test flags(MOODsmin(1e-3), p, S2(lo - 5e-4, U[p][2]); eq) == false && flags(MOODsmin(1e-3), p, S2(lo - 2e-3, U[p][2]); eq) == true
+        @test flags(MOODsmin(), p, S2(lo - 4 * eps(lo), U[p][2]); eq) == false       # round-off of the bound
+        @test flags(MOODsmin(), p, S2(NaN, U[p][2]); eq) == true
+        flagged, ev = event(MOODsmin(), p, S2(lo - 1e-6, U[p][2]); eq)
+        @test flagged && ev.reasons == R.entropy && ev.component == 0
+        # the production indicator of eMOOD: the change of the particle's own entropy, times the mean spacing h̄ (the
+        # paper's recommendation), by itself, or over h̄ (its eq. 12)
+        h = HyperCloudCore._check_aux(MOODsprod(1.0), work, U, pg, 1e-3, nothing, nothing)
+        @test h ≈ dx
+        up(Δ) = S2(U[p][1] + Δ, 7.0)
+        @test MOODsprod(1.0) == MOODsprod(1.0; second = 5, scaling = :times_h) && MOODsprod(1f0) isa MOODsprod{Float32}
+        @test flags(MOODsprod(1.0), p, up(0.9 / dx); eq, aux = h) == false
+        @test flags(MOODsprod(1.0), p, up(1.1 / dx); eq, aux = h) == true
+        @test flags(MOODsprod(1.0), p, up(-1.1 / dx); eq, aux = h) == true           # (a loss as much as a gain)
+        @test flags(MOODsprod(10.0), p, up(-1.1 / dx); eq, aux = h) == false
+        @test flags(MOODsprod(1.0; scaling = :none), p, up(0.9); eq, aux = h) == false && flags(MOODsprod(1.0; scaling = :none), p, up(1.1); eq, aux = h) == true
+        @test flags(MOODsprod(1.0; scaling = :over_h), p, up(0.9dx); eq, aux = h) == false && flags(MOODsprod(1.0; scaling = :over_h), p, up(1.1dx); eq, aux = h) == true
+        @test_throws ArgumentError MOODsprod(1.0; scaling = :per_h)
+        # the second threshold β₂ = 5 β₁ for a particle that has dropped an order in this step
+        @test dropped(() -> flags(MOODsprod(1.0), p, up(4.9 / dx); eq, aux = h), p) == false
+        @test dropped(() -> flags(MOODsprod(1.0), p, up(5.1 / dx); eq, aux = h), p) == true
+        @test dropped(() -> flags(MOODsprod(1.0; second = 1), p, up(1.1 / dx); eq, aux = h), p) == true
+        @test flags(MOODsprod(1.0), p, S2(NaN, 7.0); eq, aux = h) == true
+        @test event(MOODsprod(1.0), p, up(1.1 / dx); eq, aux = h)[2].reasons == R.entropy
+        # inside the wrapper its spacing travels with it
+        pre = HyperCloudCore._check_aux(BeforeImplicit(MOODsprod(1.0)), work, U, pg, 1e-3, nothing, nothing)
+        @test pre[1] == h && flags(BeforeImplicit(MOODsprod(1.0)), p, up(1.1 / dx); eq, aux = pre) == true
+        @test_throws ArgumentError functor(MOODsmin(), p, U[p])
+        @test_throws ArgumentError functor(MOODsprod(1.0), p, U[p])
+        @test HyperCloudCore._needs_whole_state(MOODsmin()) && HyperCloudCore._needs_whole_state(BeforeImplicit(MOODsprod(1.0))) && !HyperCloudCore._needs_whole_state(MOODk(1e-6))
+        # an equation without an entropy is refused when the stepper is built
+        for crit in (MOODsmin(), MOODsprod(1.0), BeforeImplicit(MOODsmin()))
+            @test_throws ArgumentError GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), crit), RK2_SSP_Tableau(Float64))
+        end
+        @test !has_entropy(adv) && !has_shock_sensor(adv) && has_entropy(IsothermalEuler(1.0)) && has_shock_sensor(IsothermalEuler(1.0))
+        @test_throws ArgumentError specific_entropy(adv, State{1, Float64}(1.0))
+        @test_throws ArgumentError entropy_density(adv, State{1, Float64}(1.0))
+        @test_throws ArgumentError shock_sensor(adv, State{1, Float64}(1.0), nothing)
+    end
+
+    @testset "Builder keys" begin
+        ctx = Dict{Symbol, Any}(:T => Float64, :Grid => pg)
+        @test build_mood_criterion(Val(:NAD), Dict{Symbol, Any}(), ctx) == MOODNAD(1e-4; epsilon = 1e-3)
+        @test build_mood_criterion(Val(:NAD), Dict{Symbol, Any}(:delta0 => 0, :epsilon => 0.02), ctx) == MOODNAD(0.0; epsilon = 0.02)
+        @test build_mood_criterion(Val(:NAD), Dict{Symbol, Any}(:epsilon2 => 0.1, :primitive => true), ctx) == MOODNAD(1e-4; epsilon = 1e-3, epsilon2 = 0.1, primitive = true)
+        @test build_mood_criterion(Val(:SMIN), Dict{Symbol, Any}(), ctx) == MOODsmin(0.0)
+        @test build_mood_criterion(Val(:SMIN), Dict{Symbol, Any}(:entropy_tolerance => 1e-3), ctx) == MOODsmin(1e-3)
+        @test build_mood_criterion(Val(:SPROD), Dict{Symbol, Any}(:beta => 2), ctx) == MOODsprod(2.0)
+        @test build_mood_criterion(Val(:SPROD), Dict{Symbol, Any}(:beta => 2, :beta2_factor => 3, :entropy_scaling => :over_h), ctx) == MOODsprod(2.0; second = 3, scaling = :over_h)
+        @test build_mood_criterion(Val(:SPROD), Dict{Symbol, Any}(:beta => 2, :entropy_scaling => "none"), ctx) == MOODsprod(2.0; scaling = :none)
+        @test_throws KeyError build_mood_criterion(Val(:SPROD), Dict{Symbol, Any}(), ctx)
+        ctx32 = Dict{Symbol, Any}(:T => Float32, :Grid => pg)
+        @test build_mood_criterion(Val(:NAD), Dict{Symbol, Any}(), ctx32) isa MOODNAD{Float32}
+        @test build_mood_criterion(Val(:SPROD), Dict{Symbol, Any}(:beta => 2), ctx32) isa MOODsprod{Float32}
+        base = Dict{Symbol, Any}(:criterion => :U1, :strategy => :EPD1, :delta_relax => 1e-4)
+        u1 = build_mood(base, ctx).criterion
+        @test u1 isa MOODu1
+        with(pairs...) = build_mood(merge(base, Dict{Symbol, Any}(pairs...)), ctx).criterion
+        @test with(:before_implicit => true) == BeforeImplicit(u1)
+        @test with(:shock_only => true) == ShockOnly(u1; sigma_v = 5, sigma_p = 5)
+        @test with(:shock_only => true, :sigma_v => 0.2, :sigma_p => 0.3) == ShockOnly(u1, 0.2, 0.3)
+        @test with(:components => 1) == OnComponents(u1, (1,)) && with(:components => (1, 4)) == OnComponents(u1, (1, 4)) && with(:components => [2, 3]) == OnComponents(u1, (2, 3))
+        # the order of the wrappers: the components innermost, the transport part outermost
+        @test with(:shock_only => true, :before_implicit => true, :components => 1) == BeforeImplicit(ShockOnly(OnComponents(u1, 1)))
+        @test build_mood(merge(base, Dict{Symbol, Any}(:shock_only => true)), ctx32).criterion isa ShockOnly{<:MOODu1, Float32}
+        @test with(:before_implicit => false, :shock_only => false) === u1
+        k = build_mood(Dict{Symbol, Any}(:criterion => :K, :strategy => :EPD1, :delta_relax => 1e-4, :before_implicit => true), ctx).criterion
+        @test k isa BeforeImplicit{<:MOODk}
+    end
+end
+
 @testset "Time stepper (static grid)" begin
     N  = 60
     eq = make_advection_1d()

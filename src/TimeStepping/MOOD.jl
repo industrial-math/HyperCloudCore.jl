@@ -802,7 +802,8 @@ end
 
 With an equation `eq`, a candidate state that is not admissible (`is_admissible(eq, U)`, e.g. a NaN or a
 negative pressure) is flagged as well. `dt` is the step the candidate lies ahead of `rho_prev` (the tolerance of
-`MOODu3` needs it and the equation). `implicit = (K, c)` is the implicit increment `c K` of the
+`MOODu3` needs it and the equation). `parts = (K_j, c_j)` are all implicit terms of the candidate, for
+[`BeforeImplicit`](@ref). `implicit = (K, c)` is the implicit increment `c K` of the
 candidate, for the diagnostics (see [`MOODDiagnostics`](@ref)) and for the tolerance of [`MOODk`](@ref). Checks `rho_cand` against the neighbourhood of `rho_prev` (neighbour states read from `rho_prev`,
 gradients cached in `interp`) for all interior particles (`full`) or only those in `work.dirty`.
 Drops one order on every flagged particle, applies forcing halos from a snapshot, and records the
@@ -811,11 +812,11 @@ set of changed orders in `work.changed`. Returns `true` if any order changed. Th
 """
 function detect_and_drop!(
     mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid{D, M, T},
-    rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool; eq = nothing, dt = nothing, implicit = nothing
+    rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool; eq = nothing, dt = nothing, implicit = nothing, parts = nothing
 ) where {D, M, T}
     mood.criterion isa NoMOOD && return false
     _mood_reset!(work, pg.meta.N)
-    _mood_flag_pass!(mood, work, interp, pg, rho_prev, rho_cand, full, eq, dt; implicit = implicit)
+    _mood_flag_pass!(mood, work, interp, pg, rho_prev, rho_cand, full, eq, dt; implicit = implicit, parts = parts)
     return _mood_drop_pass!(mood, work, pg)
 end
 
@@ -826,13 +827,15 @@ function _mood_reset!(work::MOODWork, N::Int)
     return nothing
 end
 
-# 1. Candidate check (per-particle writes only, accumulating into `triggered`); `_mood_aux`: the global range of the
-#    plateau test of MOODu2, the tolerance data of MOODu3; `_kinetic_aux`: the scales and the implicit increment of MOODk
+# 1. Candidate check (per-particle writes only, accumulating into `triggered`); `_check_aux` (MOODCriteria.jl): the global
+#    range of the plateau test of MOODu2, the tolerance data of MOODu3 (`_mood_aux`), the scales and the implicit
+#    increment of MOODk (`_kinetic_aux`), the implicit terms of the stage for `BeforeImplicit` (`parts`)
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
-                          rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; implicit = nothing)
+                          rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; implicit = nothing,
+                          parts = nothing)
     N = pg.meta.N
     _needs_scale(mood.criterion) && _state_scales!(work, rho_prev, N, 1)
-    range = _needs_scale(mood.criterion) ? _kinetic_aux(work, implicit, pg) : _mood_aux(mood.criterion, rho_prev, pg, dt)
+    range = _check_aux(mood.criterion, work, rho_prev, pg, dt, implicit, parts)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),
          full, eq, range, _mood_record(work.diagnostics, implicit)))
