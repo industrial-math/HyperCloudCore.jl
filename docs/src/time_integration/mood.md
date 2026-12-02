@@ -199,7 +199,7 @@ What is recorded, by pass ([`MOODDiagnostics`](@ref), fields of [`mood_diagnosti
 | field | from | meaning |
 |:--|:--|:--|
 | `rejections` | flag pass | rejected candidates (in the block pipeline: summed over the blocks of the particle) |
-| `reasons` | flag pass | OR of the reasons of all rejections ([`mood_reasons`](@ref)): inadmissible, DMP violated, how `MOODu3` classed the stencil (`near_jump`, `rough`, `smooth`), whether there was a tolerance at all, why the smooth-extremum test failed (`extremum_sign`, `extremum_ratio`, `extremum_off`), whether the transport or the implicit part made the violation |
+| `reasons` | flag pass | OR of the reasons of all rejections ([`mood_reasons`](@ref)): inadmissible, DMP violated, how `MOODu3` or `MOODk` classed the stencil (`near_jump`, `rough`, `smooth`), whether there was a tolerance at all, why the smooth-extremum test failed (`extremum_sign`, `extremum_ratio`, `extremum_off`), whether the transport or the implicit part made the violation |
 | `component`, `violation`, `range`, `scale`, `tolerance` | flag pass | the worst rejection: the component with the largest violation relative to its range over the stencil, the violation `v`, the range, the scale and the tolerance the criterion applied (compare `v` with the criterion's `d` and with `range`: a violation of the size of the range is a new extremum in noise) |
 | `relative_violation` | flag pass | `violation / range` |
 | `transport` | flag pass | the violation of the same component of the candidate without the implicit increment of its stage (IMEX): 0 if the transport alone stayed within the bounds and the implicit source made the violation, `NaN` where the candidate has no implicit part |
@@ -210,7 +210,7 @@ What is recorded, by pass ([`MOODDiagnostics`](@ref), fields of [`mood_diagnosti
 [`mood_component_rejections`](@ref) gives the rejections per component (summed over the particles),
 [`mood_component_field`](@ref) those of one component per particle. In the block pipeline the components count through
 the blocks, and `MOODu3` classes a stencil by the components of the block it checks (a jump of a component of another
-block does not make it strict). `BlockDevices` refuses the diagnostics.
+block does not make it strict; `MOODk` judges every component on its own). `BlockDevices` refuses the diagnostics.
 
 The counters belong to particle indices: a change of the particle count resets them, and a run with adaptivity or
 reordering should reset after every change of the cloud.

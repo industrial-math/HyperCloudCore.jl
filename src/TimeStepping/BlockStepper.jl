@@ -1110,9 +1110,14 @@ function _block_detect_and_drop!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub:
          _cross_record(work.diagnostics)))
     return _mood_drop_pass!(inner.mood, work, pg)
 end
+# The reference of the checks of checkpoint `i` (`_mood_reference`)
+@inline _block_reference(ts::BlockTimeStepper, i::Int, cand_sub::Bool) = cand_sub ? ts.inner.Y_stages[i - 1] : ts.inner.rho_n
+
 # The flag pass of the criterion over the blocks of the stepper (into `work.triggered`, which is only ever set);
-# `implicit`: the implicit increment of the candidate for the diagnostics (`_mood_implicit`)
-function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, N::Int, nb::Int, implicit = nothing)
+# `implicit`: the implicit increment of the candidate for the diagnostics and for `MOODk` (`_mood_implicit`);
+# `scales_ready`: `work.scale` already holds the scale of every particle's state over all blocks (a split state)
+function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, N::Int, nb::Int, implicit = nothing;
+                            scales_ready::Bool = false)
     inner   = ts.inner
     work    = inner.work
     crit    = inner.mood.criterion
@@ -1120,18 +1125,19 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
     backend = get_backend()
     isb     = pg.core.is_boundary
     Y_prev  = inner.Y_stages[i - 1]
-    ref     = cand_sub ? Y_prev : inner.rho_n         # the reference of the checks (`_mood_reference`)
+    ref     = _block_reference(ts, i, cand_sub)
     cand    = _block_candidate(ts, i, cand_sub)
     off     = _block_offset(ts)
     # MOODu2 and MOODu3 read the scheme's gradient cache (the curvature test, the second differences), which holds
     # another block's gradients or none: the block's own gradients at the previous stage are gathered first, into the
     # cache of its launch slot (the chunks of the flux pass)
+    # (MOODk: the second differences as well)
     regather = (crit isa MOODu2 || crit isa MOODu3 || crit isa MOODk) && has_cached_gradients(interp)
     stride   = _slot_stride(inner, pg)
     rec      = _mood_record(work.diagnostics, implicit)    # (cut per block by the launch: every pair writes its own entries)
-    # (MOODk: the scale of every particle's distribution over all blocks, and the implicit increment per block)
-    kaux = _needs_scale(crit) ? _kinetic_aux(work, parent(ref), N, nb, implicit) : nothing
-    kaux === nothing || (kaux = (kaux[1], kaux[2] === nothing ? nothing : PerBlock(kaux[2]), kaux[3]))
+    # MOODk: the scale of every particle's distribution over all blocks, and the implicit increment per block
+    (_needs_scale(crit) && !scales_ready) && _state_scales!(work, parent(ref), N, nb)
+    kaux = _needs_scale(crit) ? _block_kinetic_aux(_kinetic_aux(work, implicit, pg)) : nothing
     for blocks in (regather ? _launch_chunks(ts, nb) : (1:nb,))
         regather && foreach_block(_rhs_gather!, backend, N, blocks,
             (PerBlock(Y_prev), isb, pg.neighbor.ranges, PerSlot(inner.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
@@ -1147,6 +1153,9 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
     _count_check!(work.diagnostics)
     return nothing
 end
+
+_block_kinetic_aux(aux::Tuple{Any, Nothing, Any, Any}) = aux
+_block_kinetic_aux(aux::Tuple) = (aux[1], PerBlock(aux[2]), aux[3], aux[4])
 
 # The global range per block of a launch for the plateau test of MOODu2 (`_global_range` of every block, into the
 # stepper's per-slot array); `nothing` when the test is off or the criterion another

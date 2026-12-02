@@ -518,40 +518,95 @@ end
     return flagged, ev
 end
 
-# =========================================================================
-# MOODk: the criterion for kinetic models (LAB VERSION)
-# =========================================================================
+"""
+    MOODk(d; relative = 0.02, relax = 1, flat = 1e-5, ratio = 1/2, smooth = 0.05, rough = 1) <: MOODCriterion
+
+The discrete maximum principle for a kinetic model: a state whose components are the values of one distribution at
+discrete velocities (a discrete-velocity BGK model, a relaxation system), each transported at its own velocity and
+coupled to the others only through a relaxation term. Every component is judged against itself: the tolerance of a
+component is a share of its own variation over the stencil, and the scale that tells what is noise is the scale of the
+particle's whole distribution, not of the component. `MOODu2` and `MOODu3` measure a component against its own magnitude
+or against the non-advective terms of the equation; the tails of a distribution are orders of magnitude below its bulk
+and a kinetic model has no such terms, which makes both strict wherever a component varies, also in smooth flow.
+
+A component `m` of the candidate of particle `i` violates by `v = max(U* − max, min − U*, 0)` against the extrema of
+the previous stage over the stencil (as `MOODu1`: `v ≤ d` and stencils that are constant up to `d³` are never flagged;
+a violation below a few units of round-off of the scale `S` isn't one either). With `r = max − min` the range of the
+component over the stencil and `S` the largest component of the distribution of particle `i` (over all components, in
+the block pipeline over all blocks), a violating component is accepted if
+
+1. **it is within the tolerance** `v ≤ τ` with
+
+       τ = relative · r + relax · |c K| + (r if r ≤ flat · S)      where the component is smooth,
+       τ = 0                                                      where it is rough,
+
+   - `relative · r`: a high-order update of a resolved profile leaves the range of its stencil by a small share of
+     that range (measured on vortices and shear layers of a BGK model: 0.2 to 2 %), a first-order one does not; the
+     maximum principle of the transport is that of the first-order scheme.
+   - `relax · |c K|`: the implicit increment of the candidate (`K` the implicit source of the stage, `c` its
+     coefficient times the step), which is not transport: the relaxation moves a component towards its equilibrium
+     whatever its neighbours are. Zero for an explicit tableau or without implicit sources.
+   - `r ≤ flat · S`: a component that is constant up to the noise level of the distribution may leave its range by
+     that range (the grid noise of a gas at rest, of the tails).
+   - A component is **rough** where the largest second difference over the stencil (as `MOODu3`) exceeds both
+     `smooth · r` and `max(rough · N^(−3/(2D)), flat) · S` (`N` the number of interior particles). The first is free
+     of any scale: a jump or a kink has second differences of a fixed share of the range of the stencil at every
+     resolution, the slope of a resolved profile has not. The second keeps noise from counting: the second differences
+     of a kink shrink like `h`, those of a smooth profile and of its truncation error like `h²`, the level like
+     `h^(3/2)`, so a kink that is rough stays rough under refinement (a level fixed relative to `S` stops seeing the
+     head of a rarefaction at some resolution, and the share of the range is then let through at every step). At a
+     jump or a kink the scheme produces its over- and undershoots systematically, and any tolerance accumulates over
+     the steps.
+
+2. **or it is a smooth extremum**: the second differences have one sign over the stencil and comparable magnitudes
+   among the nearest neighbours (`ratio`, as `MOODu3`; `0` tests the sign alone, a negative value switches it off).
+
+Otherwise the particle is flagged. `relative = 0`, `relax = 0` and `flat = 0` give the strict principle with the
+smooth-extremum override.
+
+The components are judged one by one (a rough component does not make the others strict), so the result does not
+depend on how a distribution is cut into blocks. The stepper hands the criterion the scale `S` (a reduction over the
+state of every particle) and the implicit increment; called without them (the plain functor) the scale is that of the
+state it is given and the increment is zero. Positivity does not depend on the criterion (the admissibility check is
+separate).
+"""
 struct MOODk{T} <: MOODCriterion
     d::T
-    relative::T      # tolerance: this share of the range of the component over the stencil
-    cap::T           # ... capped where the component is rough: at cap · N^(-3/(2D)) times the scale of the distribution
-    flat::T          # a component whose range is below `flat` times the scale of the distribution may leave it by its range
-    relax::T         # tolerance: this multiple of the implicit increment of the candidate
+    relative::T
+    relax::T
+    flat::T
     ratio::T
     smooth::T
-    noise::T
-    jump::T          # a jump: second differences of both signs above `jump · smooth · range` (rough components only)
-    foot::T          # the foot of a jump: the range over the neighbours' stencils is above `foot` times the own one (0: off)
-    joint::Bool      # a jump of one component of the state makes all its components strict
+    rough::T
 end
-MOODk(d::T; relative::Real = 0.02, cap::Real = 0, flat::Real = 1e-5, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1,
-      jump::Real = 1, foot::Real = 0, joint::Bool = false) where {T <: Real} =
-    MOODk{T}(d, T(relative), T(cap), T(flat), T(relax), T(ratio), T(smooth), T(noise), T(jump), T(foot), joint)
+MOODk(d::T; relative::Real = T(K_RELATIVE_DEFAULT), relax::Real = T(K_RELAX_DEFAULT), flat::Real = T(K_FLAT_DEFAULT),
+      ratio::Real = T(0.5), smooth::Real = T(K_SMOOTH_DEFAULT), rough::Real = T(K_ROUGH_DEFAULT)) where {T <: Real} =
+    MOODk{T}(d, T(relative), T(relax), T(flat), T(ratio), T(smooth), T(rough))
+const K_RELATIVE_DEFAULT = 0.02
+const K_RELAX_DEFAULT = 1.0
+const K_FLAT_DEFAULT = 1e-5
+const K_SMOOTH_DEFAULT = 0.05
+const K_ROUGH_DEFAULT = 1.0
 
-@inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODk}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
-    _k_check(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev)
 (m::MOOD{<:MOODStrategy, MOODk{T}})(
     g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T}, nb_slice::OrdinalRange{Int, Int},
     newRho::State{M, T}, pg::ParticleGrid{D, M, T}, U_prev::AbstractVector{State{M, T}}
 ) where {D, M, T} = first(_k_check(m.criterion, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing, nothing, nothing))
 
-# The scale of the distribution of particle `p` (the largest component over all its blocks) and the implicit increment of
-# component `m` of the candidate, from what the flag pass hands the criterion: `(scales, K, coefficient)` or `nothing`
-@inline _k_scale(::Nothing, p, rho_i) = maximum(abs, rho_i)
-@inline _k_scale(aux::Tuple, p, rho_i) = @inbounds aux[1][p]
+@inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODk}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
+    _k_check(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev)
+
+# What the flag pass hands `MOODk` (`_kinetic_aux`): `(scales, K, c, N^(−3/(2D)))`, the scale of the distribution of
+# every particle, the implicit increment `c K` of the candidate (`K === nothing`: none) and the factor of the level of
+# roughness (from the host: a power with a real exponent is no kernel arithmetic); `nothing` for the plain functor
+@inline _k_scale(::Nothing, p, rho_i::State) = maximum(abs, rho_i)
+@inline _k_scale(aux::Tuple, p, rho_i::State) = @inbounds aux[1][p]
 @inline _k_increment(::Nothing, p, rho_i::State) = zero(rho_i)
-@inline _k_increment(aux::Tuple{Any, Nothing, Any}, p, rho_i::State) = zero(rho_i)
+@inline _k_increment(aux::Tuple{Any, Nothing, Any, Any}, p, rho_i::State) = zero(rho_i)
 @inline _k_increment(aux::Tuple, p, rho_i::State) = @inbounds abs.(aux[3] * aux[2][p])
+@inline _k_level(::Nothing, pg::ParticleGrid) = _level_factor(pg)
+@inline _k_level(aux::Tuple, pg::ParticleGrid) = aux[4]
+_level_factor(pg::ParticleGrid{D, M, T}) where {D, M, T} = T(max(pg.meta.N_interior, 1))^(-T(3) / (2 * D))
 
 @inline function _k_check(c::MOODk{T}, g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T},
                           nb_slice::OrdinalRange{Int, Int}, newRho::State{M, T}, pg::ParticleGrid{D, M, T},
@@ -560,55 +615,44 @@ MOODk(d::T; relative::Real = 0.02, cap::Real = 0, flat::Real = 1e-5, relax::Real
     nbs = neighbour_states(U_prev, pg)
     minU, maxU = findLocalExtrema(rho_i, nb_slice, nbs)
     S   = _k_scale(aux, p_idx, rho_i)
-    thr = max(δ, (8 * eps(T)) * S)
+    thr = max(δ, (8 * eps(T)) * S)                          # round-off of the distribution is not a violation
     rng = maxU - minU
     v = ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
     violating = ntuple(mm -> rng[mm] >= δ^3 && v[mm] > thr, Val(M))
     any(violating) || return false, ev
 
+    # The second differences of the previous stage over the stencil (as `MOODu3`): their size against the range tells a
+    # smooth stencil from a kink or a jump, their signs and ratios a smooth extremum
     ranges, indices, weights = pg.neighbor.ranges, pg.neighbor.indices, get_weights(pg)
     dists   = get_distances(pg)
     near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
     grads = _u3_gradients(g)
-    L_i, near = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
+    L_i, _ = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
     Lmin, Lmax = L_i, L_i
     minAbs = abs.(L_i); maxAbs = minAbs
     @inbounds for k in nb_slice
-        L_j, r_j = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
-        near = math_max.(near, r_j)
+        L_j, _ = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
         Lmin = math_min.(Lmin, L_j); Lmax = math_max.(Lmax, L_j)
         if sum(abs2, dists[k]) <= near_sq
             minAbs = math_min.(minAbs, abs.(L_j)); maxAbs = math_max.(maxAbs, abs.(L_j))
         end
     end
+    # (broadcasts, no closures: the variables of the loop above are reassigned, a closure would box them)
     Labs     = math_max.(abs.(Lmin), abs.(Lmax))
-    # rough: second differences that are neither small against the range of the component nor against the scale of the
-    # distribution; that level shrinks like h^(3/2) (a kink: ∝ h, a smooth profile: ∝ h²) and stays above `flat`
-    nfac     = T(max(pg.meta.N_interior, 1))^(-T(3) / (2 * D))
-    level    = max(c.noise * nfac, c.flat) * S
+    level    = max(c.rough * _k_level(aux, pg), c.flat) * S
     rough    = (Labs .> c.smooth .* rng) .& (Labs .> level)
     extremum = (c.ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= c.ratio .* maxAbs)
-    # a jump: rough, with second differences of both signs that are not small against the range
-    both     = math_min.(Lmax, zero(T) .- Lmin)
-    jumps    = rough .& (both .> (c.jump * c.smooth) .* rng)
-    # the foot of a jump: the component varies much more over the stencils of the neighbours than over its own, by more
-    # than the noise level of the distribution
-    foots    = (c.foot > zero(T)) .& (near .> c.foot .* rng) .& (near .> level)
-    anyjump  = c.joint && any(jumps)
     incr     = _k_increment(aux, p_idx, rho_i)
-    capS     = c.cap * nfac * S
     flagged  = false
     for mm in 1:M
         violating[mm] || continue
-        isjump = anyjump || jumps[mm] || foots[mm]
-        # the tolerance: a share of the range; where the component is smooth also the implicit increment, and its range
-        # where it is flat to the noise level
-        τ = isjump ? zero(T) : rough[mm] ? min(c.relative * rng[mm], capS) :
-            c.relative * rng[mm] + c.relax * incr[mm] + (rng[mm] <= c.flat * S ? rng[mm] : zero(T))
+        # 1. the tolerance of a smooth component: a share of its range, the implicit increment, and the range itself
+        #    where the component is flat to the noise level of the distribution; none where it is rough
+        τ = rough[mm] ? zero(T) : c.relative * rng[mm] + c.relax * incr[mm] + (rng[mm] <= c.flat * S ? rng[mm] : zero(T))
         v[mm] <= τ && continue
+        # 2. a smooth extremum
         extremum[mm] && continue
-        bits = MOOD_DMP | (isjump ? MOOD_NEAR_JUMP : rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) |
-               ((!isjump && τ <= zero(T)) ? MOOD_NO_TOLERANCE : 0x0000) |
+        bits = MOOD_DMP | (rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) | (τ <= zero(T) ? MOOD_NO_TOLERANCE : 0x0000) |
                (c.ratio < zero(T) ? MOOD_EXTREMUM_OFF : Lmin[mm] * Lmax[mm] > zero(T) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN)
         ev = _note(ev, mm, bits, v[mm], minU[mm], maxU[mm], S, τ, thr)
         ev === nothing && return true, nothing
@@ -617,10 +661,12 @@ MOODk(d::T; relative::Real = 0.02, cap::Real = 0, flat::Real = 1e-5, relax::Real
     return flagged, ev
 end
 
-# What the flag pass hands MOODk: the scale of every particle's distribution (a reduction over its blocks into the
-# stepper's buffer) and the implicit increment of the candidate
+# A criterion that asks the flag pass for the scale of every particle's state (`MOODWork.scale`) and for the implicit
+# increment of the candidate
 _needs_scale(::MOODCriterion) = false
 _needs_scale(::MOODk) = true
+# The scale of the state of particle `p`: its largest component, over the `nb` blocks of a block state (`Y` holds block
+# `b` at `(b − 1) N + p`)
 @inline function _scale_body!(p, out, Y, N, nb)
     s = zero(eltype(out))
     @inbounds for b in 1:nb
@@ -629,10 +675,15 @@ _needs_scale(::MOODk) = true
     @inbounds out[p] = s
     return nothing
 end
-function _kinetic_aux(work, Y, N::Int, nb::Int, implicit)
+function _state_scales!(work, Y, N::Int, nb::Int)
     foreach_particle(_scale_body!, get_backend(), N, (parent(work.scale), Y, N, nb))
-    return implicit === nothing ? (parent(work.scale), nothing, zero(eltype(parent(work.scale)))) :
-                                  (parent(work.scale), parent(implicit[1]), eltype(parent(work.scale))(implicit[2]))
+    return nothing
+end
+# `(scales, K, c, N^(−3/(2D)))` from the scales in `work.scale` (`_state_scales!`) and the implicit increment (`_mood_implicit`)
+function _kinetic_aux(work, implicit, pg::ParticleGrid)
+    scales = parent(work.scale)
+    return implicit === nothing ? (scales, nothing, zero(eltype(scales)), _level_factor(pg)) :
+                                  (scales, parent(implicit[1]), eltype(scales)(implicit[2]), _level_factor(pg))
 end
 
 # Radius (in particle spacings) of the neighbours whose curvature magnitudes `MOODu2` compares: the face neighbours of a
@@ -768,11 +819,12 @@ function _mood_reset!(work::MOODWork, N::Int)
 end
 
 # 1. Candidate check (per-particle writes only, accumulating into `triggered`); `_mood_aux`: the global range of the
-#    plateau test of MOODu2, the tolerance data of MOODu3
+#    plateau test of MOODu2, the tolerance data of MOODu3; `_kinetic_aux`: the scales and the implicit increment of MOODk
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
                           rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; implicit = nothing)
     N = pg.meta.N
-    range = _needs_scale(mood.criterion) ? _kinetic_aux(work, rho_prev, N, 1, implicit) : _mood_aux(mood.criterion, rho_prev, pg, dt)
+    _needs_scale(mood.criterion) && _state_scales!(work, rho_prev, N, 1)
+    range = _needs_scale(mood.criterion) ? _kinetic_aux(work, implicit, pg) : _mood_aux(mood.criterion, rho_prev, pg, dt)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),
          full, eq, range, _mood_record(work.diagnostics, implicit)))

@@ -44,7 +44,7 @@ Write PDE-dependent code against these methods rather than against fields of `eq
 | `update_content!(interp, i, f_i, nb_slice, pg, ib)` | optional | pre-gather pass (e.g. cache gradients) |
 | `_divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order) |
 | `_order_reach(interp, strategy) -> Int` | optional | hops over which fluxes depend on neighbours' orders (default 0) |
-| `has_cached_gradients(interp)`, `cached_gradients(interp)` | optional | enables `MOODu2`'s curvature test and the tolerance of `MOODu3` |
+| `has_cached_gradients(interp)`, `cached_gradients(interp)` | optional | enables `MOODu2`'s curvature test and the tolerance of `MOODu3`; the second differences of `MOODu3` and `MOODk` are taken against the linear reconstruction |
 
 Inside the functor:
 
