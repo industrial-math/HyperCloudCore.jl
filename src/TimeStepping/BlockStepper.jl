@@ -1126,9 +1126,12 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
     # MOODu2 and MOODu3 read the scheme's gradient cache (the curvature test, the second differences), which holds
     # another block's gradients or none: the block's own gradients at the previous stage are gathered first, into the
     # cache of its launch slot (the chunks of the flux pass)
-    regather = (crit isa MOODu2 || crit isa MOODu3) && has_cached_gradients(interp)
+    regather = (crit isa MOODu2 || crit isa MOODu3 || crit isa MOODk) && has_cached_gradients(interp)
     stride   = _slot_stride(inner, pg)
     rec      = _mood_record(work.diagnostics, implicit)    # (cut per block by the launch: every pair writes its own entries)
+    # (MOODk: the scale of every particle's distribution over all blocks, and the implicit increment per block)
+    kaux = _needs_scale(crit) ? _kinetic_aux(work, parent(ref), N, nb, implicit) : nothing
+    kaux === nothing || (kaux = (kaux[1], kaux[2] === nothing ? nothing : PerBlock(kaux[2]), kaux[3]))
     for blocks in (regather ? _launch_chunks(ts, nb) : (1:nb,))
         regather && foreach_block(_rhs_gather!, backend, N, blocks,
             (PerBlock(Y_prev), isb, pg.neighbor.ranges, PerSlot(inner.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
@@ -1137,7 +1140,8 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
         # otherwise view the scratch beyond its `blocks_per_launch` slots, which a bounds-checked run refuses)
         foreach_block(_mood_flag!, backend, N, blocks,
             (inner.mood, regather ? PerSlot((interp, ts.grad_scratch), N) : interp, pg, PerBlock(ref), PerBlock(cand), pg.neighbor.ranges, isb,
-             parent(work.dirty), parent(work.triggered), full, PerBlockEq(eq), _block_global_ranges!(ts, crit, ref, blocks, N), rec);
+             parent(work.dirty), parent(work.triggered), full, PerBlockEq(eq),
+             kaux === nothing ? _block_global_ranges!(ts, crit, ref, blocks, N) : kaux, rec);
             block_offset = off)
     end
     _count_check!(work.diagnostics)

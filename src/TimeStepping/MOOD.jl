@@ -1,4 +1,4 @@
-export MOODu1, MOODu2, MOODu3, OnlyMOOD, MOODPAD, EPD0, EPD1, EPD2, StrictEPD0, Halo
+export MOODu1, MOODu2, MOODu3, MOODk, OnlyMOOD, MOODPAD, EPD0, EPD1, EPD2, StrictEPD0, Halo
 
 # =========================================================================
 # STRATEGIES
@@ -518,6 +518,109 @@ end
     return flagged, ev
 end
 
+# =========================================================================
+# MOODk: the criterion for kinetic models (LAB VERSION)
+# =========================================================================
+struct MOODk{T} <: MOODCriterion
+    d::T
+    relative::T      # tolerance: this share of the range of the component over the stencil
+    flat::T          # a component whose range is below `flat` times the scale of the distribution may leave it by its range
+    relax::T         # tolerance: this multiple of the implicit increment of the candidate
+    ratio::T
+    smooth::T
+    noise::T
+    jump::T          # a jump: second differences of both signs above `jump · smooth · range` (rough components only)
+    joint::Bool      # a jump of one component of the state makes all its components strict
+end
+MOODk(d::T; relative::Real = 0.05, flat::Real = 1e-4, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1e-3,
+      jump::Real = 1, joint::Bool = true) where {T <: Real} =
+    MOODk{T}(d, T(relative), T(flat), T(relax), T(ratio), T(smooth), T(noise), T(jump), joint)
+
+@inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODk}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
+    _k_check(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev)
+(m::MOOD{<:MOODStrategy, MOODk{T}})(
+    g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T}, nb_slice::OrdinalRange{Int, Int},
+    newRho::State{M, T}, pg::ParticleGrid{D, M, T}, U_prev::AbstractVector{State{M, T}}
+) where {D, M, T} = first(_k_check(m.criterion, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing, nothing, nothing))
+
+# The scale of the distribution of particle `p` (the largest component over all its blocks) and the implicit increment of
+# component `m` of the candidate, from what the flag pass hands the criterion: `(scales, K, coefficient)` or `nothing`
+@inline _k_scale(::Nothing, p, rho_i) = maximum(abs, rho_i)
+@inline _k_scale(aux::Tuple, p, rho_i) = @inbounds aux[1][p]
+@inline _k_increment(::Nothing, p, rho_i::State) = zero(rho_i)
+@inline _k_increment(aux::Tuple{Any, Nothing, Any}, p, rho_i::State) = zero(rho_i)
+@inline _k_increment(aux::Tuple, p, rho_i::State) = @inbounds abs.(aux[3] * aux[2][p])
+
+@inline function _k_check(c::MOODk{T}, g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T},
+                          nb_slice::OrdinalRange{Int, Int}, newRho::State{M, T}, pg::ParticleGrid{D, M, T},
+                          U_prev::AbstractVector{State{M, T}}, aux, eq, ev) where {D, M, T}
+    δ   = c.d
+    nbs = neighbour_states(U_prev, pg)
+    minU, maxU = findLocalExtrema(rho_i, nb_slice, nbs)
+    S   = _k_scale(aux, p_idx, rho_i)
+    thr = max(δ, (8 * eps(T)) * S)
+    rng = maxU - minU
+    v = ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
+    violating = ntuple(mm -> rng[mm] >= δ^3 && v[mm] > thr, Val(M))
+    any(violating) || return false, ev
+
+    ranges, indices, weights = pg.neighbor.ranges, pg.neighbor.indices, get_weights(pg)
+    dists   = get_distances(pg)
+    near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
+    grads = _u3_gradients(g)
+    L_i, _ = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
+    Lmin, Lmax = L_i, L_i
+    minAbs = abs.(L_i); maxAbs = minAbs
+    @inbounds for k in nb_slice
+        L_j, _ = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
+        Lmin = math_min.(Lmin, L_j); Lmax = math_max.(Lmax, L_j)
+        if sum(abs2, dists[k]) <= near_sq
+            minAbs = math_min.(minAbs, abs.(L_j)); maxAbs = math_max.(maxAbs, abs.(L_j))
+        end
+    end
+    Labs     = math_max.(abs.(Lmin), abs.(Lmax))
+    rough    = (Labs .> c.smooth .* rng) .& (Labs .> c.noise * S)
+    extremum = (c.ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= c.ratio .* maxAbs)
+    # a jump: rough, with second differences of both signs that are not small against the range
+    both     = math_min.(Lmax, zero(T) .- Lmin)
+    jumps    = rough .& (both .> (c.jump * c.smooth) .* rng)
+    anyjump  = c.joint && any(jumps)
+    incr     = _k_increment(aux, p_idx, rho_i)
+    flagged  = false
+    for mm in 1:M
+        violating[mm] || continue
+        isjump = anyjump || jumps[mm]
+        τ = isjump ? zero(T) : c.relative * rng[mm] + (rng[mm] <= c.flat * S ? rng[mm] : zero(T)) + c.relax * incr[mm]
+        v[mm] <= τ && continue
+        extremum[mm] && continue
+        bits = MOOD_DMP | (isjump ? MOOD_NEAR_JUMP : rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) |
+               ((!isjump && τ <= zero(T)) ? MOOD_NO_TOLERANCE : 0x0000) |
+               (c.ratio < zero(T) ? MOOD_EXTREMUM_OFF : Lmin[mm] * Lmax[mm] > zero(T) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN)
+        ev = _note(ev, mm, bits, v[mm], minU[mm], maxU[mm], S, τ, thr)
+        ev === nothing && return true, nothing
+        flagged = true
+    end
+    return flagged, ev
+end
+
+# What the flag pass hands MOODk: the scale of every particle's distribution (a reduction over its blocks into the
+# stepper's buffer) and the implicit increment of the candidate
+_needs_scale(::MOODCriterion) = false
+_needs_scale(::MOODk) = true
+@inline function _scale_body!(p, out, Y, N, nb)
+    s = zero(eltype(out))
+    @inbounds for b in 1:nb
+        s = max(s, maximum(abs, Y[(b - 1) * N + p]))
+    end
+    @inbounds out[p] = s
+    return nothing
+end
+function _kinetic_aux(work, Y, N::Int, nb::Int, implicit)
+    foreach_particle(_scale_body!, get_backend(), N, (parent(work.scale), Y, N, nb))
+    return implicit === nothing ? (parent(work.scale), nothing, zero(eltype(parent(work.scale)))) :
+                                  (parent(work.scale), parent(implicit[1]), eltype(parent(work.scale))(implicit[2]))
+end
+
 # Radius (in particle spacings) of the neighbours whose curvature magnitudes `MOODu2` compares: the face neighbours of a
 # lattice, for which Diot's ratio test was designed. Over a whole meshfree stencil (radius 2.5h and more) the
 # curvature of a smooth solution changes by more than a factor 2 wherever it decays on a few spacings.
@@ -655,7 +758,7 @@ end
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
                           rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; implicit = nothing)
     N = pg.meta.N
-    range = _mood_aux(mood.criterion, rho_prev, pg, dt)
+    range = _needs_scale(mood.criterion) ? _kinetic_aux(work, rho_prev, N, 1, implicit) : _mood_aux(mood.criterion, rho_prev, pg, dt)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),
          full, eq, range, _mood_record(work.diagnostics, implicit)))

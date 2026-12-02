@@ -66,6 +66,15 @@ function build_mood_criterion(::Val{:U3}, conf::Dict, context::Dict)
                   jump = T(get(conf, :jump, U3_JUMP_DEFAULT)), noise = T(get(conf, :noise, U3_NOISE_DEFAULT)))
 end
 
+function build_mood_criterion(::Val{:K}, conf::Dict, context::Dict)
+    T  = real_type(context)
+    pg = context[:Grid]
+    d  = prod(pg.meta.dx) * T(conf[:delta_relax])
+    return MOODk(d; relative = get(conf, :relative, 0.05), flat = get(conf, :flat, 1e-4), relax = get(conf, :relax, 1),
+                 ratio = get(conf, :curvature_ratio, 0.5), smooth = get(conf, :smooth, 0.05), noise = get(conf, :noise, 1e-3),
+                 jump = get(conf, :jump, 1), joint = Bool(get(conf, :joint, true)))
+end
+
 # --- MOOD Builder ---
 """
     build_mood(mood_conf, context) -> MOOD
