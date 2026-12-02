@@ -38,7 +38,7 @@ particle_buffers(ts::GeneralRKTimeStepper, moving::Bool) = (
     ts.rho_n, ts.rho_cand, (_checks_substeps(ts) ? (ts.rho_sub,) : ())..., ts.Y_stages..., ts.K_E_stages..., ts.K_I_stages...,
     (moving ? (ts.x_n, ts.x_cand, ts.X_stages..., ts.K_X_stages..., ts.v_n, ts.v_cand, ts.V_stages..., ts.K_V_stages...) : ())...,
     ts.work.triggered, ts.work.changed, ts.work.dirty, ts.work.scratch, ts.work.snapshot, ts.work.triggered_step,
-    _diagnostic_buffers(ts.work.diagnostics, 1)...)
+    (ts.work.scale === nothing ? () : (ts.work.scale,))..., _diagnostic_buffers(ts.work.diagnostics, 1)...)
 # The MOOD diagnostics: per (particle, block) and, the rejections per component, `W` entries per (particle, block)
 _diagnostic_buffers(::Nothing, nb::Int) = ()
 _diagnostic_buffers(d::MOODDiagnostics, nb::Int) =
@@ -94,7 +94,7 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (moving ? (inner.x_n, inner.x_cand, inner.X_stages..., inner.K_X_stages..., inner.v_n, inner.v_cand, inner.V_stages...,
                        inner.K_V_stages..., ts.grid_w) : ())...,
             inner.work.triggered, inner.work.changed, inner.work.dirty, inner.work.scratch, inner.work.snapshot, inner.work.triggered_step,
-            _diagnostic_buffers(inner.work.diagnostics, nb)...,
+            (inner.work.scale === nothing ? () : (inner.work.scale,))..., _diagnostic_buffers(inner.work.diagnostics, nb)...,
             ts.donors,
             map(st -> st.params, (ts.explicit_sources..., ts.implicit_sources...))...,
             (isempty(ts.wall_params) ? () : (_Blocked(ts.ghost_scratch, nb), values(ts.wall_params)...))...,

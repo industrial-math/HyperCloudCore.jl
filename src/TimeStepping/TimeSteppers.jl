@@ -10,9 +10,10 @@ Scratch owned by the time stepper: `triggered` (this pass), `changed` (orders th
 `triggered_step`, a per-step diagnostic of every particle that dropped an order (see `mood_flags`).
 The masks are `Growable` buffers with arrays of type `storage`. `inadmissible` counts the interior candidates
 accepted while not admissible in the last step (see `mood_inadmissible`), `warned` whether that was reported.
-`diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them.
+`diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them; `scale` the
+scale of every particle's state for a criterion that reads it ([`MOODk`](@ref)), `nothing` otherwise.
 """
-struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}}
+struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}, GS <: Union{Nothing, Growable}}
     triggered::GB
     changed::GB
     dirty::GB
@@ -23,10 +24,11 @@ struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, 
     inadmissible::Base.RefValue{Int}
     warned::Base.RefValue{Bool}
     diagnostics::DG
+    scale::GS                       # per particle: the scale of its state for a criterion that asks for it (`_needs_scale`)
 end
-MOODWork(::Type{AT} = Array; diagnostics = nothing) where {AT <: AbstractArray} =
+MOODWork(::Type{AT} = Array; diagnostics = nothing, scale = nothing) where {AT <: AbstractArray} =
     MOODWork(Growable{Bool}(AT), Growable{Bool}(AT), Growable{Bool}(AT), Growable{Bool}(AT), Growable{Int}(AT), Growable{Bool}(AT), Ref(0),
-             Ref(0), Ref(false), diagnostics)
+             Ref(0), Ref(false), diagnostics, scale)
 
 # (`nb`: the blocks per particle of the block pipeline, for the diagnostics; the masks are per particle)
 function update_size!(w::MOODWork, N::Int, nb::Int = 1)
@@ -34,6 +36,7 @@ function update_size!(w::MOODWork, N::Int, nb::Int = 1)
     ensure_capacity!(w.dirty, N);     ensure_capacity!(w.scratch, N)
     ensure_capacity!(w.snapshot, N);  ensure_capacity!(w.triggered_step, N)
     w.N[] = N
+    w.scale === nothing || ensure_capacity!(w.scale, N)
     update_size!(w.diagnostics, N, nb)
     return nothing
 end
@@ -243,7 +246,7 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         positions = () -> Growable{Space{D, T}}(AT)
         volumes   = () -> Growable{T}(AT)
         ib   = InteractionBuffer{D, M, T}(AT)
-        work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT))
+        work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
         ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
         new{D, M, T, typeof(pde), G, MO, EST, IST, VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
             pde, div_interp, mood, explicit_sources, implicit_sources, bt,
@@ -660,12 +663,12 @@ end
     return nothing
 end
 
-# The implicit increment of the candidate of checkpoint `i`, for the diagnostics: `(K, c)` with the candidate minus
+# The implicit increment of the candidate of checkpoint `i`, for the diagnostics and for `MOODk`: `(K, c)` with the candidate minus
 # `c K` being the state without it, or `nothing`. A stage with an implicit diagonal: the state its solve started from,
 # `Y_i − Δt a_ii K_I[i]`; the final combination of a tableau whose last stage is the solution (stiffly accurate in both
 # parts): that stage's; an Euler substep (implicit sources applied explicitly): `W − h K_I[i-1]`.
 function _mood_implicit(ts::GeneralRKTimeStepper{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
-    (ts.work.diagnostics === nothing || !with_implicit) && return nothing
+    ((ts.work.diagnostics === nothing && !_needs_scale(ts.mood.criterion)) || !with_implicit) && return nothing
     _checks_substeps(ts) && return (ts.K_I_stages[i - 1], ts.substep_ratio * dt)
     s, bt = ts.num_stages, ts.tableau
     j = i <= s ? i : (all(k -> bt.b[k] == bt.a[s, k] && bt.b_t[k] == bt.a_t[s, k], 1:s) ? s : 0)

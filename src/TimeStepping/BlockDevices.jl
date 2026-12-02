@@ -90,7 +90,7 @@ with the single stepper to round-off (the partial sums are added in a different 
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
     parts::Vector{P}
-    host::Dict{Any, Any}            # host exchange buffers: a partial type → (recv, acc); a wall tag → the ghost rows
+    host::Dict{Any, Any}            # host exchange buffers: a partial type → (recv, acc); `(:max, T)` → those of `_exchange_max!`; a wall tag → the ghost rows
     ghosts::Dict{Int, Any}          # per wall tag: (the ghost indices, the geometry version they belong to)
 end
 function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart}
@@ -182,6 +182,24 @@ function _exchange_sum!(devs::BlockDevices, ::Type{P}, N::Int) where {P}
     for pt in devs.parts
         _activate(pt)
         copyto!(parent(pt.scratch[P]::Growable{P}), 1, acc, 1, N)
+    end
+    return acc
+end
+# The maximum over the parts of a real array of each (`get(pt)`), written back into every part's array
+function _exchange_max!(devs::BlockDevices{D, W, T}, get::F, N::Int) where {D, W, T, F}
+    recv, acc = Base.get!(() -> (Vector{T}(undef, 0), Vector{T}(undef, 0)), devs.host, (:max, T))::Tuple{Vector{T}, Vector{T}}
+    length(recv) < N && (resize!(recv, N); resize!(acc, N))
+    fill!(view(acc, 1:N), zero(T))
+    for pt in devs.parts
+        _activate(pt)
+        copyto!(recv, 1, get(pt), 1, N)
+        @inbounds for i in 1:N
+            acc[i] = max(acc[i], recv[i])
+        end
+    end
+    for pt in devs.parts
+        _activate(pt)
+        copyto!(get(pt), 1, acc, 1, N)
     end
     return acc
 end
@@ -519,7 +537,7 @@ function _devices_checkpoint!(devs::BlockDevices{D, W, T}, i::Int, dt::T, time::
                 _block_form_substep!(pt.ts, pt.pg, i, dt)
             end
         end
-        if !_devices_detect_and_drop!(devs, i, cand_sub, full)
+        if !_devices_detect_and_drop!(devs, i, cand_sub, full, dt)
             inner1.mood.criterion isa NoMOOD || (inner1.work.inadmissible[] += _devices_count_inadmissible(devs, i, cand_sub))
             return nothing
         end
@@ -547,15 +565,25 @@ function _devices_admissible_sums!(devs::BlockDevices, i::Int, cand_sub::Bool, f
     return _exchange_sum!(devs, P, N)
 end
 
-function _devices_detect_and_drop!(devs::BlockDevices, i::Int, cand_sub::Bool, full::Bool)
+function _devices_detect_and_drop!(devs::BlockDevices, i::Int, cand_sub::Bool, full::Bool, dt)
     parts  = devs.parts
     eq     = devs.pde
     inner1 = first(parts).ts.inner
     inner1.mood.criterion isa NoMOOD && return false
     N = first(parts).pg.meta.N
+    # a criterion that reads the scale of every particle's state (MOODk): the largest component over the blocks of all
+    # parts, exchanged before the flag passes
+    scaled = _needs_scale(inner1.mood.criterion)
+    if scaled
+        _foreach_part(parts) do pt
+            _state_scales!(pt.ts.inner.work, parent(_block_reference(pt.ts, i, cand_sub)), N, pt.bs.nb)
+        end
+        _exchange_max!(devs, pt -> parent(pt.ts.inner.work.scale), N)
+    end
     _foreach_part(parts) do pt
         _mood_reset!(pt.ts.inner.work, N)
-        _launch_flag_pass!(pt.ts, eq, pt.pg, i, cand_sub, full, N, pt.bs.nb)
+        _launch_flag_pass!(pt.ts, eq, pt.pg, i, cand_sub, full, N, pt.bs.nb,
+                           _mood_implicit(pt.ts.inner, i, dt, !isempty(pt.ts.implicit_sources)); scales_ready = scaled)
     end
     P = admissible_partial_type(eq)
     if P !== nothing

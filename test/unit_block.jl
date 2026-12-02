@@ -829,6 +829,59 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test dev3 < 1e-13
     end
 
+    @testset "MOODk on blocks: the scale over all blocks, the implicit increment, a split state" begin
+        sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+        eq_f = DiscreteTransport(Val(8), sym)
+        eq_b = DiscreteTransport(Val(2), sym)
+        imex = (; sources_b = (BlockSourceTerm(MeanRelaxation(0.05)),), sources_f = (MeanRelaxationFull(0.05),))
+        mood = MOOD(EPD1(), MOODk(1e-3))
+        # a box under transport and relaxation (ARS222) on a jittered cloud: every component is judged on its own, against
+        # the scale of all eight, so the same particles drop as in the standard run whatever the block width
+        dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, mood, IMEX_ARS222_Tableau(Float64); jitter = 0.05, imex...)
+        N = pg_b.meta.N
+        @test pg_b.core.positions[1:N] == pg_f.core.positions[1:N]
+        @test dev < 1e-12
+        @test any(mood_flags(ts_b)) && mood_flags(ts_b) == mood_flags(ts_f)
+        @test pg_b.core.particle_orders[1:N] == pg_f.core.particle_orders[1:N]
+        @test any(<(3), view(pg_b.core.particle_orders, 1:N)) && any(==(3), view(pg_b.core.particle_orders, 1:N))
+        sc_b, sc_f = parent(ts_b.inner.work.scale), parent(ts_f.work.scale)
+        @test all(i -> isapprox(sc_b[i], sc_f[i]; rtol = 1e-12), 1:N) && all(i -> 1 <= sc_b[i] <= 2.9, 1:N)
+        @test ts_f.work.scale !== nothing && GeneralRKTimeStepper(eq_f, MUSCL(Float64, 1, 8, 3, NoLimiter(), RusanovFlux()), MOOD(EPD1(), MOODu1(1e-3)), (), RK3_SSP_Tableau(Float64)).work.scale === nothing
+        # as device kernels (KernelAbstractions CPU): the scales and the increment per block inside the launch
+        set_backend!(KABackend(HyperCloudCore.KA.CPU()))
+        try
+            devk, ts_fk, ts_bk, _, pg_fk, pg_bk = mood_runs(eq_f, eq_b, mood, IMEX_ARS222_Tableau(Float64); jitter = 0.05, imex...)
+            @test devk < 1e-12 && mood_flags(ts_bk) == mood_flags(ts_fk)
+            @test pg_bk.core.particle_orders[1:N] == pg_fk.core.particle_orders[1:N] == pg_f.core.particle_orders[1:N]
+        finally
+            set_backend!(PolyesterBackend())
+        end
+        # the memory budget prices the scale (one real per particle)
+        pgm = block_pg_1d(40, 2)
+        mk(crit) = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), MOOD(EPD1(), crit), (), RK3_SSP_Tableau(Float64))
+        @test memory_estimate(pgm, mk(MOODk(1e-3)); particles = 1000).per_particle - memory_estimate(pgm, mk(MOODu1(1e-3)); particles = 1000).per_particle == 8
+        # a state split over parts: the scale is the maximum over the blocks of all parts (exchanged before the flag
+        # passes), the implicit increment that of every part's blocks; flags, orders and states as the single stepper's
+        mk_part(r) = begin
+            pg = block_pg_1d(60, 2; jitter = 0.05)
+            ts = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), mood, (BlockSourceTerm(PartialMean(0.05)),), IMEX_ARS222_Tableau(Float64); blocks = r)
+            bsp = BlockState(eq_b, pg; blocks = r)
+            set_block_states!((x, b) -> State{2, Float64}(1 + (abs(x[1]) < 0.3) * (1 + 0.1 * (2b - 1)), 1 + (abs(x[1]) < 0.3) * (1 + 0.1 * 2b)), bsp, pg)
+            BlockPart(pg, ts, bsp)
+        end
+        devs = BlockDevices(eq_b, [mk_part(1:1), mk_part(2:4)])
+        one  = mk_part(1:4)
+        dt   = 0.3 * (2 / 60) / 2.0
+        advance!((t, d) -> (devs(t, d); one.ts(eq_b, one.pg, one.bs, t, d)), 0.2, dt)
+        Y1 = view(parent(one.bs.data), 1:(4 * one.bs.N[]))
+        @test maximum(maximum(abs.(u - v)) for (u, v) in zip(host_state(devs), Y1)) < 1e-12
+        @test any(mood_flags(one.ts)) && all(pt -> mood_flags(pt.ts) == mood_flags(one.ts), devs.parts)
+        @test all(pt -> pt.pg.core.particle_orders[1:60] == one.pg.core.particle_orders[1:60], devs.parts)
+        @test any(<(3), view(one.pg.core.particle_orders, 1:60))
+        sc1 = parent(one.ts.inner.work.scale)
+        @test all(pt -> all(i -> isapprox(parent(pt.ts.inner.work.scale)[i], sc1[i]; rtol = 1e-12), 1:60), devs.parts)
+        @test maximum(view(sc1, 1:60)) > 2                                         # (the largest component of all blocks, on every part)
+    end
     @testset "MOOD diagnostics: what was rejected and why, the same in both pipelines" begin
         speeds = [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)]
         eq_f = DiscreteTransport(Val(8), speeds)
