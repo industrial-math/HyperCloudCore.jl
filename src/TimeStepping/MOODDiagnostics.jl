@@ -41,11 +41,11 @@ since the last reset (and over its blocks).
 | `inadmissible` | `0x0001` | the candidate is not admissible (`is_admissible`; in the block pipeline: the state of the block) |
 | `inadmissible_cross` | `0x0002` | block pipeline: the particle is not admissible across its blocks (`block_admissible`, e.g. the moments) |
 | `dmp` | `0x0004` | a component left the range of the reference state over the stencil by more than the criterion accepts |
-| `no_tolerance` | `0x0008` | the criterion had no tolerance to apply to that component: `MOODu1`, `MOODu2`; `MOODu3` without a non-advective rate (no equation or step, no gradient cache, a rate of zero: scalar laws, kinetic transport, the block pipeline) away from a jump |
+| `no_tolerance` | `0x0008` | the criterion had no tolerance to apply to that component: `MOODu1`, `MOODu2`; `MOODu3` without a non-advective rate (no equation or step, no gradient cache, a rate of zero: scalar laws, kinetic transport, the block pipeline) away from a jump; `MOODk` where the component is rough |
 | `near_jump` | `0x0010` | `MOODu3`: the stencil is next to a jump of some component (no tolerance) |
-| `rough` | `0x0020` | `MOODu3`: the component is rough (the tolerance is capped) |
-| `smooth` | `0x0040` | `MOODu3`: the component is smooth (the tolerance is the rate alone) and the violation is beyond it |
-| `extremum_sign` | `0x0080` | the smooth-extremum test failed because the second differences (`MOODu3`) or curvatures (`MOODu2`) change sign over the stencil |
+| `rough` | `0x0020` | the component is rough: `MOODu3` (the tolerance is capped), `MOODk` (no tolerance) |
+| `smooth` | `0x0040` | the component is smooth and the violation is beyond its tolerance (`MOODu3`: the rate alone; `MOODk`: the share of the range, the implicit increment, the flat level) |
+| `extremum_sign` | `0x0080` | the smooth-extremum test failed because the second differences (`MOODu3`, `MOODk`) or curvatures (`MOODu2`) change sign over the stencil |
 | `extremum_ratio` | `0x0100` | it failed because their magnitudes are not comparable among the nearest neighbours (one sign) |
 | `extremum_off` | `0x0200` | no smooth-extremum test: `MOODu1`; `MOODu2` below order 3 or without cached coefficients; `ratio < 0` |
 | `transport` | `0x0400` | the candidate without the implicit increment of its stage violates as well (see `transport` of the fields) |
