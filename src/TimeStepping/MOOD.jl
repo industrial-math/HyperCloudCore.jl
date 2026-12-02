@@ -534,8 +534,8 @@ struct MOODk{T} <: MOODCriterion
     foot::T          # the foot of a jump: the range over the neighbours' stencils is above `foot` times the own one (0: off)
     joint::Bool      # a jump of one component of the state makes all its components strict
 end
-MOODk(d::T; relative::Real = 0.02, cap::Real = 0.3, flat::Real = 1e-5, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1e-3,
-      jump::Real = 1, foot::Real = 0, joint::Bool = true) where {T <: Real} =
+MOODk(d::T; relative::Real = 0.02, cap::Real = 0, flat::Real = 1e-5, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1,
+      jump::Real = 1, foot::Real = 0, joint::Bool = false) where {T <: Real} =
     MOODk{T}(d, T(relative), T(cap), T(flat), T(relax), T(ratio), T(smooth), T(noise), T(jump), T(foot), joint)
 
 @inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODk}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
@@ -582,17 +582,21 @@ MOODk(d::T; relative::Real = 0.02, cap::Real = 0.3, flat::Real = 1e-5, relax::Re
         end
     end
     Labs     = math_max.(abs.(Lmin), abs.(Lmax))
-    rough    = (Labs .> c.smooth .* rng) .& (Labs .> c.noise * S)
+    # rough: second differences that are neither small against the range of the component nor against the scale of the
+    # distribution; that level shrinks like h^(3/2) (a kink: ∝ h, a smooth profile: ∝ h²) and stays above `flat`
+    nfac     = T(max(pg.meta.N_interior, 1))^(-T(3) / (2 * D))
+    level    = max(c.noise * nfac, c.flat) * S
+    rough    = (Labs .> c.smooth .* rng) .& (Labs .> level)
     extremum = (c.ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= c.ratio .* maxAbs)
     # a jump: rough, with second differences of both signs that are not small against the range
     both     = math_min.(Lmax, zero(T) .- Lmin)
     jumps    = rough .& (both .> (c.jump * c.smooth) .* rng)
     # the foot of a jump: the component varies much more over the stencils of the neighbours than over its own, by more
     # than the noise level of the distribution
-    foots    = (c.foot > zero(T)) .& (near .> c.foot .* rng) .& (near .> c.noise * S)
+    foots    = (c.foot > zero(T)) .& (near .> c.foot .* rng) .& (near .> level)
     anyjump  = c.joint && any(jumps)
     incr     = _k_increment(aux, p_idx, rho_i)
-    capS     = c.cap * T(max(pg.meta.N_interior, 1))^(-T(3) / (2 * D)) * S
+    capS     = c.cap * nfac * S
     flagged  = false
     for mm in 1:M
         violating[mm] || continue

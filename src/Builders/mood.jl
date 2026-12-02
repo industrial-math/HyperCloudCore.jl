@@ -70,9 +70,9 @@ function build_mood_criterion(::Val{:K}, conf::Dict, context::Dict)
     T  = real_type(context)
     pg = context[:Grid]
     d  = prod(pg.meta.dx) * T(conf[:delta_relax])
-    return MOODk(d; relative = get(conf, :relative, 0.02), cap = get(conf, :cap, 0.3), flat = get(conf, :flat, 1e-5), relax = get(conf, :relax, 1),
-                 ratio = get(conf, :curvature_ratio, 0.5), smooth = get(conf, :smooth, 0.05), noise = get(conf, :noise, 1e-3),
-                 jump = get(conf, :jump, 1), foot = get(conf, :foot, 0), joint = Bool(get(conf, :joint, true)))
+    return MOODk(d; relative = get(conf, :relative, 0.02), cap = get(conf, :cap, 0), flat = get(conf, :flat, 1e-5), relax = get(conf, :relax, 1),
+                 ratio = get(conf, :curvature_ratio, 0.5), smooth = get(conf, :smooth, 0.05), noise = get(conf, :noise, 1),
+                 jump = get(conf, :jump, 1), foot = get(conf, :foot, 0), joint = Bool(get(conf, :joint, false)))
 end
 
 # --- MOOD Builder ---
