@@ -530,11 +530,12 @@ struct MOODk{T} <: MOODCriterion
     smooth::T
     noise::T
     jump::T          # a jump: second differences of both signs above `jump · smooth · range` (rough components only)
+    foot::T          # the foot of a jump: the range over the neighbours' stencils is above `foot` times the own one (0: off)
     joint::Bool      # a jump of one component of the state makes all its components strict
 end
-MOODk(d::T; relative::Real = 0.05, flat::Real = 1e-4, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1e-3,
-      jump::Real = 1, joint::Bool = true) where {T <: Real} =
-    MOODk{T}(d, T(relative), T(flat), T(relax), T(ratio), T(smooth), T(noise), T(jump), joint)
+MOODk(d::T; relative::Real = 0.02, flat::Real = 1e-5, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1e-3,
+      jump::Real = 1, foot::Real = 0, joint::Bool = true) where {T <: Real} =
+    MOODk{T}(d, T(relative), T(flat), T(relax), T(ratio), T(smooth), T(noise), T(jump), T(foot), joint)
 
 @inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODk}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
     _k_check(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev)
@@ -568,11 +569,12 @@ MOODk(d::T; relative::Real = 0.05, flat::Real = 1e-4, relax::Real = 1, ratio::Re
     dists   = get_distances(pg)
     near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
     grads = _u3_gradients(g)
-    L_i, _ = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
+    L_i, near = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
     Lmin, Lmax = L_i, L_i
     minAbs = abs.(L_i); maxAbs = minAbs
     @inbounds for k in nb_slice
-        L_j, _ = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
+        L_j, r_j = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
+        near = math_max.(near, r_j)
         Lmin = math_min.(Lmin, L_j); Lmax = math_max.(Lmax, L_j)
         if sum(abs2, dists[k]) <= near_sq
             minAbs = math_min.(minAbs, abs.(L_j)); maxAbs = math_max.(maxAbs, abs.(L_j))
@@ -584,13 +586,19 @@ MOODk(d::T; relative::Real = 0.05, flat::Real = 1e-4, relax::Real = 1, ratio::Re
     # a jump: rough, with second differences of both signs that are not small against the range
     both     = math_min.(Lmax, zero(T) .- Lmin)
     jumps    = rough .& (both .> (c.jump * c.smooth) .* rng)
+    # the foot of a jump: the component varies much more over the stencils of the neighbours than over its own, by more
+    # than the noise level of the distribution
+    foots    = (c.foot > zero(T)) .& (near .> c.foot .* rng) .& (near .> c.noise * S)
     anyjump  = c.joint && any(jumps)
     incr     = _k_increment(aux, p_idx, rho_i)
     flagged  = false
     for mm in 1:M
         violating[mm] || continue
-        isjump = anyjump || jumps[mm]
-        τ = isjump ? zero(T) : c.relative * rng[mm] + (rng[mm] <= c.flat * S ? rng[mm] : zero(T)) + c.relax * incr[mm]
+        isjump = anyjump || jumps[mm] || foots[mm]
+        # the tolerance: a share of the range; where the component is smooth also the implicit increment, and its range
+        # where it is flat to the noise level
+        τ = isjump ? zero(T) : c.relative * rng[mm] +
+            (rough[mm] ? zero(T) : c.relax * incr[mm] + (rng[mm] <= c.flat * S ? rng[mm] : zero(T)))
         v[mm] <= τ && continue
         extremum[mm] && continue
         bits = MOOD_DMP | (isjump ? MOOD_NEAR_JUMP : rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) |
