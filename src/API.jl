@@ -1,5 +1,5 @@
 export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, velocity, fluid_velocity
-export nonadvective_rate, state_scale
+export nonadvective_rate, state_scale, specific_entropy, has_specific_entropy, shock_sensor, has_shock_sensor
 export evaluate_nc_jump
 export pre_solve_update!, evaluate_source, implicit_solve
 export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, _extract_order, _divergence_degree, _order_reach
@@ -136,6 +136,32 @@ momentum component (the largest momentum the state can hold; a fluid at rest has
 kernels; `eq` may be `nothing`.
 """
 @inline state_scale(eq, U::State) = abs.(U)
+
+"""
+    specific_entropy(eq, U::State) -> Real
+    has_specific_entropy(eq) -> Bool
+
+The specific (per mass) physical entropy of the state `U`, the quantity that satisfies a minimum principle for the
+equation: for an ideal gas `log(p / ρ^γ)` (any increasing function of it serves the principle; the tolerances of the
+criteria are in its units). Read by the entropy criteria of MOOD ([`MOODsmin`](@ref), [`MOODsprod`](@ref)). Optional:
+an equation that has one adds the method and `has_specific_entropy(eq) = true` (the stepper refuses the criteria
+otherwise). Runs inside kernels; a state without an entropy (negative density or pressure) gives `NaN`.
+"""
+specific_entropy(eq, U::State) = throw(ArgumentError("`specific_entropy` is not implemented for this equation"))
+has_specific_entropy(eq) = false
+
+"""
+    shock_sensor(eq, U::State, G) -> (compression, pressure_jump)
+    has_shock_sensor(eq) -> Bool
+
+Where the flow is compressed across a pressure jump, for the state `U` with the gradient `G` (`G[d]` is `∂U/∂x_d`,
+e.g. the coefficients a scheme caches): `compression = −div u / c` (`c` the sound speed) and
+`pressure_jump = |∇p| / p`, both per length. [`ShockOnly`](@ref) asks its criterion only where both, times the particle
+spacing, exceed its thresholds. Optional: an equation that has one adds the method and `has_shock_sensor(eq) = true`.
+Runs inside kernels.
+"""
+shock_sensor(eq, U::State, G) = throw(ArgumentError("`shock_sensor` is not implemented for this equation"))
+has_shock_sensor(eq) = false
 
 """
     evaluate_nc_jump(eq::HyperbolicPDE, f_L, f_R, dist_k)

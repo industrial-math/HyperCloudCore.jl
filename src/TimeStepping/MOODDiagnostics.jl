@@ -28,6 +28,7 @@ const MOOD_EXTREMUM_OFF       = 0x0200
 const MOOD_TRANSPORT          = 0x0400
 const MOOD_RELAXATION         = 0x0800
 const MOOD_UNSPECIFIED        = 0x1000
+const MOOD_ENTROPY            = 0x2000
 
 """
     mood_reasons() -> NamedTuple
@@ -51,11 +52,13 @@ since the last reset (and over its blocks).
 | `transport` | `0x0400` | the candidate without the implicit increment of its stage violates as well (see `transport` of the fields) |
 | `relaxation` | `0x0800` | it does not: the implicit part of the stage made the violation |
 | `unspecified` | `0x1000` | flagged by a criterion that reports no details (`OnlyMOOD`, a criterion of another package) |
+| `entropy` | `0x2000` | the specific entropy of the candidate is below that of its stencil (`MOODsmin`) or changed by more than the criterion accepts (`MOODsprod`); no component is recorded |
 """
 mood_reasons() = (inadmissible = MOOD_INADMISSIBLE, inadmissible_cross = MOOD_INADMISSIBLE_CROSS, dmp = MOOD_DMP,
                   no_tolerance = MOOD_NO_TOLERANCE, near_jump = MOOD_NEAR_JUMP, rough = MOOD_ROUGH, smooth = MOOD_SMOOTH,
                   extremum_sign = MOOD_EXTREMUM_SIGN, extremum_ratio = MOOD_EXTREMUM_RATIO, extremum_off = MOOD_EXTREMUM_OFF,
-                  transport = MOOD_TRANSPORT, relaxation = MOOD_RELAXATION, unspecified = MOOD_UNSPECIFIED)
+                  transport = MOOD_TRANSPORT, relaxation = MOOD_RELAXATION, unspecified = MOOD_UNSPECIFIED,
+                  entropy = MOOD_ENTROPY)
 
 """
     mood_reason_names(mask::Integer) -> Vector{Symbol}

@@ -1128,16 +1128,14 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
     ref     = _block_reference(ts, i, cand_sub)
     cand    = _block_candidate(ts, i, cand_sub)
     off     = _block_offset(ts)
-    # MOODu2 and MOODu3 read the scheme's gradient cache (the curvature test, the second differences), which holds
-    # another block's gradients or none: the block's own gradients at the previous stage are gathered first, into the
-    # cache of its launch slot (the chunks of the flux pass)
-    # (MOODk: the second differences as well)
-    regather = (crit isa MOODu2 || crit isa MOODu3 || crit isa MOODk) && has_cached_gradients(interp)
+    # MOODu2, MOODu3 and MOODk read the scheme's gradient cache (the curvature test, the second differences), which
+    # holds another block's gradients or none: the block's own gradients at the previous stage are gathered first, into
+    # the cache of its launch slot (the chunks of the flux pass). A criterion says so with `_reads_gradients`
+    regather = _reads_gradients(crit) && has_cached_gradients(interp)
     stride   = _slot_stride(inner, pg)
     rec      = _mood_record(work.diagnostics, implicit)    # (cut per block by the launch: every pair writes its own entries)
-    # MOODk: the scale of every particle's distribution over all blocks, and the implicit increment per block
+    # MOODk: the scale of every particle's distribution over all blocks; the implicit increment per block (`_block_check_aux`)
     (_needs_scale(crit) && !scales_ready) && _state_scales!(work, parent(ref), N, nb)
-    kaux = _needs_scale(crit) ? _block_kinetic_aux(_kinetic_aux(work, implicit, pg)) : nothing
     for blocks in (regather ? _launch_chunks(ts, nb) : (1:nb,))
         regather && foreach_block(_rhs_gather!, backend, N, blocks,
             (PerBlock(Y_prev), isb, pg.neighbor.ranges, PerSlot(inner.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
@@ -1147,7 +1145,7 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
         foreach_block(_mood_flag!, backend, N, blocks,
             (inner.mood, regather ? PerSlot((interp, ts.grad_scratch), N) : interp, pg, PerBlock(ref), PerBlock(cand), pg.neighbor.ranges, isb,
              parent(work.dirty), parent(work.triggered), full, PerBlockEq(eq),
-             kaux === nothing ? _block_global_ranges!(ts, crit, ref, blocks, N) : kaux, rec);
+             _block_check_aux(ts, crit, work, ref, blocks, N, pg, implicit), rec);
             block_offset = off)
     end
     _count_check!(work.diagnostics)
@@ -1156,6 +1154,15 @@ end
 
 _block_kinetic_aux(aux::Tuple{Any, Nothing, Any, Any}) = aux
 _block_kinetic_aux(aux::Tuple) = (aux[1], PerBlock(aux[2]), aux[3], aux[4])
+# `_check_aux` of the block pipeline, per launch: the plateau ranges of MOODu2 per slot, the scales and the implicit
+# increment per block of MOODk, and for `BeforeImplicit` its criterion's with the implicit increment per block
+_block_check_aux(ts::BlockTimeStepper, c::MOODCriterion, work, ref, blocks, N::Int, pg, implicit) =
+    _needs_scale(c) ? _block_kinetic_aux(_kinetic_aux(work, implicit, pg)) : _block_global_ranges!(ts, c, ref, blocks, N)
+function _block_check_aux(ts::BlockTimeStepper{D, W, T}, c::BeforeImplicit, work, ref, blocks, N::Int, pg, implicit) where {D, W, T}
+    inner = _block_check_aux(ts, c.criterion, work, ref, blocks, N, pg, nothing)
+    return implicit === nothing ? (inner, nothing, zero(T)) : (inner, PerBlock(parent(implicit[1])), T(implicit[2]))
+end
+_is_block_equation(::BlockOf) = true
 
 # The global range per block of a launch for the plateau test of MOODu2 (`_global_range` of every block, into the
 # stepper's per-slot array); `nothing` when the test is off or the criterion another
