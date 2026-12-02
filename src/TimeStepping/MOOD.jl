@@ -524,6 +524,7 @@ end
 struct MOODk{T} <: MOODCriterion
     d::T
     relative::T      # tolerance: this share of the range of the component over the stencil
+    cap::T           # ... capped where the component is rough: at cap · N^(-3/(2D)) times the scale of the distribution
     flat::T          # a component whose range is below `flat` times the scale of the distribution may leave it by its range
     relax::T         # tolerance: this multiple of the implicit increment of the candidate
     ratio::T
@@ -533,9 +534,9 @@ struct MOODk{T} <: MOODCriterion
     foot::T          # the foot of a jump: the range over the neighbours' stencils is above `foot` times the own one (0: off)
     joint::Bool      # a jump of one component of the state makes all its components strict
 end
-MOODk(d::T; relative::Real = 0.02, flat::Real = 1e-5, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1e-3,
+MOODk(d::T; relative::Real = 0.02, cap::Real = 0.3, flat::Real = 1e-5, relax::Real = 1, ratio::Real = 0.5, smooth::Real = 0.05, noise::Real = 1e-3,
       jump::Real = 1, foot::Real = 0, joint::Bool = true) where {T <: Real} =
-    MOODk{T}(d, T(relative), T(flat), T(relax), T(ratio), T(smooth), T(noise), T(jump), T(foot), joint)
+    MOODk{T}(d, T(relative), T(cap), T(flat), T(relax), T(ratio), T(smooth), T(noise), T(jump), T(foot), joint)
 
 @inline _criterion_check(mood::MOOD{<:MOODStrategy, <:MOODk}, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev) =
     _k_check(mood.criterion, interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, ev)
@@ -591,14 +592,15 @@ MOODk(d::T; relative::Real = 0.02, flat::Real = 1e-5, relax::Real = 1, ratio::Re
     foots    = (c.foot > zero(T)) .& (near .> c.foot .* rng) .& (near .> c.noise * S)
     anyjump  = c.joint && any(jumps)
     incr     = _k_increment(aux, p_idx, rho_i)
+    capS     = c.cap * T(max(pg.meta.N_interior, 1))^(-T(3) / (2 * D)) * S
     flagged  = false
     for mm in 1:M
         violating[mm] || continue
         isjump = anyjump || jumps[mm] || foots[mm]
         # the tolerance: a share of the range; where the component is smooth also the implicit increment, and its range
         # where it is flat to the noise level
-        τ = isjump ? zero(T) : c.relative * rng[mm] +
-            (rough[mm] ? zero(T) : c.relax * incr[mm] + (rng[mm] <= c.flat * S ? rng[mm] : zero(T)))
+        τ = isjump ? zero(T) : rough[mm] ? min(c.relative * rng[mm], capS) :
+            c.relative * rng[mm] + c.relax * incr[mm] + (rng[mm] <= c.flat * S ? rng[mm] : zero(T))
         v[mm] <= τ && continue
         extremum[mm] && continue
         bits = MOOD_DMP | (isjump ? MOOD_NEAR_JUMP : rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) |
