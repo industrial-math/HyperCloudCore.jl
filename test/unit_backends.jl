@@ -93,6 +93,22 @@
                 return copy(view(pg.rhos, 1:pg.meta.N)), nflag
             end
             try
+                # the criteria from the literature with the hooks of the equation (MOODCriteria.jl), on the host and as
+                # device kernels. The strict maximum principle flags the compression; under `ShockOnly` with thresholds
+                # out of reach nothing is asked, with thresholds below everything it is the criterion itself
+                u1, n_u1    = iso(PolyesterBackend(), MOODu1(1e-10))
+                off, n_off  = iso(PolyesterBackend(), ShockOnly(MOODu1(1e-10); sigma_v = 1e9))
+                on, n_on    = iso(PolyesterBackend(), ShockOnly(MOODu1(1e-10); sigma_v = -1e9, sigma_p = -1e9))
+                @test n_u1 > 0 && n_off == 0 && n_on == n_u1 && on == u1 && off != u1
+                dev_on, n_d = iso(ka, ShockOnly(MOODu1(1e-10); sigma_v = -1e9, sigma_p = -1e9))
+                @test n_d == n_u1 && all(i -> isapprox(dev_on[i], u1[i]; atol = 1e-12), eachindex(u1))
+                # (the stand-in entropy −log ρ falls where the gas is compressed: the minimum principle flags it)
+                for crit in (MOODsmin(), MOODsprod(0.05), MOODNAD(1e-10))
+                    host, n_h  = iso(PolyesterBackend(), crit)
+                    kern, n_k  = iso(ka, crit)
+                    @test n_h == n_k && all(i -> isapprox(kern[i], host[i]; atol = 1e-12), eachindex(host))
+                    crit isa MOODsmin && @test n_h > 0
+                end
                 ref, n_tol  = iso(PolyesterBackend(), MOODu3(1e-10; ratio = -1))
                 _, n_strict = iso(PolyesterBackend(), MOODu3(1e-10; ratio = -1, gate = 0))
                 @test n_tol == 0                    # within gate · Δt · |N| on a smooth stencil
