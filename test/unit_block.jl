@@ -891,8 +891,8 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         # the wrapper reads the block's own gradients on a jittered cloud (the regather is asked for through the
         # trait), its scales and the implicit increment per block
         for (crit, jitter) in ((MOODNAD(1e-6; epsilon = 1e-4), 0), (BeforeImplicit(MOODu1(1e-3)), 0), (BeforeImplicit(MOODk(1e-3)), 0.05))
-            # (a short run: the box is still sharp at its end, so the last step drops particles)
-            dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, MOOD(EPD1(), crit), IMEX_ARS222_Tableau(Float64); jitter, tend = 0.02, imex...)
+            # (two steps: the box is still sharp, so the transport alone leaves the range and the last step drops particles)
+            dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, MOOD(EPD1(), crit), IMEX_ARS222_Tableau(Float64); jitter, tend = 0.0075, imex...)
             N = pg_b.meta.N
             @test dev < 1e-11
             @test any(mood_flags(ts_b))
@@ -910,7 +910,7 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         finally
             set_backend!(PolyesterBackend())
         end
-        # a state split over parts: every part subtracts the increment of its own blocks; flags, orders and states as the
+        # a state split over parts: every part subtracts the implicit terms of its own blocks; flags, orders and states as the
         # single stepper's
         pre = MOOD(EPD1(), BeforeImplicit(MOODu1(1e-3)))
         mk_part(r) = begin
@@ -922,14 +922,15 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         end
         devs = BlockDevices(eq_b, [mk_part(1:1), mk_part(2:4)])
         one  = mk_part(1:4)
-        advance!((t, d) -> (devs(t, d); one.ts(eq_b, one.pg, one.bs, t, d)), 0.05, 0.3 * (2 / 60) / 2.0)
+        advance!((t, d) -> (devs(t, d); one.ts(eq_b, one.pg, one.bs, t, d)), 0.01, 0.3 * (2 / 60) / 2.0)      # (two steps, as above)
         Y1 = view(parent(one.bs.data), 1:(4 * one.bs.N[]))
         @test maximum(maximum(abs.(u - v)) for (u, v) in zip(host_state(devs), Y1)) < 1e-12
         @test any(mood_flags(one.ts))
         @test all(pt -> mood_flags(pt.ts) == mood_flags(one.ts), devs.parts)
         @test all(pt -> pt.pg.core.particle_orders[1:60] == one.pg.core.particle_orders[1:60], devs.parts)
         # the criteria that read the whole state of a particle are refused on blocks
-        for crit in (MOODsmin(), MOODsprod(1.0), ShockOnly(MOODu1(1e-3)), BeforeImplicit(MOODsmin()))
+        for crit in (MOODsmin(), MOODsprod(1.0), ShockOnly(MOODu1(1e-3)), BeforeImplicit(MOODsmin()), MOODNAD(1e-6; primitive = true),
+                     OnComponents(MOODu1(1e-3), 1), BeforeImplicit(OnComponents(MOODNAD(1e-6), 1)))
             @test_throws ArgumentError BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), MOOD(EPD1(), crit), (), RK3_SSP_Tableau(Float64))
         end
     end

@@ -1,5 +1,5 @@
 export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, velocity, fluid_velocity
-export nonadvective_rate, state_scale, specific_entropy, has_specific_entropy, shock_sensor, has_shock_sensor
+export nonadvective_rate, state_scale, specific_entropy, entropy_density, has_entropy, shock_sensor, has_shock_sensor
 export evaluate_nc_jump
 export pre_solve_update!, evaluate_source, implicit_solve
 export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, _extract_order, _divergence_degree, _order_reach
@@ -141,23 +141,33 @@ kernels; `eq` may be `nothing`.
     specific_entropy(eq, U::State) -> Real
 
 The specific (per mass) physical entropy of the state `U`, the quantity that satisfies a minimum principle for the
-equation: for an ideal gas `log(p / ρ^γ)` (any increasing function of it serves the principle; the tolerances of the
-criteria are in its units). Read by the entropy criteria of MOOD ([`MOODsmin`](@ref), [`MOODsprod`](@ref)). Optional:
-an equation that has one adds the method and [`has_specific_entropy`](@ref)`(eq) = true` (the stepper refuses the
-criteria otherwise). Runs inside kernels; a state without an entropy (negative density or pressure) gives `NaN`.
+equation: for an ideal gas `log(p / ρ^γ)` (any increasing function of it serves the principle; the tolerance of the
+criterion is in its units). Read by [`MOODsmin`](@ref). Optional: an equation with an entropy adds this method,
+[`entropy_density`](@ref) and [`has_entropy`](@ref)`(eq) = true` (the stepper refuses the entropy criteria otherwise).
+Runs inside kernels; a state without an entropy (negative density or pressure) gives `NaN`.
 """
 specific_entropy(eq, U::State) = throw(ArgumentError("`specific_entropy` is not implemented for this equation"))
-"`true` for an equation that implements [`specific_entropy`](@ref) (default: `false`)."
-has_specific_entropy(eq) = false
 
 """
-    shock_sensor(eq, U::State, G) -> (compression, pressure_jump)
+    entropy_density(eq, U::State) -> Real
 
-Where the flow is compressed across a pressure jump, for the state `U` with the gradient `G` (`G[d]` is `∂U/∂x_d`,
-e.g. the coefficients a scheme caches): `compression = −div u / c` (`c` the sound speed) and
-`pressure_jump = |∇p| / p`, both per length. [`ShockOnly`](@ref) asks its criterion only where both, times the particle
-spacing, exceed its thresholds. Optional: an equation that has one adds the method and [`has_shock_sensor`](@ref)`(eq) = true`.
-Runs inside kernels.
+The mathematical entropy of the state `U` per volume, the convex function whose production an entropy solution keeps
+non-positive: for an ideal gas `−ρ log(p / ((γ − 1) ρ^γ))`, the entropy of eMOOD's indicator. Read by
+[`MOODsprod`](@ref), whose threshold is in its units. Optional, see [`specific_entropy`](@ref). Runs inside kernels;
+`NaN` for a state without an entropy.
+"""
+entropy_density(eq, U::State) = throw(ArgumentError("`entropy_density` is not implemented for this equation"))
+"`true` for an equation that implements [`specific_entropy`](@ref) and [`entropy_density`](@ref) (default: `false`)."
+has_entropy(eq) = false
+
+"""
+    shock_sensor(eq, U::State, G) -> (div_u, grad_p)
+
+The divergence of the velocity and the normalised pressure gradient `Σ_d |∂_d p| / p` of the state `U` with the gradient
+`G` (`G[d]` is `∂U/∂x_d`, e.g. the coefficients a scheme caches), the two quantities of GP-MOOD's
+compressibility–shock detection. Both are dimensional (a rate, an inverse length). [`ShockOnly`](@ref) asks its
+criterion where `div_u < −σ_v` or `grad_p > σ_p`. Optional: an equation that has one adds the method and
+[`has_shock_sensor`](@ref)`(eq) = true`. Runs inside kernels.
 """
 shock_sensor(eq, U::State, G) = throw(ArgumentError("`shock_sensor` is not implemented for this equation"))
 "`true` for an equation that implements [`shock_sensor`](@ref) (default: `false`)."

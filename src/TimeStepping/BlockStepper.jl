@@ -1097,14 +1097,14 @@ end
 # `detect_and_drop!` of the block pipeline: the flag pass over the blocks (the criterion on the block's components, the
 # per-block admissibility; a particle is flagged if any block flags it), the cross-block admissibility, one drop pass
 # (the particle's order is shared by its blocks)
-function _block_detect_and_drop!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, implicit = nothing)
+function _block_detect_and_drop!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, implicit = nothing, parts = nothing)
     inner = ts.inner
     work  = inner.work
     inner.mood.criterion isa NoMOOD && return false
     N  = pg.meta.N
     nb = _num_local(ts)
     _mood_reset!(work, N)
-    _launch_flag_pass!(ts, eq, pg, i, cand_sub, full, N, nb, implicit)
+    _launch_flag_pass!(ts, eq, pg, i, cand_sub, full, N, nb, implicit; parts)
     foreach_particle(_block_admissible_flag!, get_backend(), N,
         (parent(work.triggered), pg.core.is_boundary, parent(work.dirty), full, eq, _block_candidate_array(ts, i, cand_sub), N, nb,
          _cross_record(work.diagnostics)))
@@ -1115,9 +1115,10 @@ end
 
 # The flag pass of the criterion over the blocks of the stepper (into `work.triggered`, which is only ever set);
 # `implicit`: the implicit increment of the candidate for the diagnostics and for `MOODk` (`_mood_implicit`);
+# `parts`: every implicit term of the candidate, for `BeforeImplicit` (`_mood_implicit_parts`);
 # `scales_ready`: `work.scale` already holds the scale of every particle's state over all blocks (a split state)
 function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, N::Int, nb::Int, implicit = nothing;
-                            scales_ready::Bool = false)
+                            scales_ready::Bool = false, parts = nothing)
     inner   = ts.inner
     work    = inner.work
     crit    = inner.mood.criterion
@@ -1145,7 +1146,7 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
         foreach_block(_mood_flag!, backend, N, blocks,
             (inner.mood, regather ? PerSlot((interp, ts.grad_scratch), N) : interp, pg, PerBlock(ref), PerBlock(cand), pg.neighbor.ranges, isb,
              parent(work.dirty), parent(work.triggered), full, PerBlockEq(eq),
-             _block_check_aux(ts, crit, work, ref, blocks, N, pg, implicit), rec);
+             _block_check_aux(ts, crit, work, ref, blocks, N, pg, implicit, parts), rec);
             block_offset = off)
     end
     _count_check!(work.diagnostics)
@@ -1156,11 +1157,13 @@ _block_kinetic_aux(aux::Tuple{Any, Nothing, Any, Any}) = aux
 _block_kinetic_aux(aux::Tuple) = (aux[1], PerBlock(aux[2]), aux[3], aux[4])
 # `_check_aux` of the block pipeline, per launch: the plateau ranges of MOODu2 per slot, the scales and the implicit
 # increment per block of MOODk, and for `BeforeImplicit` its criterion's with the implicit increment per block
-_block_check_aux(ts::BlockTimeStepper, c::MOODCriterion, work, ref, blocks, N::Int, pg, implicit) =
+_block_check_aux(ts::BlockTimeStepper, c::MOODCriterion, work, ref, blocks, N::Int, pg, implicit, parts) =
     _needs_scale(c) ? _block_kinetic_aux(_kinetic_aux(work, implicit, pg)) : _block_global_ranges!(ts, c, ref, blocks, N)
-function _block_check_aux(ts::BlockTimeStepper{D, W, T}, c::BeforeImplicit, work, ref, blocks, N::Int, pg, implicit) where {D, W, T}
-    inner = _block_check_aux(ts, c.criterion, work, ref, blocks, N, pg, nothing)
-    return implicit === nothing ? (inner, nothing, zero(T)) : (inner, PerBlock(parent(implicit[1])), T(implicit[2]))
+_block_check_aux(ts::BlockTimeStepper, c::OnComponents, work, ref, blocks, N::Int, pg, implicit, parts) =
+    _block_check_aux(ts, c.criterion, work, ref, blocks, N, pg, implicit, parts)
+function _block_check_aux(ts::BlockTimeStepper, c::BeforeImplicit, work, ref, blocks, N::Int, pg, implicit, parts)
+    inner = _block_check_aux(ts, c.criterion, work, ref, blocks, N, pg, nothing, nothing)
+    return parts === nothing ? (inner, nothing, nothing) : (inner, map(K -> PerBlock(parent(K)), parts[1]), parts[2])
 end
 _is_block_equation(::BlockOf) = true
 
@@ -1200,7 +1203,8 @@ function _block_checkpoint!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, dt::T
         _block_form_candidate!(ts, eq, pg, i, dt, time)
         cand_sub = _checks_substeps(inner)
         cand_sub && _block_form_substep!(ts, pg, i, dt)
-        if !_block_detect_and_drop!(ts, eq, pg, i, cand_sub, full, _mood_implicit(inner, i, dt, !isempty(ts.implicit_sources)))
+        if !_block_detect_and_drop!(ts, eq, pg, i, cand_sub, full, _mood_implicit(inner, i, dt, !isempty(ts.implicit_sources)),
+                                    _mood_implicit_parts(inner, i, dt, !isempty(ts.implicit_sources)))
             inner.mood.criterion isa NoMOOD || (work.inadmissible[] += _block_count_inadmissible(ts, eq, pg, i, cand_sub))
             return nothing
         end

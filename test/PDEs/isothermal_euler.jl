@@ -25,14 +25,17 @@ end
     ux = (G[1][2] - m / ρ * G[1][1]) / ρ
     return State{2, T}(ρ * abs(ux), abs(m * ux) + eq.c^2 * abs(G[1][1]))
 end
-# The hooks of the entropy criteria and of `ShockOnly` (MOODCriteria.jl). An isothermal gas has no entropy of its own:
-# `−log ρ` stands in for one (lower where the gas is denser), which is all the tests of the plumbing need.
+# The hooks of the entropy criteria and of `ShockOnly` (MOODCriteria.jl). An isothermal gas has no specific entropy of
+# its own: `−log ρ` stands in for one (lower where the gas is denser), which is all the tests of the plumbing need. Its
+# mathematical entropy is the energy m² / 2ρ + c² ρ log ρ.
 @inline HyperCloudCore.specific_entropy(::IsothermalEuler{T}, U::State{2, T}) where {T} = U[1] > zero(T) ? -log(U[1]) : T(NaN)
-HyperCloudCore.has_specific_entropy(::IsothermalEuler) = true
-# (−u_x / c, |p_x| / p) with p = c² ρ
+@inline HyperCloudCore.entropy_density(eq::IsothermalEuler{T}, U::State{2, T}) where {T} =
+    U[1] > zero(T) ? U[2]^2 / (2 * U[1]) + eq.c^2 * U[1] * log(U[1]) : T(NaN)
+HyperCloudCore.has_entropy(::IsothermalEuler) = true
+# (u_x, |p_x| / p) with p = c² ρ
 @inline function HyperCloudCore.shock_sensor(eq::IsothermalEuler{T}, U::State{2, T}, G) where {T}
     ρ, m = U[1], U[2]
     ux = (G[1][2] - m / ρ * G[1][1]) / ρ
-    return (-ux / eq.c, abs(G[1][1]) / ρ)
+    return (ux, abs(G[1][1]) / ρ)
 end
 HyperCloudCore.has_shock_sensor(::IsothermalEuler) = true
