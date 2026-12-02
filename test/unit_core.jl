@@ -1804,7 +1804,7 @@ end
 @testset "MOODk: every component against itself, the scale of the distribution (2-D)" begin
     # The lattice of the MOODu3 tests with hand-set states. The scale of a particle's state is its largest component, the
     # level of roughness `rough` (h/ℓ)^(3/2) of it (h/ℓ = 1/20: 1.1 % for `rough = 1`, which the tests of the mechanics
-    # use; the default `rough = 8` is tested at the end)
+    # use; the default `rough = 4` is tested at the end)
     n    = 20
     dx   = 1 / n
     geom = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); is_periodic = true)
@@ -2007,13 +2007,13 @@ end
         ci, rt = only(code_typed(HyperCloudCore._k_check, argt))
         @test rt === Tuple{Bool, Nothing}
         @test !any(t -> Core.Compiler.widenconst(t) === Float64, ci.ssavaluetypes)
-        # the default level, `rough = 8`: 9 % of the scale at this resolution (h/ℓ = 1/20). A jump of three times the
-        # scale is rough; a kink of half the slope of the one above is below the level here (under refinement its
-        # second differences shrink like h, the level like h^(3/2))
+        # the default level, `rough = 4`: 4.5 % of the scale at this resolution (h/ℓ = 1/20). A jump of three times the
+        # scale is rough; a kink of a quarter of the slope of the one above is below the level here (under refinement
+        # its second differences shrink like h, the level like h^(3/2))
         set_fields!(x -> x[1] < 0.5 ? 1.0 : 4.0, x -> 1.0)
         pj = nearest((0.5 - dx, 0.5))
         @test flags(MOODk(δ), pj, S2(4 + 1e-3, 1.0)) == true
-        set_fields!(x -> 1 + 2 * max(x[1] - 0.5, 0.0) - 2 * max(x[1] - 0.8, 0.0), x -> 1.0)
+        set_fields!(x -> 1 + max(x[1] - 0.5, 0.0) - max(x[1] - 0.8, 0.0), x -> 1.0)
         pk = nearest(c0)
         lok, hik = local_extrema(pk, 1)
         @test flags(MOODk(δ), pk, S2(hik + 0.01 * (hik - lok), 1.0)) == false
@@ -2032,7 +2032,7 @@ end
         c0_ = build_mood_criterion(Val(:K), Dict{Symbol, Any}(:delta_relax => 1e-4), ctx)
         @test c0_ == MOODk(1e-4 * dx^2) && c0_.relative == HyperCloudCore.K_RELATIVE_DEFAULT == 0.02 && c0_.relax == HyperCloudCore.K_RELAX_DEFAULT == 1
         @test c0_.flat == HyperCloudCore.K_FLAT_DEFAULT == 1e-5 && c0_.ratio == 0.5 && c0_.smooth == HyperCloudCore.K_SMOOTH_DEFAULT == 0.05
-        @test c0_.rough == HyperCloudCore.K_ROUGH_DEFAULT == 8 == MOODk(δ).rough
+        @test c0_.rough == HyperCloudCore.K_ROUGH_DEFAULT == 4 == MOODk(δ).rough
         @test_throws KeyError build_mood_criterion(Val(:K), Dict{Symbol, Any}(), ctx)
         @test build_mood(Dict{Symbol, Any}(:criterion => :K, :strategy => :EPD1, :delta_relax => 1e-4), ctx).criterion isa MOODk
         @test HyperCloudCore._needs_scale(c0_) && !HyperCloudCore._needs_scale(MOODu3(δ)) && !HyperCloudCore._needs_scale(MOODu1(δ))

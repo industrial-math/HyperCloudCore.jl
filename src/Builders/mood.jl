@@ -13,7 +13,7 @@ multiplied by the cell volume `prod(context[:Grid].meta.dx)`, so they need the g
 `:U3` also reads `:tolerance` (default `0.3`), `:gate` (default `8`), `:curvature_ratio` (default `0.5`), `:smooth`
 (default `0.05`), `:jump` (default `0.1`) and `:noise` (default `1e-3`), see [`MOODu3`](@ref).
 `:K` also reads `:relative` (default `0.02`), `:relax` (default `1`), `:flat` (default `1e-5`), `:curvature_ratio` (default
-`0.5`), `:smooth` (default `0.05`) and `:rough` (default `8`), see [`MOODk`](@ref).
+`0.5`), `:smooth` (default `0.05`) and `:rough` (default `4`), see [`MOODk`](@ref).
 """
 function build_mood_criterion end
 

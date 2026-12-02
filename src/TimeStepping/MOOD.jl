@@ -519,7 +519,7 @@ end
 end
 
 """
-    MOODk(d; relative = 0.02, relax = 1, flat = 1e-5, ratio = 1/2, smooth = 0.05, rough = 8) <: MOODCriterion
+    MOODk(d; relative = 0.02, relax = 1, flat = 1e-5, ratio = 1/2, smooth = 0.05, rough = 4) <: MOODCriterion
 
 The discrete maximum principle for a kinetic model: a state whose components are the values of one distribution at
 discrete velocities (a discrete-velocity BGK model, a relaxation system), each transported at its own velocity and
@@ -558,8 +558,9 @@ the block pipeline over all blocks), a violating component is accepted if
      profile ends up smooth (a level fixed relative to `S` stops seeing the head of a rarefaction at some resolution).
      At a given resolution the two overlap: a layer a few spacings thick has the second differences of a weak kink.
      `rough` is that trade-off. Larger values keep marginally resolved layers at full order (a Kelvin–Helmholtz
-     layer of 6 spacings with `EPD2` needs 16) and let the head of a rarefaction overshoot (from 16 on by up to what
-     the scheme does without a criterion); with 8 shock tubes stay bounded as with `MOODu3` at second order.
+     layer 6 spacings thick: from 2 on with `EPD1`, 16 with `EPD2`, whose drops reach two hops) and let the head of a
+     rarefaction overshoot (at 16 by a third of what the scheme does without a criterion); with the default the
+     density of a shock tube stays within `5e-4` of its bounds.
 
 2. **or it is a smooth extremum**: the second differences have one sign over the stencil and comparable magnitudes
    among the nearest neighbours (`ratio`, as `MOODu3`; `0` tests the sign alone, a negative value switches it off).
@@ -589,7 +590,7 @@ const K_RELATIVE_DEFAULT = 0.02
 const K_RELAX_DEFAULT = 1.0
 const K_FLAT_DEFAULT = 1e-5
 const K_SMOOTH_DEFAULT = 0.05
-const K_ROUGH_DEFAULT = 8.0
+const K_ROUGH_DEFAULT = 4.0
 
 (m::MOOD{<:MOODStrategy, MOODk{T}})(
     g::DivergenceInterpolator, p_idx::Int, rho_i::State{M, T}, nb_slice::OrdinalRange{Int, Int},
