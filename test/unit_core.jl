@@ -1803,7 +1803,8 @@ end
 
 @testset "MOODk: every component against itself, the scale of the distribution (2-D)" begin
     # The lattice of the MOODu3 tests with hand-set states. The scale of a particle's state is its largest component, the
-    # level of roughness N^(−3/4) of it (N = 400: 1.1 %)
+    # level of roughness `rough` (h/ℓ)^(3/2) of it (h/ℓ = 1/20: 1.1 % for `rough = 1`, which the tests of the mechanics
+    # use; the default `rough = 8` is tested at the end)
     n    = 20
     dx   = 1 / n
     geom = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); is_periodic = true)
@@ -1830,9 +1831,10 @@ end
                                                HyperCloudCore._new_event(true, cand))
     end
     local_extrema(p, m) = extrema(U[k][m] for k in (p, (pg.neighbor.indices[s] for s in pg.neighbor.ranges[p])...))
-    level = pg.meta.N_interior^(-3 / 4)
+    level = (dx / 1.0)^(3 / 2)
     δ = 1e-12
-    @test pg.meta.N_interior == N && 0.011 < level < 0.012
+    @test level ≈ pg.meta.N_interior^(-3 / 4) && 0.011 < level < 0.012        # (a box of equal sides)
+    @test HyperCloudCore._level_factor(pg) ≈ level
     wave(x) = 1 + 0.5 * sin(2π * x[1])                       # a resolved slope at x = 0.5 (20 particles per wavelength)
     c0 = (0.5, 0.5)
 
@@ -1845,17 +1847,17 @@ end
             r = hi - lo
             cand(dv) = m == 1 ? S2(hi + dv, U[p][2]) : S2(U[p][1], hi + dv)
             @test r > 0.5 * (m == 1 ? 1 : 1e-3)
-            @test flags(MOODk(δ), p, cand(0.015r)) == false                      # within relative · r = 2 % of the range
-            @test flags(MOODk(δ), p, cand(0.03r)) == true
-            @test flags(MOODk(δ; relative = 0.05), p, cand(0.03r)) == false
-            @test flags(MOODk(δ; relative = 0), p, cand(0.015r)) == true          # the strict principle
+            @test flags(MOODk(δ; rough = 1), p, cand(0.015r)) == false                      # within relative · r = 2 % of the range
+            @test flags(MOODk(δ; rough = 1), p, cand(0.03r)) == true
+            @test flags(MOODk(δ; rough = 1, relative = 0.05), p, cand(0.03r)) == false
+            @test flags(MOODk(δ; rough = 1, relative = 0), p, cand(0.015r)) == true          # the strict principle
             @test flags(MOODu1(δ), p, cand(0.015r)) == true
-            @test flags(MOODk(δ), p, S2(m == 1 ? lo - 0.015r : U[p][1], m == 1 ? U[p][2] : lo - 0.015r)) == false   # below the range as well
+            @test flags(MOODk(δ; rough = 1), p, S2(m == 1 ? lo - 0.015r : U[p][1], m == 1 ? U[p][2] : lo - 0.015r)) == false   # below the range as well
         end
         @test flags(MOODu3(δ), p, S2(U[p][1], local_extrema(p, 2)[2] + 1e-8)) == true     # (MOODu3 has no tolerance without a rate)
-        @test flags(MOODk(δ), p, U[p]) == false
-        @test MOOD(EPD2(), MOODk(δ))(muscl, p, U[p], pg.neighbor.ranges[p], S2(local_extrema(p, 1)[2] + 0.02, U[p][2]), pg, U) == true   # the plain functor
-        @test MOOD(EPD2(), MOODk(δ))(muscl, p, U[p], pg.neighbor.ranges[p], S2(local_extrema(p, 1)[2] + 0.005, U[p][2]), pg, U) == false
+        @test flags(MOODk(δ; rough = 1), p, U[p]) == false
+        @test MOOD(EPD2(), MOODk(δ; rough = 1))(muscl, p, U[p], pg.neighbor.ranges[p], S2(local_extrema(p, 1)[2] + 0.02, U[p][2]), pg, U) == true   # the plain functor
+        @test MOOD(EPD2(), MOODk(δ; rough = 1))(muscl, p, U[p], pg.neighbor.ranges[p], S2(local_extrema(p, 1)[2] + 0.005, U[p][2]), pg, U) == false
     end
 
     @testset "A jump and a kink are rough: no tolerance" begin
@@ -1863,13 +1865,13 @@ end
         for c in ((0.5 - dx, 0.5), (0.5 + dx, 0.5))                                # below the jump, on its upper corner
             p = nearest(c)
             _, hi = local_extrema(p, 1)
-            @test flags(MOODk(δ), p, S2(hi + 1e-3, 1.0)) == true                   # 0.1 % of the range
-            @test flags(MOODk(δ; ratio = 0), p, S2(hi + 1e-3, 1.0)) == true
-            @test flags(MOODk(δ; smooth = 1), p, S2(hi + 1e-3, 1.0)) == false      # (nothing is rough: the share of the range)
+            @test flags(MOODk(δ; rough = 1), p, S2(hi + 1e-3, 1.0)) == true                   # 0.1 % of the range
+            @test flags(MOODk(δ; rough = 1, ratio = 0), p, S2(hi + 1e-3, 1.0)) == true
+            @test flags(MOODk(δ; rough = 1, smooth = 1), p, S2(hi + 1e-3, 1.0)) == false      # (nothing is rough: the share of the range)
             @test flags(MOODk(δ; rough = 100), p, S2(hi + 1e-3, 1.0)) == false     # (the level above the second differences)
         end
         p = nearest((0.5 + 3dx, 0.5))                                              # a stencil that does not reach the jump: constant
-        @test local_extrema(p, 1) == (2.0, 2.0) && flags(MOODk(δ), p, S2(2 + 1e-3, 1.0)) == false
+        @test local_extrema(p, 1) == (2.0, 2.0) && flags(MOODk(δ; rough = 1), p, S2(2 + 1e-3, 1.0)) == false
         # a kink: a constant state that turns into a ramp (the head of a rarefaction). Second differences of one sign,
         # zero on the flat side: no smooth extremum, and a fixed share of the range of the stencil
         set_fields!(x -> 1 + 4 * max(x[1] - 0.5, 0.0) - 4 * max(x[1] - 0.8, 0.0), x -> 1.0)
@@ -1877,16 +1879,16 @@ end
             p = nearest(c)
             lo, hi = local_extrema(p, 1)
             @test hi - lo > 0.1
-            @test flags(MOODk(δ), p, S2(hi + 0.01 * (hi - lo), 1.0)) == true
-            @test flags(MOODk(δ), p, S2(lo - 0.01 * (hi - lo), 1.0)) == true
-            @test flags(MOODk(δ; smooth = 1), p, S2(hi + 0.01 * (hi - lo), 1.0)) == false
+            @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.01 * (hi - lo), 1.0)) == true
+            @test flags(MOODk(δ; rough = 1), p, S2(lo - 0.01 * (hi - lo), 1.0)) == true
+            @test flags(MOODk(δ; rough = 1, smooth = 1), p, S2(hi + 0.01 * (hi - lo), 1.0)) == false
         end
         # the same kink in a component far below the scale of the distribution is noise to it: the share of its range
         set_fields!(x -> 1.0 + 0.1 * sin(2π * x[2]), x -> 1e-4 * (1 + 4 * max(x[1] - 0.5, 0.0) - 4 * max(x[1] - 0.8, 0.0)))
         p = nearest(c0)
         lo, hi = local_extrema(p, 2)
-        @test flags(MOODk(δ), p, S2(U[p][1], hi + 0.01 * (hi - lo))) == false
-        @test flags(MOODk(δ), p, S2(U[p][1], hi + 0.03 * (hi - lo))) == true
+        @test flags(MOODk(δ; rough = 1), p, S2(U[p][1], hi + 0.01 * (hi - lo))) == false
+        @test flags(MOODk(δ; rough = 1), p, S2(U[p][1], hi + 0.03 * (hi - lo))) == true
         @test flags(MOODk(δ; rough = 1e-4, flat = 0), p, S2(U[p][1], hi + 0.01 * (hi - lo))) == true    # (a level below it: rough)
     end
 
@@ -1901,13 +1903,13 @@ end
         HyperCloudCore._state_scales!(work, Y2, N, 2)
         @test parent(work.scale)[1:N] == [10.0 + i for i in 1:N]
         aux = HyperCloudCore._kinetic_aux(work, nothing, pg)
-        @test aux[1] === parent(work.scale) && aux[2] === nothing && aux[3] == 0.0 && aux[4] == level
+        @test aux[1] === parent(work.scale) && aux[2] === nothing && aux[3] == 0.0 && aux[4] ≈ level
         # the jump of height 1 against a distribution of scale > 10 · N^(3/4): below the level, not rough
         p = nearest((0.5 - dx, 0.5))
         _, hi = local_extrema(p, 1)
-        @test flags(MOODk(δ), p, S2(hi + 1e-3, U[p][2])) == true
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 1e-3, U[p][2])) == true
         fill!(parent(work.scale), 1e3)
-        @test flags(MOODk(δ), p, S2(hi + 1e-3, U[p][2]); aux) == false
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 1e-3, U[p][2]); aux) == false
         @test flags(MOODk(δ; rough = 1e-3), p, S2(hi + 1e-3, U[p][2]); aux) == true
         @test event(MOODk(δ; rough = 1e-3), p, S2(hi + 1e-3, U[p][2]); aux)[2].scale == 1e3
     end
@@ -1924,17 +1926,17 @@ end
         aux = HyperCloudCore._kinetic_aux(work, (K, 0.1), pg)                      # the increment c K = (−0.03, 0.02)
         @test aux[2] === K && aux[3] == 0.1
         cand = S2(hi + 0.02r + 0.025, 1.0)
-        @test flags(MOODk(δ), p, cand; aux) == false                               # within relative · r + |c K|
-        @test flags(MOODk(δ), p, S2(hi + 0.02r + 0.035, 1.0); aux) == true
-        @test flags(MOODk(δ), p, cand) == true                                     # without the increment
-        @test flags(MOODk(δ), p, cand; aux = HyperCloudCore._kinetic_aux(work, nothing, pg)) == true
-        @test flags(MOODk(δ; relax = 0), p, cand; aux) == true
-        @test flags(MOODk(δ; relax = 2), p, S2(hi + 0.02r + 0.055, 1.0); aux) == false
+        @test flags(MOODk(δ; rough = 1), p, cand; aux) == false                               # within relative · r + |c K|
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.02r + 0.035, 1.0); aux) == true
+        @test flags(MOODk(δ; rough = 1), p, cand) == true                                     # without the increment
+        @test flags(MOODk(δ; rough = 1), p, cand; aux = HyperCloudCore._kinetic_aux(work, nothing, pg)) == true
+        @test flags(MOODk(δ; rough = 1, relax = 0), p, cand; aux) == true
+        @test flags(MOODk(δ; rough = 1, relax = 2), p, S2(hi + 0.02r + 0.055, 1.0); aux) == false
         # a rough component gets none of it
         set_fields!(x -> x[1] < 0.5 ? 1.0 : 2.0, x -> 1.0)
         HyperCloudCore._state_scales!(work, U, N, 1)
         pj = nearest((0.5 - dx, 0.5))
-        @test flags(MOODk(δ), pj, S2(2 + 1e-3, 1.0); aux) == true
+        @test flags(MOODk(δ; rough = 1), pj, S2(2 + 1e-3, 1.0); aux) == true
     end
 
     @testset "A flat component and round-off" begin
@@ -1945,19 +1947,19 @@ end
         lo, hi = local_extrema(p, 1)
         r = hi - lo
         @test 0 < r < 1e-5
-        @test flags(MOODk(δ), p, S2(hi + 0.9r, 0.5)) == false
-        @test flags(MOODk(δ), p, S2(hi + 1.5r, 0.5)) == true
-        @test flags(MOODk(δ; flat = 0), p, S2(hi + 0.9r, 0.5)) == true
-        @test flags(MOODk(δ; flat = 0), p, S2(hi + 0.015r, 0.5)) == false          # (still smooth to the level: the share)
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.9r, 0.5)) == false
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 1.5r, 0.5)) == true
+        @test flags(MOODk(δ; rough = 1, flat = 0), p, S2(hi + 0.9r, 0.5)) == true
+        @test flags(MOODk(δ; rough = 1, flat = 0), p, S2(hi + 0.015r, 0.5)) == false          # (still smooth to the level: the share)
         # a ripple of 1e-3 of the scale is not flat, and not rough either (below the level of 1.1 %)
         set_fields!(ripple(1e-3), x -> 0.5)
         lo, hi = local_extrema(p, 1)
-        @test flags(MOODk(δ), p, S2(hi + 0.9 * (hi - lo), 0.5)) == true
-        @test flags(MOODk(δ), p, S2(hi + 0.015 * (hi - lo), 0.5)) == false
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.9 * (hi - lo), 0.5)) == true
+        @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.015 * (hi - lo), 0.5)) == false
         # one of 10 % is rough
         set_fields!(ripple(0.1), x -> 0.5)
         lo, hi = local_extrema(p, 1)
-        @test flags(MOODk(δ; ratio = -1), p, S2(hi + 0.015 * (hi - lo), 0.5)) == true
+        @test flags(MOODk(δ; rough = 1, ratio = -1), p, S2(hi + 0.015 * (hi - lo), 0.5)) == true
         # round-off of the scale is not a violation (δ = 0), in the small component too
         set_fields!(ripple(1e-3), x -> 1e-9 * ripple(1e-3)(x))
         _, hi1 = local_extrema(p, 1)
@@ -1973,22 +1975,22 @@ end
         set_fields!(x -> 1 - 0.5 * gauss(x), wave)
         p = nearest(c0)
         lo1, _ = local_extrema(p, 1)
-        @test flags(MOODk(δ), p, S2(lo1 - 1e-2, U[p][2])) == false                  # a smooth minimum may deepen
-        @test flags(MOODk(δ; ratio = -1), p, S2(lo1 - 1e-2, U[p][2])) == true       # override off: rough, as every extremum
+        @test flags(MOODk(δ; rough = 1), p, S2(lo1 - 1e-2, U[p][2])) == false                  # a smooth minimum may deepen
+        @test flags(MOODk(δ; rough = 1, ratio = -1), p, S2(lo1 - 1e-2, U[p][2])) == true       # override off: rough, as every extremum
         R = mood_reasons()
         has(bits, names...) = all(n -> (bits & getproperty(R, n)) != 0, names)
-        flagged, ev = event(MOODk(δ; ratio = -1), p, S2(lo1 - 1e-2, U[p][2]))
+        flagged, ev = event(MOODk(δ; rough = 1, ratio = -1), p, S2(lo1 - 1e-2, U[p][2]))
         @test flagged && ev.rejected == (true, false) && ev.component == 1 && ev.violation ≈ 1e-2 && ev.tolerance == 0
         @test has(ev.reasons, :dmp, :rough, :no_tolerance, :extremum_off) && !has(ev.reasons, :smooth) && !has(ev.reasons, :near_jump)
         @test ev.scale == maximum(abs, U[p]) && ev.threshold == max(δ, 8 * eps() * ev.scale)
         # the slope of component 2 beyond its tolerance: smooth, with the tolerance that was applied
         lo2, hi2 = local_extrema(p, 2)
-        flagged, ev = event(MOODk(δ), p, S2(U[p][1], hi2 + 0.03 * (hi2 - lo2)))
+        flagged, ev = event(MOODk(δ; rough = 1), p, S2(U[p][1], hi2 + 0.03 * (hi2 - lo2)))
         @test flagged && ev.component == 2 && has(ev.reasons, :dmp, :smooth) && !has(ev.reasons, :rough) && !has(ev.reasons, :no_tolerance)
         @test ev.tolerance ≈ 0.02 * (hi2 - lo2) && ev.hi - ev.lo ≈ hi2 - lo2
         @test has(ev.reasons, :extremum_sign) || has(ev.reasons, :extremum_ratio)
-        @test event(MOODk(δ), p, U[p]) == (false, HyperCloudCore._new_event(true, U[p]))
-        @test HyperCloudCore._criterion_check(MOOD(EPD2(), MOODk(δ)), muscl, p, U[p], pg.neighbor.ranges[p], S2(U[p][1], hi2 + 0.03 * (hi2 - lo2)),
+        @test event(MOODk(δ; rough = 1), p, U[p]) == (false, HyperCloudCore._new_event(true, U[p]))
+        @test HyperCloudCore._criterion_check(MOOD(EPD2(), MOODk(δ; rough = 1)), muscl, p, U[p], pg.neighbor.ranges[p], S2(U[p][1], hi2 + 0.03 * (hi2 - lo2)),
                                               pg, U, nothing, nothing, nothing) === (true, nothing)
         # Float32: no Float64 arithmetic in the check
         pg32 = make_pg_1d(20; T = Float32)
@@ -2005,6 +2007,22 @@ end
         ci, rt = only(code_typed(HyperCloudCore._k_check, argt))
         @test rt === Tuple{Bool, Nothing}
         @test !any(t -> Core.Compiler.widenconst(t) === Float64, ci.ssavaluetypes)
+        # the default level, `rough = 8`: 9 % of the scale at this resolution (h/ℓ = 1/20). A jump of three times the
+        # scale is rough; a kink of half the slope of the one above is below the level here (under refinement its
+        # second differences shrink like h, the level like h^(3/2))
+        set_fields!(x -> x[1] < 0.5 ? 1.0 : 4.0, x -> 1.0)
+        pj = nearest((0.5 - dx, 0.5))
+        @test flags(MOODk(δ), pj, S2(4 + 1e-3, 1.0)) == true
+        set_fields!(x -> 1 + 2 * max(x[1] - 0.5, 0.0) - 2 * max(x[1] - 0.8, 0.0), x -> 1.0)
+        pk = nearest(c0)
+        lok, hik = local_extrema(pk, 1)
+        @test flags(MOODk(δ), pk, S2(hik + 0.01 * (hik - lok), 1.0)) == false
+        @test flags(MOODk(δ; rough = 1), pk, S2(hik + 0.01 * (hik - lok), 1.0)) == true
+        @test flags(MOODk(δ), pk, S2(hik + 0.03 * (hik - lok), 1.0)) == true           # (beyond the share of the range)
+        # an elongated domain: the level follows the spacing over its largest extent, not the particle count
+        strip = ParticleGrid(get_rectangular_domain(Float64, (0.0, 0.0), (2.0, 0.5); is_periodic = true), (0.05, 0.05),
+                             ExponentialWeightFunction(1.0, 2.5 * 0.05), 2)
+        @test HyperCloudCore._level_factor(strip) ≈ (0.05 / 2)^(3 / 2) && strip.meta.N_interior^(-3 / 4) > 2 * (0.05 / 2)^(3 / 2)
         # the builder
         ctx = Dict{Symbol, Any}(:T => Float64, :Grid => pg)
         c = build_mood_criterion(Val(:K), Dict{Symbol, Any}(:delta_relax => 1e-4, :relative => 0.05, :relax => 0, :flat => 1e-6, :curvature_ratio => 0.25,
@@ -2014,7 +2032,7 @@ end
         c0_ = build_mood_criterion(Val(:K), Dict{Symbol, Any}(:delta_relax => 1e-4), ctx)
         @test c0_ == MOODk(1e-4 * dx^2) && c0_.relative == HyperCloudCore.K_RELATIVE_DEFAULT == 0.02 && c0_.relax == HyperCloudCore.K_RELAX_DEFAULT == 1
         @test c0_.flat == HyperCloudCore.K_FLAT_DEFAULT == 1e-5 && c0_.ratio == 0.5 && c0_.smooth == HyperCloudCore.K_SMOOTH_DEFAULT == 0.05
-        @test c0_.rough == HyperCloudCore.K_ROUGH_DEFAULT == 1
+        @test c0_.rough == HyperCloudCore.K_ROUGH_DEFAULT == 8 == MOODk(δ).rough
         @test_throws KeyError build_mood_criterion(Val(:K), Dict{Symbol, Any}(), ctx)
         @test build_mood(Dict{Symbol, Any}(:criterion => :K, :strategy => :EPD1, :delta_relax => 1e-4), ctx).criterion isa MOODk
         @test HyperCloudCore._needs_scale(c0_) && !HyperCloudCore._needs_scale(MOODu3(δ)) && !HyperCloudCore._needs_scale(MOODu1(δ))

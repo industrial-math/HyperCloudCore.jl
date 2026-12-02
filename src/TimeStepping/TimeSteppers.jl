@@ -10,7 +10,8 @@ Scratch owned by the time stepper: `triggered` (this pass), `changed` (orders th
 `triggered_step`, a per-step diagnostic of every particle that dropped an order (see `mood_flags`).
 The masks are `Growable` buffers with arrays of type `storage`. `inadmissible` counts the interior candidates
 accepted while not admissible in the last step (see `mood_inadmissible`), `warned` whether that was reported.
-`diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them.
+`diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them; `scale` the
+scale of every particle's state for a criterion that reads it ([`MOODk`](@ref)), `nothing` otherwise.
 """
 struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}, GS <: Union{Nothing, Growable}}
     triggered::GB
@@ -662,7 +663,7 @@ end
     return nothing
 end
 
-# The implicit increment of the candidate of checkpoint `i`, for the diagnostics: `(K, c)` with the candidate minus
+# The implicit increment of the candidate of checkpoint `i`, for the diagnostics and for `MOODk`: `(K, c)` with the candidate minus
 # `c K` being the state without it, or `nothing`. A stage with an implicit diagonal: the state its solve started from,
 # `Y_i − Δt a_ii K_I[i]`; the final combination of a tableau whose last stage is the solution (stiffly accurate in both
 # parts): that stage's; an Euler substep (implicit sources applied explicitly): `W − h K_I[i-1]`.
