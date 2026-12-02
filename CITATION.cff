@@ -7,7 +7,7 @@ authors:
     orcid: https://orcid.org/0009-0000-1223-4611
 title: "HyperCloudCore.jl: High-performance, physics-agnostic meshless solver backend for hyperbolic PDEs"
 version: 0.9.13
-date-released: 2026-12-01
+date-released: 2026-12-02
 url: "https://github.com/industrial-math/HyperCloudCore.jl"
 identifiers:
   - type: doi
