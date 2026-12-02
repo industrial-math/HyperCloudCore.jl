@@ -21,8 +21,8 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 | `is_admissible(eq, U) -> Bool` | optional | MOOD's physical admissibility detection (default: all components finite) |
 | `nonadvective_rate(eq, U, G) -> State` | optional | what the equation does to a state besides transporting it: the tolerance of `MOODu3` (default: zero) |
 | `state_scale(eq, U) -> State` | optional | the scale of each component: the cap of that tolerance, what `MOODu3` takes for a jump or for noise (default: `abs.(U)`) |
-| `specific_entropy(eq, U) -> Real`, `has_specific_entropy(eq)` | optional | the specific entropy of a state, for the entropy criteria of MOOD (`MOODsmin`, `MOODsprod`) |
-| `shock_sensor(eq, U, G) -> (−div u / c, \|∇p\| / p)`, `has_shock_sensor(eq)` | optional | where the flow is compressed across a pressure jump, for `ShockOnly` |
+| `specific_entropy(eq, U) -> Real`, `entropy_density(eq, U) -> Real`, `has_entropy(eq)` | optional | the specific entropy of a state (`MOODsmin`) and its entropy per volume (`MOODsprod`, the indicator of eMOOD) |
+| `shock_sensor(eq, U, G) -> (div u, Σ_d \|∂_d p\| / p)`, `has_shock_sensor(eq)` | optional | the divergence of the velocity and the normalised pressure gradient, for `ShockOnly` (the detection of GP-MOOD) |
 | `prim2cons`, `cons2prim` | optional | conversions (identity by default) |
 
 Write PDE-dependent code against these methods rather than against fields of `eq`. On moving grids the schemes receive the PDE wrapped in an `ALEFrame`, and only the API methods are forwarded through that wrapper.
