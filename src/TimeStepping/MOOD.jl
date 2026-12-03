@@ -372,10 +372,11 @@ a violation below a few units of round-off of the state's scale isn't one either
 Otherwise the particle is flagged. `gate = 0` or `tolerance = 0` gives the strict criterion with the smooth-extremum
 override alone.
 
-What the criterion does not bound: a jump that the first-order scheme has smeared over a few spacings is a resolved
-layer to it. A slip line on an irregular cloud then overshoots in the velocity by a few percent (about half of what the
-scheme does without a criterion, where `MOODu2` allows none), which is also what lets a shear layer roll up. Positivity
-does not depend on the criterion (the admissibility check is separate).
+A jump that the first-order scheme has smeared over a few spacings is a resolved layer to the criterion, which is what
+lets a shear layer roll up. At a sharp slip line on an irregular cloud the velocity does not overshoot at the layer; the
+velocity excess of a few percent that such a case shows lies in the plateaus, 7 to 16 spacings away: acoustic waves that
+the sharp initial jump emits (it is no discrete steady state of the cloud), resolved and therefore left alone, as the
+mode of a Kelvin–Helmholtz layer is. Positivity does not depend on the criterion (the admissibility check is separate).
 
 The stepper hands the criterion the equation and the length of the step the candidate lies ahead of its reference;
 called without them (the plain functor, the block pipeline), or with an interpolator without cached gradients, the
