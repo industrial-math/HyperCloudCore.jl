@@ -14,8 +14,7 @@ AI-Generation = "G3"
 Human-Review = "H1"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
+AI-Review = "A0"
 
 [[annotations]]
 path = "src/**"
@@ -23,8 +22,7 @@ AI-Generation = "G2"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
+AI-Review = "A0"
 
 [[annotations]]
 path = "test/**"
@@ -32,8 +30,7 @@ AI-Generation = "G3"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H1"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
+AI-Review = "A0"
 
 [[annotations]]
 path = "docs/**"
@@ -41,8 +38,7 @@ AI-Generation = "G3"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
+AI-Review = "A0"
 
 [[annotations]]
 path = "logos/**"
@@ -50,36 +46,7 @@ AI-Generation = "G2"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
-
-# Changed by Claude agents to address the reviews of new AI sessions (and reviewed again by one).
-[[annotations]]
-path = ["CLAUDE.md", "docs/src/gpu_roadmap.md", "docs/src/particle_grids/domains.md", "docs/src/particle_grids/overview.md", "docs/src/particle_grids/volumes.md", "docs/src/spatial/central.md", "docs/src/spatial/muscl.md", "docs/src/spatial/upwind.md", "docs/src/spatial/weno.md", "docs/src/time_integration/tableaus.md", "docs/src/time_integration/time_stepper.md", "src/Backend.jl", "src/Builders/domains.jl", "src/DeviceAdapt.jl", "src/Grid/Adaptivity.jl", "src/Grid/BoundaryConditions.jl", "src/Grid/Domains.jl", "src/Grid/MLSWeightFunctions.jl", "src/Grid/ParticleGrids.jl", "src/Grid/Reordering.jl", "src/Grid/Volumes.jl", "src/Interpolation/Central.jl", "src/Interpolation/FluxFunctions.jl", "src/Interpolation/Limiter.jl", "src/Interpolation/MUSCL.jl", "src/Interpolation/Upwind.jl", "src/Interpolation/WENO.jl", "src/TimeStepping/ButcherTableaus.jl", "src/TimeStepping/MOOD.jl", "src/TimeStepping/TimeSteppers.jl", "src/Types.jl", "src/Utils.jl", "test/gpu_tests.jl", "test/pipeline_tests.jl", "test/runtests.jl", "test/unit_backends.jl", "test/unit_core.jl", "test/unit_schemes.jl"]
-AI-Generation = "G3"
-Human-Review = "H0"
-AI-Review = "A1"
-Assisted-by = ["Claude (Anthropic), claude-opus-5-5"]
-AI-Reviewed-by = ["Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"]
-Reviewed-by = ["blhackslash <dev@blackslash.win>"]
-
-# Further files changed by Claude agents for the AI reviews (claude/review-numerics), reviewed again by a new session.
-[[annotations]]
-path = ["docs/src/time_integration/mood.md", "src/API.jl", "src/Interpolation/Interpolators.jl", "src/Interpolation/MUSCL_hooks.jl", "src/Types.jl", "test/kinetic_source.jl"]
-AI-Generation = "G3"
-Human-Review = "H0"
-AI-Review = "A1"
-Assisted-by = ["Claude (Anthropic), claude-opus-5-5"]
-AI-Reviewed-by = ["Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"]
-Reviewed-by = ["blhackslash <dev@blackslash.win>"]
-
-[[annotations]]
-path = [".github/workflows/file-signoff.yml", ".github/workflows/pr-signoff.yml"]
-AI-Generation = "G3"
-Assisted-by = "Claude Opus 5.5 (Anthropic)"
 AI-Review = "A0"
-Human-Review = "H1"
-Reviewed-by = "blhackslash <dev@blackslash.win>"
 
 # Pull requests merged before version 4 whose ticked boxes are on the old AI review scale: these
 # entries keep the levels version 3 read (a new session's review is A1, a self-check A0).
@@ -90,8 +57,7 @@ AI-Generation = "G3"
 Assisted-by = ["Claude Opus (Anthropic)"]
 Human-Review = "H0"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
-AI-Review = "A1"
-AI-Reviewed-by = ["Claude Opus (Anthropic), new session without the generating conversation"]
+AI-Review = "A0"
 
 [[commits]]
 commit = "5409209"
@@ -107,5 +73,4 @@ AI-Generation = "G2"
 Assisted-by = ["Claude Opus (Anthropic)"]
 Human-Review = "H1"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
-AI-Review = "A1"
-AI-Reviewed-by = ["Claude Opus (Anthropic), new session without the generating conversation"]
+AI-Review = "A0"
