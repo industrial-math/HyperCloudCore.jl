@@ -13,13 +13,13 @@ path = "**"
 AI-Generation = "G3"
 Human-Review = "H1"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
+Assisted-by = "Claude Opus 5 (Anthropic), claude-opus-5-5, claude-fable-5-1"
 AI-Review = "A0"
 
 [[annotations]]
 path = "src/**"
 AI-Generation = "G2"
-Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
+Assisted-by = "Claude Opus 5 (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
 AI-Review = "A0"
@@ -27,7 +27,7 @@ AI-Review = "A0"
 [[annotations]]
 path = "test/**"
 AI-Generation = "G3"
-Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
+Assisted-by = "Claude Opus 5 (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H1"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
 AI-Review = "A0"
@@ -35,7 +35,7 @@ AI-Review = "A0"
 [[annotations]]
 path = "docs/**"
 AI-Generation = "G3"
-Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
+Assisted-by = "Claude Opus 5 (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
 AI-Review = "A0"
@@ -43,7 +43,7 @@ AI-Review = "A0"
 [[annotations]]
 path = "logos/**"
 AI-Generation = "G2"
-Assisted-by = "Claude (Anthropic), claude-opus-5-5"
+Assisted-by = "Claude Opus 5 (Anthropic), claude-opus-5-5"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
 AI-Review = "A0"
@@ -54,7 +54,7 @@ AI-Review = "A0"
 [[commits]]
 commit = "79d2620"
 AI-Generation = "G3"
-Assisted-by = ["Claude Opus (Anthropic)"]
+Assisted-by = ["Claude Opus 5 (Anthropic)"]
 Human-Review = "H0"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
 AI-Review = "A0"
@@ -62,7 +62,7 @@ AI-Review = "A0"
 [[commits]]
 commit = "5409209"
 AI-Generation = "G2"
-Assisted-by = ["Claude Opus (Anthropic)"]
+Assisted-by = ["Claude Opus 5 (Anthropic)"]
 Human-Review = "H1"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
 AI-Review = "A0"
@@ -70,7 +70,7 @@ AI-Review = "A0"
 [[commits]]
 commit = "ec0f378"
 AI-Generation = "G2"
-Assisted-by = ["Claude Opus (Anthropic)"]
+Assisted-by = ["Claude Opus 5 (Anthropic)"]
 Human-Review = "H1"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
 AI-Review = "A0"
