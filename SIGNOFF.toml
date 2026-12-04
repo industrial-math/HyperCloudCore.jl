@@ -7,7 +7,6 @@ version = 4
 # whose commit declares nothing keep the file-level declarations of the annotations below.
 [history]
 default-branch = "main"
-merge-method = "merge"
 
 [[annotations]]
 path = "**"
