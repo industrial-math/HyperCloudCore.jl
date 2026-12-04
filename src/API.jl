@@ -1,5 +1,6 @@
 export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, velocity, fluid_velocity
 export nonadvective_rate, state_scale, specific_entropy, entropy_density, has_entropy, shock_sensor, has_shock_sensor
+export stress_moments_type, stress_moments, block_stress_moments, wall_traction
 export evaluate_nc_jump
 export pre_solve_update!, evaluate_source, implicit_solve
 export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, _extract_order, _divergence_degree, _order_reach
@@ -172,6 +173,45 @@ criterion where `div_u < −σ_v` or `grad_p > σ_p`. Optional: an equation that
 shock_sensor(eq, U::State, G) = throw(ArgumentError("`shock_sensor` is not implemented for this equation"))
 "`true` for an equation that implements [`shock_sensor`](@ref) (default: `false`)."
 has_shock_sensor(eq) = false
+
+"""
+    stress_moments_type(eq) -> Type{SVector{K, T}} or nothing
+
+The type of [`stress_moments`](@ref) of the equation, `nothing` (the default) for an equation without them: its fluid
+exerts no load on a free body ([`free_body`](@ref)), which then moves under gravity and contact alone.
+"""
+stress_moments_type(eq) = nothing
+
+"""
+    stress_moments(eq, U::State) -> SVector{K, T}
+
+The moments of the state from which the traction of the fluid on a wall follows ([`wall_traction`](@ref)): what a
+free body needs of the fluid next to it. They must be **linear** in the state: the load on a body is evaluated at the
+points of its surface from a fit of the moments of the particles around, and for a state held in blocks
+([`block_stress_moments`](@ref)) they add up over the blocks. For the Euler equations the conserved state itself
+serves (the pressure is not linear, the traction takes it from the fitted state); for a kinetic model density,
+momentum and the second moments `∫ v_a v_b f dv`. Optional, with [`stress_moments_type`](@ref). Runs inside kernels.
+"""
+stress_moments(eq, U::State) = throw(ArgumentError("`stress_moments` is not implemented for this equation"))
+
+"""
+    block_stress_moments(eq, Y, N, nb, p) -> SVector{K, T}
+
+[`stress_moments`](@ref) of particle `p` of a state held in blocks (`Y[(b - 1) N + p]` is block `b`, `nb` blocks):
+the sum over the blocks, for the block pipeline. Runs inside kernels.
+"""
+block_stress_moments(eq, Y, N::Int, nb::Int, p::Int) = throw(ArgumentError("`block_stress_moments` is not implemented for this equation"))
+
+"""
+    wall_traction(eq, m::SVector{K, T}, wall::WallPoint) -> Space{D, T}
+
+The force per unit area that the fluid with the stress moments `m` ([`stress_moments`](@ref)) exerts on a wall at a
+point of it: `wall.normal` points out of the fluid into the wall, `wall.velocity` is the velocity of the wall there.
+For an inviscid fluid the pressure along the normal, `p n`; for a kinetic model the momentum flux in the frame of the
+wall, `φ n` with `φ_ab = ∫ (v_a − w_a)(v_b − w_b) f dv`, which is the momentum the molecules hand to a wall that
+neither absorbs nor emits mass. Host side (evaluated per point of a body's surface).
+"""
+wall_traction(eq, m, wall) = throw(ArgumentError("`wall_traction` is not implemented for this equation"))
 
 """
     evaluate_nc_jump(eq::HyperbolicPDE, f_L, f_R, dist_k)

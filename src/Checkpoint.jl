@@ -30,7 +30,8 @@ The state of a run at the end of a step, as host arrays (copies, device grids in
 
 - the particle set: `positions` (in memory order), `volumes`, `is_boundary`, `tags`, `particle_orders`, `normals`,
   `wall_distances`, `wall_curvatures` and the counts `N`, `N_interior`, `N_ghost`;
-- `boundary_time` and `sweep_time` (the time the moving pieces' ghosts and the swept region belong to);
+- `boundary_time` and `sweep_time` (the time the moving pieces' ghosts and the swept region belong to), and `bodies`,
+  the trajectories of the free bodies ([`free_body`](@ref)) in the order of the domain's pieces;
 - the neighbour lists: `neighbor_counts` (per particle) and `neighbor_indices`, `neighbor_weights`, `neighbor_distances`
   (particle by particle, in slot order; independent of the grid's slot layout);
 - the states: `rhos`, and for a block state `blocks` (the block-major array of all blocks, `nb N` entries) with `nb`;
@@ -50,6 +51,7 @@ function checkpoint_state(pg::ParticleGrid{D, M, T}) where {D, M, T}
             positions = _host_copy(c.positions, N), volumes = _host_copy(c.volumes, N), is_boundary = _host_copy(c.is_boundary, N),
             tags = _host_copy(c.tags, N), particle_orders = _host_copy(c.particle_orders, N), normals = _host_copy(c.normals, N),
             wall_distances = _host_copy(c.wall_distances, N), wall_curvatures = _host_copy(c.wall_curvatures, N),
+            bodies = [_body_record(b) for b in free_bodies(pg)],
             _neighbour_lists(pg)..., rhos = _host_copy(pg.rhos, N))
 end
 
@@ -172,6 +174,12 @@ function _restore_grid!(pg::ParticleGrid, ck)
     m = pg.meta
     m.N, m.N_interior, m.N_ghost = N, ck.N_interior, ck.N_ghost
     m.boundary_time, m.sweep_time = ck.boundary_time, ck.sweep_time
+    # the free bodies: their trajectories (the poses of everything that follows depend on them)
+    bodies = free_bodies(pg)
+    recs   = hasproperty(ck, :bodies) ? ck.bodies : ()
+    length(recs) == length(bodies) ||
+        throw(ArgumentError("restore_checkpoint!: the checkpoint holds the records of $(length(recs)) free bodies, the run has $(length(bodies))"))
+    foreach(_restore_body!, bodies, recs)
     pg.neighbor(pg; wrap = false)
     _restore_neighbours!(pg, ck)
     return nothing

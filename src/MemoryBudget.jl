@@ -30,7 +30,9 @@ particle_buffers(pg::ParticleGrid, ::Bool) = (
     pg.core.normals, pg.core.wall_distances, pg.core.wall_curvatures,
     pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.float_buffer2,
     pg.shared.bit_buffer, pg.shared.int_buffer,
-    pg.neighbor.counts, pg.neighbor.offsets, pg.bins.cell_particles, pg.bins.bin_of)
+    pg.neighbor.counts, pg.neighbor.offsets, pg.bins.cell_particles, pg.bins.bin_of,
+    # (the stress moments of the particles for the load on free bodies, once a stepper has made them: `_body_scratch!`)
+    (b.scratch for b in free_bodies(pg) if b.scratch isa Growable)...)
 slot_buffers(pg::ParticleGrid) = (pg.neighbor.indices, pg.neighbor.weights, pg.neighbor.distances)
 fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors)
 
@@ -55,12 +57,14 @@ slot_buffers(m::MUSCL) = _moment_active(m) ? (m.dweights, m.mweights) : (m.dweig
 # `_prepare_budget!(x, pg)`: makes the buffers of `x` that the run on `pg` will need but that are created lazily (before
 # `memory_estimate` prices and `reserve!` freezes them)
 _prepare_budget!(::Any, pg) = nothing
+_prepare_budget!(ts::GeneralRKTimeStepper, pg) = (_body_scratch!(ts.pde, pg); nothing)
 
 # The block pipeline: the state arrays are block-major, `nb` elements per particle (`_Blocked`); the positions, volumes,
 # MOOD masks and the source parameters are per particle. With a `MirrorBC` that reduces over the blocks (the kinetic
 # walls) the block-major scratch of the mirrored states and the wall parameters per tag count too: they are made for
 # the grid's conditions first (a full copy of the state grew outside the reservation at the first wall pass).
 function _prepare_budget!(ts::BlockTimeStepper, pg)
+    _body_scratch!(ts.pde, pg)
     _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
     for (tag, bc) in pg.geometry.bc_map
         _is_block_wall(bc, ts.pde) && _wall_params!(ts, bc, tag, ts.pde)

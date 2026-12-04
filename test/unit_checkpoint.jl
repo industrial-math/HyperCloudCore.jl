@@ -132,6 +132,22 @@ end
         a, c, ck = straight_and_resumed(standard(piston, icp), 30, 30, 0.3 * h / 2.0)
         @test ck.N < N0 && ck.boundary_time > 0 && ck.sweep_time == ck.boundary_time
         @test isequal(a, c)
+        @test ck.bodies == []                                                     # (no free body: nothing recorded)
+        # a free piston (the gas pushes it): the trajectory is part of the checkpoint, the resumed run continues it
+        ftube() = intersect(Tagged(Cuboid((0.0,), (1.5,)), 1), free_body(Tagged(HalfSpace((1.0,), (1.0,)), 2); mass = 20.0, center = (1.0,)))
+        fpiston() = ParticleGrid(GeometricDomain(ftube(); mins = (0.0,), maxs = (1.5,), bc_map = bcm()), (h,), ExponentialWeightFunction(1.0, 2.5h), 8)
+        function free_run()
+            r = standard(fpiston, icp)()
+            b = only(free_bodies(r.pg))
+            return (; r..., state = () -> (r.state(), body_history(b)))
+        end
+        a, c, ck = straight_and_resumed(free_run, 30, 30, 0.3 * h / 2.0)
+        @test length(ck.bodies) == 1 && length(ck.bodies[1].times) == 30 && ck.bodies[1].V[end][1] > 0
+        @test isequal(a, c)
+        @test length(a[2].time) == 60 && a[2].center[end][1] > 1.0
+        # a checkpoint without the body's record is refused by a run that has one
+        r = free_run()
+        @test_throws ArgumentError restore_checkpoint!(r.pg, merge(ck, (; bodies = [])))
     end
 
     @testset "Block states: one stepper (a Lagrangian mover), a split over parts, and between the two" begin
