@@ -198,7 +198,7 @@ end
 # =========================================================================
 # Ghost states from the interior: one-sided fits at the nearest interior particle
 # =========================================================================
-export ExtrapolationBC, MirrorBC, WallPoint, requires_shape, uses_wall_state
+export ExtrapolationBC, MirrorBC, WallPoint, requires_shape, uses_wall_state, boundary_order, reset_orders!
 
 """
     WallPoint{D, T, L}
@@ -329,6 +329,63 @@ struct MirrorBC{Q, F, B} <: AbstractBoundaryCondition
 end
 MirrorBC(op = nothing; degree::Int = 1, bounded::Bool = true) = MirrorBC{degree, typeof(op), bounded}(op)
 requires_shape(::MirrorBC) = true
+
+"""
+    boundary_order(bc::AbstractBoundaryCondition) -> Int
+    boundary_order(op) -> Int
+
+The consistency order the boundary particles of a condition take part with: `0` (the default) for the order of the
+scheme, like every particle; `1` for first order. The order of a pair is resolved by the MOOD strategy from the
+orders of its two particles, so with `EPD1` (the smaller of the two) every pair of an interior particle with such a
+boundary particle runs at first order whatever the interior does, and with the plain resolution (`EPD0`, no MOOD) the
+boundary side of the pair is piecewise constant. `EPD2` takes the smallest order over the neighbours of both
+particles: there the whole layer within the stencil radius of the boundary is first order.
+
+A [`MirrorBC`](@ref) has the order of its operator (`boundary_order(op)`, `0` unless the operator defines it): the
+ghost state of a wall operator need not continue the interior smoothly. A diffuse kinetic wall emits a distribution
+that jumps against the gas wherever the two are not in equilibrium, and the second-order reconstruction of the
+wall pairs across that jump is neither bounded nor conservative (HyperCloud's `diffuse_wall(…; first_order = true)`).
+The stepper sets the orders of the boundary particles whenever it resets the orders ([`reset_orders!`](@ref)).
+"""
+boundary_order(::Any) = 0
+boundary_order(bc::MirrorBC) = boundary_order(bc.op)
+
+# The order of the boundary particles per tag (index `tag + 1`, 0: the scheme's), as a bits table for the kernel;
+# `nothing` if no condition lowers it
+function _boundary_order_table(geom)
+    hasproperty(geom, :bc_map) || return nothing
+    lowered = [(tag, boundary_order(bc)) for (tag, bc) in geom.bc_map if boundary_order(bc) > 0]
+    isempty(lowered) && return nothing
+    all(x -> 0 <= x[1] <= 63, lowered) ||
+        throw(ArgumentError("boundary_order: boundary tags up to 63 are supported for conditions with an order of their own"))
+    return ntuple(i -> Int8(sum(o for (tag, o) in lowered if tag == i - 1; init = 0)), Val(64))
+end
+
+# Kernel body: a boundary particle of a tag with an order of its own takes it (never above the scheme's)
+@inline function _boundary_order_body!(p, orders, is_boundary, tags, table, max_order)
+    @inbounds begin
+        is_boundary[p] || return nothing
+        k = tags[p] + 1
+        o = 1 <= k <= 64 ? Int(table[k]) : 0
+        o > 0 && (orders[p] = min(max_order, o))
+    end
+    return nothing
+end
+
+"""
+    reset_orders!(pg::ParticleGrid, max_order::Int)
+
+Sets the order of every particle to `max_order` (the start of a step: MOOD lowers from there), and that of the
+boundary particles of the conditions with an order of their own to it ([`boundary_order`](@ref)).
+"""
+function reset_orders!(pg::ParticleGrid, max_order::Int)
+    N = pg.meta.N
+    fill!(view(pg.core.particle_orders, 1:N), max_order)
+    table = _boundary_order_table(pg.geometry)
+    table === nothing ||
+        foreach_particle(_boundary_order_body!, get_backend(), N, (pg.core.particle_orders, pg.core.is_boundary, pg.core.tags, table, max_order))
+    return nothing
+end
 
 function (::ExtrapolationBC{Q})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real) where {Q}
     _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), nothing, Val(false), Val(false))

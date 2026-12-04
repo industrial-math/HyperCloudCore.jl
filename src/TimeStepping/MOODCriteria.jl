@@ -7,11 +7,9 @@ export MOODNAD, MOODsmin, MOODsprod, BeforeImplicit, ShockOnly, OnComponents
 # gives the formula and the parameters of its source, and what differs here.
 
 # What a criterion asks of the flag pass besides the states (traits; `_needs_scale` is in MOOD.jl):
-# the implicit increment of the candidate's stage (`MOODk`),
-_needs_implicit(::MOODCriterion) = false
-_needs_implicit(::MOODk) = true
-# every implicit term of the candidate (`BeforeImplicit`),
+# every implicit term of the candidate (`MOODk`: its tolerance; `BeforeImplicit`: the transport part),
 _needs_implicit_parts(::MOODCriterion) = false
+_needs_implicit_parts(::MOODk) = true
 # the scheme's gradient cache at the reference stage (the block pipeline regathers it per block before the flag pass),
 _reads_gradients(::MOODCriterion) = false
 _reads_gradients(::Union{MOODu2, MOODu3, MOODk}) = true
@@ -185,10 +183,8 @@ ShockOnly(criterion::MOODCriterion; sigma_v::Real = 5, sigma_p::Real = 5) =
 # The traits of the wrappers follow the criterion they wrap
 const _Wrapper = Union{OnComponents, BeforeImplicit, ShockOnly}
 _needs_scale(c::_Wrapper) = _needs_scale(c.criterion)
-_needs_implicit(c::Union{OnComponents, ShockOnly}) = _needs_implicit(c.criterion)
-_needs_implicit(::BeforeImplicit) = false                # (the criterion inside sees the transport part: no increment left)
 _needs_implicit_parts(c::Union{OnComponents, ShockOnly}) = _needs_implicit_parts(c.criterion)
-_needs_implicit_parts(::BeforeImplicit) = true
+_needs_implicit_parts(::BeforeImplicit) = true           # (the criterion inside sees the transport part: no implicit term left)
 _reads_gradients(c::Union{OnComponents, BeforeImplicit}) = _reads_gradients(c.criterion)
 _reads_gradients(::ShockOnly) = true
 _needs_whole_state(c::Union{OnComponents, BeforeImplicit}) = _needs_whole_state(c.criterion)
@@ -332,15 +328,15 @@ end
     return flagged, (flagged ? _note_reason(ev, MOOD_ENTROPY) : ev)
 end
 
-# What the flag pass hands a criterion (`aux` of `_criterion_check`): the scales and the implicit increment of `MOODk`,
-# the host data of `_mood_aux`, and for `BeforeImplicit` its criterion's with the implicit terms of the stage
-# (`implicit`: `_mood_implicit`, `parts`: `_mood_implicit_parts`)
-_check_aux(c::MOODCriterion, work, U, pg::ParticleGrid, dt, implicit, parts) =
-    _needs_scale(c) ? _kinetic_aux(work, implicit, pg) : _mood_aux(c, U, pg, dt)
-_check_aux(c::Union{OnComponents, ShockOnly}, work, U, pg::ParticleGrid, dt, implicit, parts) =
-    _check_aux(c.criterion, work, U, pg, dt, implicit, parts)
-_check_aux(c::BeforeImplicit, work, U, pg::ParticleGrid, dt, implicit, parts) =
-    (_check_aux(c.criterion, work, U, pg, dt, nothing, nothing), _implicit_parts(parts)...)
+# What the flag pass hands a criterion (`aux` of `_criterion_check`): the scales and the implicit terms of `MOODk`,
+# the host data of `_mood_aux`, and for `BeforeImplicit` its criterion's with the implicit terms of the candidate
+# (`parts`: `_mood_implicit_parts`)
+_check_aux(c::MOODCriterion, work, U, pg::ParticleGrid, dt, parts) =
+    _needs_scale(c) ? _kinetic_aux(work, parts, pg) : _mood_aux(c, U, pg, dt)
+_check_aux(c::Union{OnComponents, ShockOnly}, work, U, pg::ParticleGrid, dt, parts) =
+    _check_aux(c.criterion, work, U, pg, dt, parts)
+_check_aux(c::BeforeImplicit, work, U, pg::ParticleGrid, dt, parts) =
+    (_check_aux(c.criterion, work, U, pg, dt, nothing), _implicit_parts(parts)...)
 _implicit_parts(::Nothing) = (nothing, nothing)
 _implicit_parts(parts::Tuple) = (map(parent, parts[1]), parts[2])
 

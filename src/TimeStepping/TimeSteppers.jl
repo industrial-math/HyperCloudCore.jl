@@ -639,7 +639,6 @@ function mood_checkpoint!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt:
         target, _ = form_candidate!(ts, eq, pg, i, dt, time)
         cand = _checks_substeps(ts) ? form_substep!(ts, pg, i, dt) : target
         if !detect_and_drop!(ts.mood, work, interp, pg, ref, cand, full; eq = eq, dt = _mood_check_step(ts, dt),
-                             implicit = _mood_implicit(ts, i, dt, !isempty(ts.implicit_sources)),
                              parts = _mood_implicit_parts(ts, i, dt, !isempty(ts.implicit_sources)))
             # Accepted. Flagged particles at order 1 were un-flagged by the decrement: count those still inadmissible.
             ts.mood.criterion isa NoMOOD || (work.inadmissible[] += _count_inadmissible(eq, pg, cand, parent(work.scratch)))
@@ -666,27 +665,13 @@ end
     return nothing
 end
 
-# The implicit increment of the candidate of checkpoint `i`, for the diagnostics and the criteria that ask for it
-# (`_needs_implicit`: `MOODk`, `BeforeImplicit`): `(K, c)` with the candidate minus
-# `c K` being the state without it, or `nothing`. A stage with an implicit diagonal: the state its solve started from,
-# `Y_i − Δt a_ii K_I[i]`; the final combination of a tableau whose last stage is the solution (stiffly accurate in both
-# parts): that stage's; an Euler substep (implicit sources applied explicitly): `W − h K_I[i-1]`.
-function _mood_implicit(ts::GeneralRKTimeStepper{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
-    ((ts.work.diagnostics === nothing && !_needs_implicit(ts.mood.criterion)) || !with_implicit) && return nothing
-    _checks_substeps(ts) && return (ts.K_I_stages[i - 1], ts.substep_ratio * dt)
-    s, bt = ts.num_stages, ts.tableau
-    j = i <= s ? i : (all(k -> bt.b[k] == bt.a[s, k] && bt.b_t[k] == bt.a_t[s, k], 1:s) ? s : 0)
-    (j == 0 || abs(bt.a[j, j]) <= T(1e-14)) && return nothing
-    return (ts.K_I_stages[j], dt * bt.a[j, j])
-end
-
-# Every implicit term of the candidate of checkpoint `i`, for a criterion that checks its transport part
-# (`_needs_implicit_parts`: `BeforeImplicit`): `(K_j, c_j)` over the stages, the candidate minus `Σ_j c_j K_j` being the
-# state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
+# Every implicit term of the candidate of checkpoint `i`, for the diagnostics and the criteria that ask for them
+# (`_needs_implicit_parts`: the tolerance of `MOODk`, the transport part of `BeforeImplicit`): `(K_j, c_j)` over the
+# stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
 # sources applied explicitly): `h` for the stage it starts from. (Point values: in the content form of a moving grid the
 # terms carry the stage volumes, which this ignores.)
 function _mood_implicit_parts(ts::GeneralRKTimeStepper{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
-    (_needs_implicit_parts(ts.mood.criterion) && with_implicit) || return nothing
+    ((_needs_implicit_parts(ts.mood.criterion) || ts.work.diagnostics !== nothing) && with_implicit) || return nothing
     s, bt = ts.num_stages, ts.tableau
     S  = Val(length(ts.K_I_stages))
     cs = _checks_substeps(ts) ? ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S) :
@@ -770,7 +755,7 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     moving && copyto!(parent(ts.v_n), 1, pg.core.volumes, 1, N)
 
     max_order = _extract_order(interp)
-    fill!(view(orders, 1:N), max_order)
+    reset_orders!(pg, max_order)
     fill!(view(ts.work.triggered_step, 1:N), false)
     ts.work.inadmissible[] = 0
 
@@ -781,7 +766,7 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
             mood_checkpoint!(ts, eq, pg, i, dt, time)      # uses geometry of stage i-1
             moving && _apply_stage_geometry!(ts, pg, ts.X_stages[i], time, time + ts.tableau.c_t[i] * dt)
         end
-        ts.reset_orders_per_stage && fill!(view(orders, 1:N), max_order)
+        ts.reset_orders_per_stage && reset_orders!(pg, max_order)
         compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i],
                               time + ts.tableau.c_t[i] * dt, true)
     end
