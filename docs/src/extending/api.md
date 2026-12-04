@@ -23,6 +23,7 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 | `state_scale(eq, U) -> State` | optional | the scale of each component: the cap of that tolerance, what `MOODu3` takes for a jump or for noise (default: `abs.(U)`) |
 | `specific_entropy(eq, U) -> Real`, `entropy_density(eq, U) -> Real`, `has_entropy(eq)` | optional | the specific entropy of a state (`MOODsmin`) and its entropy per volume (`MOODsprod`, the indicator of eMOOD) |
 | `shock_sensor(eq, U, G) -> (div u, Σ_d \|∂_d p\| / p)`, `has_shock_sensor(eq)` | optional | the divergence of the velocity and the normalised pressure gradient, for `ShockOnly` (the detection of GP-MOOD) |
+| `stress_moments_type(eq)`, `stress_moments(eq, U) -> SVector`, `wall_traction(eq, m, wall) -> Space` | optional | the load of the fluid on a free body (`free_body`): moments of the state that are linear in it, and the force per area on a wall from them (`p n`; the momentum flux in the wall's frame for a kinetic model). Block states: `block_stress_moments(eq, Y, N, nb, p)` |
 | `prim2cons`, `cons2prim` | optional | conversions (identity by default) |
 
 Write PDE-dependent code against these methods rather than against fields of `eq`. On moving grids the schemes receive the PDE wrapped in an `ALEFrame`, and only the API methods are forwarded through that wrapper.
