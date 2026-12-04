@@ -118,15 +118,15 @@ The mode of the Kelvin–Helmholtz layer and the Gresho vortex are what `MOODu2`
 
 ```math
 \tau = \begin{cases}
-\texttt{relative}\; r_m + \texttt{relax}\; |c\,K_m| + r_m\,[\,r_m \le \texttt{flat}\; S_i\,] & \text{where the component is smooth,} \\
-0 & \text{where it is rough,}
+\texttt{relative}\; r_m + \texttt{relax}\; |\Delta I_m| + r_m\,[\,r_m \le \texttt{flat}\; S_i\,] & \text{where the component is smooth,} \\
+0 & \text{where it is rough (see [MOOD at boundaries](@ref) for the two shares of a rough component),}
 \end{cases}
 ```
 
 or if it is a smooth extremum (the second-difference test of `MOODu3`, `ratio`).
 
 - **A share of the range.** A high-order update of a resolved profile leaves the range of its stencil by a small share of that range (on the vortex and the shear layer below: 0.2 to 2 %), where a first-order update does not. It needs no scale: the same test for the bulk and for a tail $10^{-3}$ below it.
-- **The implicit increment** $c\,K$ of the candidate ($K$ the implicit source of the stage, $c$ its coefficient times the step) is no transport: the relaxation moves a component towards its equilibrium whatever its neighbours are. The stepper hands it to the criterion; it is zero for an explicit tableau. On the vortex it only saves rejections; on the shear layer with `EPD2` it is half of the mode and more (second table below).
+- **The implicit part** $\Delta I = \sum_j c_j K_j$ of the candidate (the implicit sources of the stages with their coefficients times the step) is no transport: the relaxation moves a component towards its equilibrium whatever its neighbours are. The stepper hands it to the criterion; it is zero for an explicit tableau. On the vortex it only saves rejections; on the shear layer with `EPD2` it is half of the mode and more (second table below).
 - **Flat components.** Where $r_m \le \texttt{flat}\; S_i$ the component is constant up to the noise of the distribution and may leave its range by that range (a gas at rest, the far tails). A larger level is not safe: with $10^{-4}$ a transported jump overshoots by 1.4 % on a jittered cloud.
 - **A component is rough** where the largest second difference over the stencil exceeds both $\texttt{smooth}\; r_m$ and the level $\max(\texttt{rough}\,(h/\ell)^{3/2}, \texttt{flat})\; S_i$, with $h$ the particle spacing and $\ell$ the largest extent of the domain. A violation sits where the range of the component is small, so in practice the level decides. It shrinks like $h^{3/2}$: the second differences of a kink shrink like $h$, those of a smooth profile like $h^2$, so a kink that is rough stays rough under refinement and a resolved profile ends up smooth. With a level fixed relative to $S_i$ the head of a rarefaction stops being rough at some resolution, and with the particle count for $h/\ell$ an elongated domain is ten times too tolerant.
 - **No tolerance where rough.** At a jump or a kink the high-order scheme produces its over- and undershoots systematically, and the bounds of the next check include what the last one let through: any tolerance there accumulates over the steps. Measured on the Sod tube (330 particles, K2, `EPD1`): the share of the range alone, applied to rough components as well, lets 0.2 % of density through at the head of the rarefaction.
@@ -233,54 +233,9 @@ After the step, `mood_flags(ts)[i]` is `true` for every particle whose order MOO
 
 A particle that is flagged at order 1 cannot drop further: its candidate is accepted. If it is not admissible (`is_admissible`, a negative pressure or a NaN), the run continues with that state; the stepper warns the first time and `mood_inadmissible(ts)` counts such candidates per step (with an SSP tableau the checked candidates are the Euler substeps). Causes: a time step above the positivity limit of the first-order scheme, or a first-order scheme that is not positive on the cloud at all (the geometric Rusanov dissipation on an irregular cloud; [`AlignedRusanovFlux`](@ref) is local-extremum-diminishing).
 
-## Diagnostics: what MOOD rejected, and why
+## Diagnostics
 
-The particle orders of a snapshot say where MOOD ended up, not what made it drop: which test rejected a candidate, in
-which component, by how much, and which edges ran at reduced order because of it. A `MOOD` object built with
-`diagnostics = true` makes the stepper record that while it runs:
-
-```julia
-mood = MOOD(EPD2(), MOODu3(1e-4 * dx^2); diagnostics = true)        # config key: `:diagnostics => true` in the MOOD namespace
-ts   = GeneralRKTimeStepper(eq, interp, mood, tableau)
-for k in 1:100
-    ts(eq, pg, t, dt); t += dt
-end
-d = mood_diagnostics(ts)                    # a MOODDiagnostics (nothing without `diagnostics = true`)
-f = mood_diagnostic_fields(d)               # per particle, on the host
-f.rejections, f.drops                       # rejected candidates, order decrements over the 100 steps
-mood_reason_names(reduce(|, f.reasons))     # e.g. [:dmp, :near_jump, :extremum_sign]
-mood_component_rejections(d)                # rejections per component
-reset_mood_diagnostics!(ts)                 # the next read covers the steps from here on
-```
-
-The record is an accumulation since the last reset: a run that resets at every snapshot gets, per snapshot, what
-happened in the interval before it. It is off by default and costs nothing then: the stepper holds `nothing` in the
-place of the container and the kernels are compiled without the recording. Switched on, the criteria go through all
-components of a candidate instead of leaving at the first rejected one, and one pass over the neighbour lists is added
-per step; the results of the run are the same bit for bit. The storage is per particle and block (2 `Int32`, a `UInt16`
-and 5 floats) plus an `Int32` per component, on the storage of the stepper (it is part of `memory_estimate` and
-`reserve!`).
-
-What is recorded, by pass ([`MOODDiagnostics`](@ref), fields of [`mood_diagnostic_fields`](@ref)):
-
-| field | from | meaning |
-|:--|:--|:--|
-| `rejections` | flag pass | rejected candidates (in the block pipeline: summed over the blocks of the particle) |
-| `reasons` | flag pass | OR of the reasons of all rejections ([`mood_reasons`](@ref)): inadmissible, DMP violated, how `MOODu3` or `MOODk` classed the stencil (`near_jump`, `rough`, `smooth`), whether there was a tolerance at all, why the smooth-extremum test failed (`extremum_sign`, `extremum_ratio`, `extremum_off`), whether the transport or the implicit part made the violation |
-| `component`, `violation`, `range`, `scale`, `tolerance` | flag pass | the worst rejection: the component with the largest violation relative to its range over the stencil, the violation `v`, the range, the scale and the tolerance the criterion applied (compare `v` with the criterion's `d` and with `range`: a violation of the size of the range is a new extremum in noise) |
-| `relative_violation` | flag pass | `violation / range` |
-| `transport` | flag pass | the violation of the same component of the candidate without the implicit increment of its stage (IMEX): 0 if the transport alone stayed within the bounds and the implicit source made the violation, `NaN` where the candidate has no implicit part |
-| `drops`, `floor_rejections` | drop pass | order decrements, and rejections at order 1 (accepted: nothing left to drop) |
-| `dropped_steps` | end of step | steps the particle ended below the order of the scheme |
-| `lowered_steps`, `lowered_edges` | end of step | steps in which any of its edges ran below that order, and the share of its edges that did (summed over the steps). With `EPD1` these are the edges of the dropped particles; with `EPD2` every edge within two hops, which the particle orders do not show |
-
-[`mood_component_rejections`](@ref) gives the rejections per component (summed over the particles),
-[`mood_component_field`](@ref) those of one component per particle. In the block pipeline the components count through
-the blocks, and `MOODu3` classes a stencil by the components of the block it checks (a jump of a component of another
-block does not make it strict; `MOODk` judges every component on its own). `BlockDevices` refuses the diagnostics.
-
-The counters belong to particle indices: a change of the particle count resets them, and a run with adaptivity or
-reordering should reset after every change of the cloud.
+A `MOOD` object built with `diagnostics = true` makes the stepper record what MOOD rejected and why: see [MOOD Diagnostics](@ref "Diagnostics: what MOOD rejected, and why"). What a diffuse kinetic wall asks of the criteria is on [MOOD at boundaries](@ref).
 
 ## Writing your own
 
@@ -308,6 +263,6 @@ _order_reach(::MyScheme, ::MyStrategy) -> Int                   # if the strateg
 
 ```@autodocs
 Modules = [HyperCloudCore]
-Pages   = ["MOOD.jl", "MOODDiagnostics.jl"]
+Pages   = ["MOOD.jl"]
 Private = false
 ```

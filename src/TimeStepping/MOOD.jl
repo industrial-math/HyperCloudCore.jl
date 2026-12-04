@@ -580,8 +580,9 @@ the block pipeline over all blocks), a violating component is accepted if
      whose pairs are first order by themselves ([`boundary_order`](@ref)) and the strategy `EPD1`.
    - `relative_rough · r`, off by default, is the same share for the rough components everywhere. In a rarefied
      flow every component has jumps that the collisions do not smear (the shadow of an edge in a jet into vacuum),
-     and no tolerance there costs more than it protects; near the fluid limit it lets the head of a rarefaction
-     overshoot (see above).
+     and without a tolerance the criterion lowers them all the time. With it the criterion does little: on the
+     orifice of the page "MOOD at boundaries" the run is the one with the admissibility check alone, and near the
+     fluid limit it lets the head of a rarefaction overshoot (see above).
 
 2. **or it is a smooth extremum**: the second differences have one sign over the stencil and comparable magnitudes
    among the nearest neighbours (`ratio`, as `MOODu3`; `0` tests the sign alone, a negative value switches it off).
