@@ -41,3 +41,40 @@ end
 
 "Velocity of component `k` of the full system."
 transport_speed(eq::DiscreteTransport, k::Int) = eq.speeds[k]
+
+# The stress moments of the transport gas (free bodies): density, momentum and the second moments Σ v_a v_b f (the upper
+# triangle, row by row); the traction on a wall is the momentum flux in its frame along its normal
+_n_stress(::Val{D}) where {D} = 1 + D + (D * (D + 1)) ÷ 2
+HyperCloudCore.stress_moments_type(::DiscreteTransport{D, W, T}) where {D, W, T} = SVector{_n_stress(Val(D)), T}
+@inline function _transport_moments(eq::DiscreteTransport{D, W, T}, U::State{W, T}, off::Int) where {D, W, T}
+    K = _n_stress(Val(D))
+    s = zero(SVector{K, T})
+    @inbounds for k in 1:W
+        v = eq.speeds[off + k]
+        s += U[k] * SVector{K, T}(ntuple(Val(K)) do j
+            j == 1 && return one(T)
+            j <= 1 + D && return v[j - 1]
+            q = j - 1 - D                      # the q-th pair (a, b), a ≤ b, row by row
+            a = 1
+            while q > D - a + 1
+                q -= D - a + 1; a += 1
+            end
+            v[a] * v[a + q - 1]
+        end)
+    end
+    return s
+end
+@inline HyperCloudCore.stress_moments(eq::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = _transport_moments(eq, U, 0)
+@inline function HyperCloudCore.block_stress_moments(eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int) where {D, W, T}
+    s = zero(SVector{_n_stress(Val(D)), T})
+    @inbounds for b in 1:nb
+        s += _transport_moments(eq, Y[(b - 1) * N + p], (b - 1) * W)
+    end
+    return s
+end
+function HyperCloudCore.wall_traction(eq::DiscreteTransport{D}, m::SVector{K, T}, wall) where {D, K, T}
+    w, n = wall.velocity, wall.normal
+    ρ = m[1]; mom = Space{D, T}(ntuple(d -> m[1 + d], Val(D)))
+    Π(a, b) = (a > b && ((a, b) = (b, a)); m[1 + D + sum(D - i + 1 for i in 1:(a - 1); init = 0) + (b - a + 1)])
+    return Space{D, T}(ntuple(a -> sum((Π(a, b) - w[a] * mom[b] - mom[a] * w[b] + ρ * w[a] * w[b]) * n[b] for b in 1:D), Val(D)))
+end

@@ -1156,6 +1156,38 @@ end
         @test_throws ArgumentError sweep_boundaries!(pgp, 0.0, 0.85, 3)
     end
 
+    @testset "A free body without a load moves like a prescribed piece; a gas at rest leaves it at rest" begin
+        # the plate of the channel as a free body with an initial velocity, in a fluid that exerts no load (the scalar
+        # advection has no stress moments): the run of the plate translating at that velocity
+        h = 1 / 20
+        shape() = Tagged(Cuboid((-0.2, -0.05), (0.2, 0.05)), t -> t + 4)
+        function plate_run(plate)
+            chan = Cuboid((-1.0, -0.5), (1.0, 0.5); open = (true, false)) - plate
+            geom = GeometricDomain(chan; is_periodic = (true, false), mins = (-1.0, -0.5), maxs = (1.0, 0.5),
+                                   bc_map = BCD(t => MirrorBC(; degree = 1) for t in (3, 4, 5, 6, 7, 8)))
+            pg = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 1)
+            eq = LinearAdvection(((1.0,), (0.0,)), Float64)
+            for i in 1:pg.meta.N
+                x = pg.core.positions[i]
+                pg.rhos[i] = State{1, Float64}(1 + exp(-((x[1] + 0.5)^2 + x[2]^2) / 0.05))
+            end
+            ts = GeneralRKTimeStepper(eq, MUSCL(Float64, 2, 1, 3, NoLimiter(), RusanovFlux()), MOOD(), RK3_SSP_Tableau(Float64))
+            dt = 0.2h; t = 0.0
+            for _ in 1:40; ts(eq, pg, t, dt); t += dt; end
+            return pg, t
+        end
+        pg_p, t = plate_run(Moving(shape(), translating((1.0, 0.0))))
+        body = free_body(shape(); mass = 1.0, center = (0.0, 0.0), inertia = 1.0, velocity = (1.0, 0.0))
+        pg_b, _ = plate_run(body)
+        s = body_state(body.motion, t)
+        @test s.center ≈ SVector(t, 0.0) && s.velocity == SVector(1.0, 0.0) && s.force == SVector(0.0, 0.0) && s.angle == 0.0
+        @test length(body_history(body.motion).time) == 40
+        @test pg_b.meta.N == pg_p.meta.N
+        @test maximum(norm(pg_b.core.positions[i] - pg_p.core.positions[i]) for i in 1:pg_b.meta.N) < 1e-12
+        @test maximum(abs(pg_b.rhos[i][1] - pg_p.rhos[i][1]) for i in 1:pg_b.meta.N) < 1e-10
+        @test wall_velocity(pg_b.geometry.shape, SVector(t + 0.1, 0.05), t) == SVector(1.0, 0.0)
+    end
+
     @testset "Jittered clouds keep the clearance of moving pieces" begin
         # The jitter, and the reflection of a jittered point back inside, put interior particles within 0.01 h of a
         # moving piece at t = 0: covered at the first sweep, with a warning that blamed the time step. They are the

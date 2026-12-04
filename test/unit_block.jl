@@ -797,6 +797,69 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test all(i -> all(isfinite, block_view(bs, 1)[i]), 1:pg_b.meta.N)
     end
 
+    @testset "A free piston: the load of the gas on a body, the same in both pipelines" begin
+        sym  = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+        eq_f = DiscreteTransport(Val(8), sym)
+        eq_b = DiscreteTransport(Val(2), sym)
+        @test stress_moments_type(eq_f) === SVector{3, Float64} && stress_moments_type(make_advection_1d()) === nothing
+        @test stress_moments(eq_f, State{8, Float64}(ntuple(_ -> 1.0, 8))) ≈ SVector(8.0, 0.0, 15.0)
+        # a tube closed by a free piston (the half space the tube is cut with, as a body of mass 20), gas at rest
+        tube() = intersect(Tagged(Cuboid((0.0,), (1.5,)), 1), free_body(Tagged(HalfSpace((1.0,), (1.0,)), 2); mass = 20.0, center = (1.0,)))
+        bcm() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(ReflectOp()), 2 => MirrorBC(ReflectOp()))
+        h = 0.025
+        function piston_runs(tend; backend = PolyesterBackend())
+            set_backend!(backend)
+            pg_f = ParticleGrid(GeometricDomain(tube(); mins = (0.0,), maxs = (1.5,), bc_map = bcm()), (h,), ExponentialWeightFunction(1.0, 2.5h), 8)
+            pg_b = ParticleGrid(GeometricDomain(tube(); mins = (0.0,), maxs = (1.5,), bc_map = bcm()), (h,), ExponentialWeightFunction(1.0, 2.5h), 2)
+            for i in 1:pg_f.meta.N
+                pg_f.rhos[i] = State{8, Float64}(ntuple(_ -> 1.0, 8))
+            end
+            bs = BlockState(eq_b, pg_b)
+            set_block_states!((x, b) -> State{2, Float64}(1.0, 1.0), bs, pg_b)
+            ts_f = GeneralRKTimeStepper(eq_f, MUSCL(Float64, 1, 8, 2, MinmodLimiter(:hard), RusanovFlux()), MOOD(NoMOOD()), RK2_SSP_Tableau(Float64))
+            ts_b = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), RK2_SSP_Tableau(Float64))
+            dt = 0.3 * h / 2.0
+            t = advance!((t, d) -> (ts_f(eq_f, pg_f, t, d); ts_b(eq_b, pg_b, bs, t, d)), tend, dt)
+            return t, dt, pg_f, pg_b, bs
+        end
+        try
+            t, dt, pg_f, pg_b, bs = piston_runs(0.3)
+            bf, bb = only(free_bodies(pg_f)), only(free_bodies(pg_b))
+            hf, hb = body_history(bf), body_history(bb)
+            # the first load is the momentum flux of the gas at rest, Σ v² f = 15, onto the piston (out of the fluid);
+            # the first step's velocity Δt F / M
+            @test hf.force[1] ≈ SVector(15.0) && hf.velocity[1] ≈ SVector(dt * 15.0 / 20.0)
+            @test length(hf.time) == round(Int, 0.3 / dt) && hf.time[2] ≈ dt
+            # the two pipelines: the same trajectory and the same gas
+            @test hb.time == hf.time
+            @test maximum(norm(a - b) for (a, b) in zip(hf.center, hb.center)) < 1e-13
+            @test maximum(norm(a - b) for (a, b) in zip(hf.force, hb.force)) < 1e-11
+            @test pg_b.meta.N == pg_f.meta.N && block_vs_full(bs, view(pg_f.rhos, 1:pg_f.meta.N)) < 1e-12
+            # the piston was pushed out, the face's ghosts went with it, no interior particle beyond the face
+            s = body_state(bf, t)
+            @test s.center[1] > 1.02 && s.velocity[1] > 0.2
+            @test pg_f.meta.boundary_time ≈ t
+            @test all(i -> pg_f.core.is_boundary[i] || pg_f.core.positions[i][1] < s.center[1], 1:pg_f.meta.N)
+            @test all(i -> !(pg_f.core.is_boundary[i] && pg_f.core.tags[i] == 2) || pg_f.core.positions[i][1] > s.center[1], 1:pg_f.meta.N)
+            # in the frame of the moving wall the gas presses with Π − 2 w m + w² ρ ≥ 15
+            @test all(f -> f[1] >= 15.0 - 1e-9, hf.force) && hf.force[end][1] < 17
+            # the moments as device kernels (KernelAbstractions CPU): the same trajectory to round-off
+            tk, _, pg_fk, pg_bk, _ = piston_runs(0.3; backend = KABackend(HyperCloudCore.KA.CPU()))
+            hk, hkb = body_history(only(free_bodies(pg_fk))), body_history(only(free_bodies(pg_bk)))
+            @test maximum(norm(a - b) for (a, b) in zip(hf.center, hk.center)) < 1e-11
+            @test maximum(norm(a - b) for (a, b) in zip(hf.center, hkb.center)) < 1e-11
+        finally
+            set_backend!(PolyesterBackend())
+        end
+        # a free body is refused on a state split over parts, like every moving piece
+        mk_part(r) = begin
+            pg = ParticleGrid(GeometricDomain(tube(); mins = (0.0,), maxs = (1.5,), bc_map = bcm()), (h,), ExponentialWeightFunction(1.0, 2.5h), 2)
+            BlockPart(pg, BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), RK2_SSP_Tableau(Float64); blocks = r),
+                      BlockState(eq_b, pg; blocks = r))
+        end
+        @test_throws ArgumentError BlockDevices(eq_b, [mk_part(1:2), mk_part(3:4)])
+    end
+
     @testset "MOODu2 on blocks and the additive form of a reduction" begin
         sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
         eq_f = DiscreteTransport(Val(8), sym)

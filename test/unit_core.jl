@@ -711,6 +711,175 @@ end
     @test boundary_tag(TestParaboloid(), SVector(1.0, 1.0)) == 1
 end
 
+# A fluid that is a pressure field (the load on a body from a known field): one component, the traction p n
+struct _PressureFluid <: HyperbolicPDE{2, 1, Float64} end
+HyperCloudCore.stress_moments_type(::_PressureFluid) = SVector{1, Float64}
+HyperCloudCore.stress_moments(::_PressureFluid, U::State{1, Float64}) = SVector{1, Float64}(U[1])
+HyperCloudCore.wall_traction(::_PressureFluid, m::SVector{1, Float64}, wall) = m[1] * wall.normal
+
+@testset "Free rigid bodies: surface, mass, trajectory, load, walls" begin
+    L = union(Cuboid((0.4, 0.35), (0.6, 0.45)), Cuboid((0.5, 0.45), (0.6, 0.65)))       # the L of Tiwari, Klar, Russo
+
+    @testset "The surface of a shape: closed, the measure of the faces" begin
+        s = body_surface(L, 1 / 80)
+        @test abs(sum(s.weights) - 1.0) < 5e-3                                           # the perimeter (corners cut within a cell)
+        @test norm(sum(s.weights .* s.normals)) < 1e-14                                  # closed: no force from a uniform pressure
+        @test abs(sum(w * (x[1] * n[2] - x[2] * n[1]) for (w, x, n) in zip(s.weights, s.points, s.normals))) < 1e-14   # … and no torque
+        @test all(n -> abs(norm(n) - 1) < 1e-12, s.normals)
+        @test all(x -> abs(signed_distance(L, x)) < 1 / 80, s.points)
+        # a disc: the perimeter to second order, the normals radial
+        d = body_surface(Ball((0.3, -0.2), 0.25), 0.01)
+        @test abs(sum(d.weights) - 2π * 0.25) < 2e-3
+        @test maximum(norm(n - (x - SVector(0.3, -0.2)) / norm(x - SVector(0.3, -0.2))) for (x, n) in zip(d.points, d.normals)) < 0.05
+        # 1-D: the two ends of an interval; 3-D: the area of a sphere, closed
+        s1 = body_surface(Cuboid((0.2,), (0.7,)), 0.05)
+        @test sort(first.(s1.points)) ≈ [0.2, 0.7] && sort(first.(s1.normals)) == [-1.0, 1.0] && s1.weights == [1.0, 1.0]
+        s3 = body_surface(Ball((0.0, 0.0, 0.0), 0.3), 0.04)
+        @test abs(sum(s3.weights) / (4π * 0.09) - 1) < 0.02 && norm(sum(s3.weights .* s3.normals)) < 1e-13
+        # a half space has a surface in a box only
+        @test_throws ArgumentError body_surface(HalfSpace((1.0,), (1.0,)), 0.05)
+        hs = body_surface(HalfSpace((1.0,), (1.0,)), 0.05; mins = (0.0,), maxs = (2.0,))
+        @test only(hs.points)[1] ≈ 1.0 && only(hs.normals)[1] == 1.0
+    end
+
+    @testset "free_body: mass, centre and inertia of a homogeneous body" begin
+        pc = free_body(L; density = 10.0)
+        b  = pc.motion
+        @test pc isa Moving && b isa RigidBody{2, Float64} && only(moving_pieces(pc)) === pc
+        @test isapprox(b.mass, 0.4; rtol = 1e-5) && isapprox(b.com, SVector(0.525, 0.475); atol = 1e-6)
+        @test isapprox(b.inertia, 10 * 4.1666666e-4; rtol = 1e-4)                         # two rectangles, parallel axes
+        @test b(0.0).c == zero(SVector{2, Float64}) && b(0.0).R == I                      # the identity at t = 0
+        disc = free_body(Ball((0.0, 0.0), 0.5); density = 2.0, samples = 200_000).motion
+        @test isapprox(disc.mass, 2π * 0.25; rtol = 1e-4) && isapprox(disc.inertia, 0.5 * disc.mass * 0.25; rtol = 1e-3)
+        ball = free_body(Ball((0.0, 0.0, 0.0), 0.5); density = 1.0, samples = 100_000).motion
+        @test isapprox(ball.mass, 4π / 3 * 0.125; rtol = 5e-3) && isapprox(ball.inertia, 0.4 * ball.mass * 0.25 * I; rtol = 2e-2)
+        rod = free_body(Cuboid((1.0,), (3.0,)); density = 4.0).motion
+        @test rod.mass ≈ 8.0 && rod.com[1] ≈ 2.0 && rod.inertia === nothing
+        # given values, switched-off freedoms, the float type of the shape
+        g = free_body(Ball((0f0, 0f0), 0.2f0); mass = 3, center = (0, 0), inertia = 2, velocity = (1, 2), angular_velocity = 0.5,
+                      translate = (true, false), gravity = (0, -1)).motion
+        @test g isa RigidBody{2, Float32} && g.mass == 3f0 && g.inertia == 2f0 && g.V0 == SVector(1f0, 0f0) && g.W0 == SVector(0.5f0)
+        @test_throws ArgumentError free_body(L)                                            # neither density nor mass
+        @test_throws ArgumentError free_body(L; density = 1, mass = 1)
+        @test_throws ArgumentError free_body(L; density = 1, fit_degree = 2)
+        @test_throws ArgumentError free_body(HalfSpace((1.0,), (1.0,)); density = 1.0)      # unbounded: no mass of its own
+        @test free_body(HalfSpace((1.0,), (1.0,)); mass = 2.0, center = (1.0,)).motion.mass == 2.0
+        @test_throws ArgumentError free_body(Cuboid((0.0, 0.0), (1.0, 1.0)) - Moving(Ball((0.5, 0.5), 0.1), translating((1.0, 0.0))); density = 1)
+    end
+
+    @testset "The trajectory: semi-implicit Euler steps, a function of time" begin
+        b = free_body(Ball((0.0, 0.0), 0.5); mass = 2.0, center = (0.0, 0.0), inertia = 4.0).motion
+        F, τ = SVector(1.0, 0.0), SVector(2.0)
+        advance_body!(b, 0.0, 0.1, F, τ)
+        # V⁺ = Δt F / M, ω⁺ = Δt τ / I; the pose over the step with these
+        s = body_state(b, 0.1)
+        @test s.velocity ≈ SVector(0.05, 0.0) && s.angular_velocity ≈ 0.05 && s.center ≈ SVector(0.005, 0.0) && s.angle ≈ 0.005
+        @test s.force == F && s.torque == 2.0
+        m = b(0.05)
+        @test m.c ≈ SVector(0.0025, 0.0) && m.R ≈ [cos(0.0025) -sin(0.0025); sin(0.0025) cos(0.0025)] && m.v ≈ SVector(0.05, 0.0)
+        @test m.Ω ≈ [0.0 -0.05; 0.05 0.0]
+        advance_body!(b, 0.1, 0.1, zero(F), zero(τ))                                        # no load: the velocities stay
+        @test body_state(b, 0.2).center ≈ SVector(0.01, 0.0) && body_state(b, 0.2).velocity ≈ SVector(0.05, 0.0)
+        @test length(body_history(b).time) == 2 && body_history(b).time == [0.0, 0.1]
+        # a step taken again replaces what was recorded from its start on
+        advance_body!(b, 0.1, 0.05, -F, zero(τ))
+        @test length(body_history(b).time) == 2 && body_state(b, 0.15).velocity ≈ SVector(0.025, 0.0)
+        advance_body!(b, 0.0, 0.1, zero(F), zero(τ))
+        @test length(body_history(b).time) == 1 && body_state(b, 0.3).center == SVector(0.0, 0.0)
+        @test_throws ArgumentError advance_body!(b, -1.0, 0.1, F, τ)
+        # the body turns about its centre of mass, wherever its frame's origin is: a point of the body
+        c = free_body(Ball((1.0, 0.0), 0.5); mass = 1.0, center = (1.0, 0.0), inertia = 1.0, angular_velocity = 2.0).motion
+        advance_body!(c, 0.0, 0.25, zero(F), zero(τ))
+        mc = c(0.25)
+        @test HyperCloudCore.body_to_world(mc, SVector(1.0, 0.0)) ≈ SVector(1.0, 0.0)       # the centre stays
+        @test HyperCloudCore.body_to_world(mc, SVector(1.5, 0.0)) ≈ SVector(1 + 0.5cos(0.5), 0.5sin(0.5))
+        @test HyperCloudCore.body_velocity(mc, SVector(1.0, 0.0)) ≈ SVector(0.0, 0.0) atol = 1e-14
+        @test HyperCloudCore.body_velocity(mc, HyperCloudCore.body_to_world(mc, SVector(1.5, 0.0))) ≈ 2.0 * 0.5 * SVector(-sin(0.5), cos(0.5))
+        # freedoms off, gravity
+        f = free_body(Ball((0.0, 0.0), 0.5); mass = 1.0, center = (0.0, 0.0), inertia = 1.0, translate = (false, true), rotate = false,
+                      gravity = (3.0, -2.0)).motion
+        advance_body!(f, 0.0, 0.5, SVector(1.0, 1.0), SVector(1.0))
+        @test body_state(f, 0.5).velocity ≈ SVector(0.0, 0.5 * (1.0 - 2.0)) && body_state(f, 0.5).angular_velocity == 0.0
+        # the accelerations of the pose (the wall acceleration of the conditions): those of the step
+        pc = free_body(Ball((0.0, 0.0), 0.5); mass = 2.0, center = (0.0, 0.0), inertia = 4.0)
+        advance_body!(pc.motion, 0.0, 0.1, F, τ)
+        a, Ωd = HyperCloudCore._pose_derivatives(pc, 0.05)
+        @test a ≈ SVector(0.5, 0.0) && Ωd ≈ [0.0 -0.5; 0.5 0.0]
+        # 3-D: a torque-free body keeps its angular momentum (a body with three different moments of inertia tumbles)
+        t3 = free_body(Ball((0.0, 0.0, 0.0), 0.5); mass = 1.0, center = (0.0, 0.0, 0.0), inertia = [1.0 0 0; 0 2.0 0; 0 0 3.0],
+                       angular_velocity = (1.0, 0.2, 0.1)).motion
+        L0 = t3.inertia * SVector(1.0, 0.2, 0.1)
+        for k in 0:199
+            advance_body!(t3, 0.01k, 0.01, zero(SVector{3, Float64}), zero(SVector{3, Float64}))
+        end
+        Rk, Wk = t3.R[end], t3.W[end]                                                        # (at the last knot)
+        @test norm(Rk * t3.inertia * Rk' * Wk - L0) < 1e-12
+        @test Rk' * Rk ≈ I && norm(Wk - SVector(1.0, 0.2, 0.1)) > 0.05
+    end
+
+    @testset "The load of the fluid: a pressure field on a disc and on the L" begin
+        h = 1 / 40
+        wall = MirrorBC(; degree = 1)
+        bc = Dict{Int, AbstractBoundaryCondition}(t => wall for t in 1:5)
+        for (shape, vol) in ((Ball((0.5, 0.5), 0.15), π * 0.15^2), (L, 0.04))
+            body = free_body(Tagged(shape, 5); density = 3.0)
+            geom = GeometricDomain(Cuboid((0.0, 0.0), (1.0, 1.0)) - body; mins = (0.0, 0.0), maxs = (1.0, 1.0), bc_map = bc)
+            pg = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 1)
+            @test has_free_bodies(geom) && free_bodies(pg) === (body.motion,) && has_moving_pieces(geom)
+            @test HyperCloudCore._fluid_side(geom.shape, body) == -1
+            N = pg.meta.N
+            pos, isb = pg.core.positions[1:N], pg.core.is_boundary[1:N]
+            eq = _PressureFluid()
+            # a uniform pressure: nothing (the surface is closed, the fit of a constant exact)
+            F, τ = body_load(eq, pg, body, [SVector(7.0) for _ in 1:N], pos, isb, 0.0)
+            @test norm(F) < 1e-12 && abs(τ[1]) < 1e-13
+            # a pressure gradient g: the force −g |S| of Archimedes, through the centre of mass
+            g = SVector(2.0, -3.0)
+            F, τ = body_load(eq, pg, body, [SVector(5.0 + sum(g .* x)) for x in pos], pos, isb, 0.0)
+            @test isapprox(F, -g * vol; rtol = 1e-2) && abs(τ[1]) < 2e-4 * norm(g)
+            # the weighted mean instead of the linear fit: one-sided, so the gradient is lost in part
+            b0 = free_body(Tagged(shape, 5); density = 3.0, fit_degree = 0)
+            pg0 = ParticleGrid(GeometricDomain(Cuboid((0.0, 0.0), (1.0, 1.0)) - b0; mins = (0.0, 0.0), maxs = (1.0, 1.0), bc_map = bc),
+                               (h, h), ExponentialWeightFunction(1.0, 2.5h), 1)
+            p0 = pg0.core.positions[1:pg0.meta.N]
+            F0, _ = body_load(eq, pg0, b0, [SVector(5.0 + sum(g .* x)) for x in p0], p0, pg0.core.is_boundary[1:pg0.meta.N], 0.0)
+            @test norm(F0 + g * vol) > norm(F + g * vol) && sum(F0 .* -g) > 0
+        end
+    end
+
+    @testset "The other boundaries: the tree without the body, clearance, contact" begin
+        box  = Cuboid((0.0, 0.0), (1.0, 1.0))
+        body = free_body(Tagged(Ball((0.5, 0.8), 0.1), 5); density = 1.0, clearance = 0.05)
+        other = Moving(Tagged(Ball((0.2, 0.2), 0.05), 6), translating((1.0, 0.0)))
+        geom = GeometricDomain(box - body - other; mins = (0.0, 0.0), maxs = (1.0, 1.0),
+                               bc_map = Dict{Int, AbstractBoundaryCondition}(t => MirrorBC(; degree = 1) for t in 1:6))
+        rest = HyperCloudCore._surroundings(geom, body, 0.1)
+        # the box and the other piece at its pose, without the body
+        @test signed_distance(rest, SVector(0.5, 0.8)) ≈ -0.2                               # (the nearest wall: the lid)
+        @test signed_distance(rest, SVector(0.3, 0.2)) > 0 && signed_distance(rest, SVector(0.2, 0.2)) < 0
+        @test HyperCloudCore._surroundings(GeometricDomain(complement(body); mins = (0.0, 0.0), maxs = (1.0, 1.0)), body, 0.0) === nothing
+        @test HyperCloudCore._fluid_side(geom.shape, body) == -1 && HyperCloudCore._fluid_side(geom.shape, other) == -1
+        @test HyperCloudCore._fluid_side(box, body) == 0
+        # the clearance: a step that would end closer than 0.05 to the lid is shortened along the lid's normal
+        b = body.motion
+        surf = body_surface(body.shape, 0.01)
+        V = HyperCloudCore._keep_clearance(b, surf, rest, b.com, SMatrix{2, 2}(1.0I), SVector(0.3, 1.0), SVector(0.0), 0.1)
+        @test V[1] ≈ 0.3 && isapprox(V[2], 0.5; atol = 0.02)                                # 0.1 to the lid, 0.05 kept: 0.05 in 0.1
+        @test HyperCloudCore._keep_clearance(b, surf, rest, b.com, SMatrix{2, 2}(1.0I), SVector(0.3, 0.2), SVector(0.0), 0.1) == SVector(0.3, 0.2)
+        # the repulsion: nothing out of range, away from the wall within it, stronger when closer
+        rep = PointRepulsion(2e-4, 0.1; range = 0.08, spacing = 0.025)
+        @test_throws ArgumentError PointRepulsion(1.0, 0.0; range = 1.0)
+        F0, τ0 = HyperCloudCore._contact_load(rep, b, surf, rest, b.com, SMatrix{2, 2}(1.0I), 0.025)
+        @test F0 == SVector(0.0, 0.0) && τ0 == SVector(0.0)
+        F1, τ1 = HyperCloudCore._contact_load(rep, b, surf, rest, SVector(0.5, 0.85), SMatrix{2, 2}(1.0I), 0.025)
+        F2, _  = HyperCloudCore._contact_load(rep, b, surf, rest, SVector(0.5, 0.88), SMatrix{2, 2}(1.0I), 0.025)
+        @test F1[2] < 0 && abs(F1[1]) < 2e-2 * abs(F1[2]) && abs(τ1[1]) < 2e-2 * 0.1 * abs(F1[2]) && F2[2] < 1.5 * F1[2]
+        # the force of a pair at the model's spacing: one point facing a wall at distance d repels with C / l exp(−d / l)
+        # per pair, summed over the wall points in range
+        @test abs(F1[2]) < 2e-4 / 0.1 * (π * 0.1 / 0.025) * (2 * 0.08 / 0.025)              # (bounded by all pairs at d = 0)
+    end
+end
+
 @testset "Shape domains: the box tags are the former ones, wall geometry per particle" begin
     for D in (1, 2, 3), per in (false, true)
         mins = ntuple(_ -> -1.0, D); maxs = ntuple(_ -> 1.0, D)
