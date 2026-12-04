@@ -753,6 +753,10 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     moving = _is_moving(pg)
     (U === pg.rhos || !moving) || throw(ArgumentError("a time step of a separate state array needs a static grid"))
     has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), _extract_order(ts.divergence_interpolator))
+    # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step
+    # are then a function of time, like those of the pieces with a prescribed motion)
+    has_free_bodies(pg.geometry) &&
+        advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, U, eq)))
     N      = pg.meta.N
     s      = ts.num_stages
     interp = ts.divergence_interpolator
