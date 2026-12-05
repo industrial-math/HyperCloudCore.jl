@@ -1,0 +1,191 @@
+# Wall faces (`WallFaces`): the pairs of an interior particle with the ghosts of a wall closed by themselves, and the
+# closure for the pair defects next to the wall. The test physics: the discrete transport of the block tests with a wall
+# that emits a uniform distribution. Its numerical flux is the generic Rusanov flux with the largest speed a of all
+# velocities, F* = ½ (v + a) f_L + ½ (v − a) f_R per component, so the "half fluxes" of a state are Σ_k ½ (v_k ± a) f_k.
+
+struct EmitWall
+    closing::Bool
+end
+# (the ghost fill: the even reflection, block by block in the block pipeline too)
+@inline (::EmitWall)(eq::Union{DiscreteTransport, BlockOf}, U::State, wall) = U
+HyperCloudCore.closes_wall_pairs(w::EmitWall) = w.closing
+
+struct EmitFace{H, T}
+    half::SVector{H, T}          # the half fluxes of the emission (unit mass, uniform over the velocities)
+end
+@inline function _transport_half(eq::DiscreteTransport{D, W, T}, U::State{W, T}, off::Int) where {D, W, T}
+    acc = zero(SVector{2D, T})
+    @inbounds for k in 1:W
+        v = eq.speeds[off + k]
+        acc += SVector{2D, T}(ntuple(j -> T(0.5) * (v[(j + 1) ÷ 2] + (isodd(j) ? eq.vmax[(j + 1) ÷ 2] : -eq.vmax[(j + 1) ÷ 2])) * U[k], Val(2D)))
+    end
+    return acc
+end
+HyperCloudCore.wall_species(::DiscreteTransport) = 1
+HyperCloudCore.wall_half_zero(::DiscreteTransport{D, W, T}) where {D, W, T} = zero(SVector{2D, T})
+@inline HyperCloudCore.wall_half_fluxes(eq::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = _transport_half(eq, U, 0)
+@inline function HyperCloudCore.wall_half_fluxes(eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int) where {D, W, T}
+    acc = zero(SVector{2D, T})
+    @inbounds for b in 1:nb
+        acc += _transport_half(eq, Y[(b - 1) * N + p], (b - 1) * W)
+    end
+    return acc
+end
+function HyperCloudCore.wall_face(::EmitWall, eq::DiscreteTransport{D, W, T, NB, L}) where {D, W, T, NB, L}
+    half = zero(SVector{2D, T})
+    for b in 1:NB
+        half += _transport_half(eq, State{W, T}(ntuple(_ -> one(T) / L, Val(W))), (b - 1) * W)
+    end
+    return EmitFace(half)
+end
+@inline function _emit_density(half_i::SVector{H, T}, half_w::SVector{H, T}, c::Space{D, T}, dir::Space{D, T}) where {H, D, T}
+    a = zero(T); b = zero(T)
+    @inbounds for d in 1:D
+        if dir[d] > zero(T)
+            a += c[d] * half_i[2d - 1]; b += c[d] * half_w[2d]
+        else
+            a += c[d] * half_i[2d];     b += c[d] * half_w[2d - 1]
+        end
+    end
+    return (a > zero(T) && b < zero(T)) ? (-a / b, a) : (-one(T), zero(T))
+end
+_emit_L(::DiscreteTransport{D, W, T, NB, L}) where {D, W, T, NB, L} = L
+@inline function HyperCloudCore.wall_pair_state(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir) where {D, W, T}
+    λ, _ = _emit_density(half, face.half, c, dir)
+    return λ < zero(T) ? Ui : State{W, T}(ntuple(_ -> λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
+end
+@inline function HyperCloudCore.wall_pair_emission(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir, μ) where {D, W, T}
+    λ, _ = _emit_density(half, face.half, c, dir)
+    return λ < zero(T) ? zero(State{W, T}) : State{W, T}(ntuple(_ -> μ[1] * λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
+end
+@inline HyperCloudCore.wall_pair_outflow(face::EmitFace, eq::DiscreteTransport{D, W, T}, half, c, dir) where {D, W, T} =
+    SVector{1, T}(_emit_density(half, face.half, c, dir)[2])
+@inline HyperCloudCore.wall_mass(::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = SVector{1, T}(sum(U))
+@inline HyperCloudCore.wall_mass(::BlockOf{D, W, T, <:DiscreteTransport}, U::State{W, T}) where {D, W, T} = sum(U)
+
+@testset "Wall faces" begin
+    sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+    eq_f = DiscreteTransport(Val(8), sym)
+    eq_b = DiscreteTransport(Val(2), sym)
+    ic(x, k) = 1 + 0.5 * exp(-30 * (x - 0.5)^2) * (1 + 0.1k)                  # a pulse next to the right wall
+    bc(closing) = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(closing)), 2 => MirrorBC(EmitWall(closing)))
+    N = 60
+    dx = 2 / N
+    dt = 0.3 * dx / 2.0
+    # (volumes that are a quadrature up to the wall: the content they measure is what the closure conserves)
+    grid(W, closing; volumes = MLSVolumes(2)) = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bc(closing)), (dx,),
+                                                             ExponentialWeightFunction(1.0, 2.5dx), W; volume_estimator = volumes)
+    function full_grid(closing; kw...)
+        pg = grid(8, closing; kw...)
+        for i in 1:pg.meta.N
+            pg.rhos[i] = State{8, Float64}(ntuple(k -> ic(pg.core.positions[i][1], k), 8))
+        end
+        return pg
+    end
+    content(pg) = sum(pg.core.volumes[i] * sum(pg.rhos[i]) for i in 1:pg.meta.N if !pg.core.is_boundary[i])
+    content(pg, bs) = sum(pg.core.volumes[i] * sum(block_view(bs, b)[i]) for b in 1:bs.nb, i in 1:pg.meta.N if !pg.core.is_boundary[i])
+    scheme(M, flux) = MUSCL(Float64, 1, M, 2, MinmodLimiter(:hard), flux)
+
+    @testset "The flux of a grid: wrapped only where a condition closes its pairs" begin
+        pg = full_grid(false)
+        @test wall_faces(RusanovFlux(), eq_f, pg) === RusanovFlux()
+        @test !closes_wall_pairs(MirrorBC()) && !closes_wall_pairs(OutflowBC()) && closes_wall_pairs(MirrorBC(EmitWall(true)))
+        pg = full_grid(true)
+        w = wall_faces(AlignedRusanovFlux(), eq_f, pg)
+        @test w isa WallFaces && w.inner === AlignedRusanovFlux()
+        @test HyperCloudCore._aligned_dissipation(w) && HyperCloudCore._per_slot_weights(w) && !HyperCloudCore._per_slot_weights(RusanovFlux())
+        @test Array(w.closing) == [true, true] && w.faces[1] isa EmitFace
+        @test_throws ArgumentError wall_faces(w, eq_f, pg)
+        # the wrapped flux is the flux
+        fL = Flux{1, 8, Float64}((State{8, Float64}(ntuple(k -> 1.0 + 0.1k, 8)),)); fR = Flux{1, 8, Float64}((State{8, Float64}(ntuple(k -> 2.0 - 0.1k, 8)),))
+        FL = flux(eq_f, fL[1]); FR = flux(eq_f, fR[1])
+        @test w(fL, fR, FL, FR, eq_f) == AlignedRusanovFlux()(fL, fR, FL, FR, eq_f)
+    end
+
+    @testset "The content of a closed tube: to round-off with the faces and the closure, standard pipeline" begin
+        # the mirrored ghosts alone: the walls leak
+        pg0 = full_grid(false)
+        ts0 = GeneralRKTimeStepper(eq_f, scheme(8, wall_faces(RusanovFlux(), eq_f, pg0)), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        m0 = content(pg0)
+        advance!((t, d) -> ts0(eq_f, pg0, t, d), 1.0, dt)
+        leak = content(pg0) / m0 - 1
+        @test abs(leak) > 1e-4
+        # the faces: every pair with a ghost returns what the particle sends, the pair defects go back through the emission
+        pg = full_grid(true)
+        w = wall_faces(RusanovFlux(), eq_f, pg)
+        ts = GeneralRKTimeStepper(eq_f, scheme(8, w), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        m = content(pg)
+        advance!((t, d) -> ts(eq_f, pg, t, d), 1.0, dt)
+        @test abs(content(pg) / m - 1) < 1e-12
+        @test all(i -> all(isfinite, pg.rhos[i]) && minimum(pg.rhos[i]) > 0, 1:pg.meta.N)
+        # the roles: the particles with a ghost in the stencil, and those next to them
+        role = Array(w.role)[1:pg.meta.N]
+        isb = pg.core.is_boundary
+        has_ghost(i) = any(k -> isb[pg.neighbor.indices[k]], pg.neighbor.ranges[i])
+        @test all(i -> (role[i] == 0x02) == (!isb[i] && has_ghost(i)), 1:pg.meta.N)
+        @test count(==(0x01), role) > 0 && all(i -> role[i] != 0x01 || any(k -> role[pg.neighbor.indices[k]] == 0x02, pg.neighbor.ranges[i]), 1:pg.meta.N)
+        @test w.host.passes > 0
+        # the factors are small corrections
+        μ = maximum(abs(x[1]) for x in Array(w.host.applied[1])[1:pg.meta.N])
+        @test 0 < μ < 0.5
+        # Shepard volumes: their content is conserved as well (it is not the mass: a particle on the wall gets a whole cell)
+        pgs = full_grid(true; volumes = ShepardVolumes())
+        tss = GeneralRKTimeStepper(eq_f, scheme(8, wall_faces(RusanovFlux(), eq_f, pgs)), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        ms = content(pgs)
+        advance!((t, d) -> tss(eq_f, pgs, t, d), 1.0, dt)
+        @test abs(content(pgs) / ms - 1) < 1e-12
+    end
+
+    @testset "The block pipeline gives the standard run; MOOD's partial passes keep the content" begin
+        function both(mood_f, mood_b; tend = 1.0)
+            pg_f = full_grid(true)
+            ts_f = GeneralRKTimeStepper(eq_f, scheme(8, wall_faces(RusanovFlux(), eq_f, pg_f)), mood_f, (), RK3_SSP_Tableau(Float64))
+            pg_b = grid(2, true)
+            bs = BlockState(eq_b, pg_b)
+            set_block_states!((x, b) -> State{2, Float64}(ic(x[1], 2b - 1), ic(x[1], 2b)), bs, pg_b)
+            wb = wall_faces(RusanovFlux(), eq_b, pg_b)
+            ts_b = BlockTimeStepper(eq_b, scheme(2, wb), mood_b, (), RK3_SSP_Tableau(Float64))
+            mf, mb = content(pg_f), content(pg_b, bs)
+            advance!((t, d) -> (ts_f(eq_f, pg_f, t, d); ts_b(eq_b, pg_b, bs, t, d)), tend, dt)
+            return block_vs_full(bs, view(pg_f.rhos, 1:pg_f.meta.N)), content(pg_f) / mf - 1, content(pg_b, bs) / mb - 1, ts_f, ts_b
+        end
+        dev, cf, cb, _, _ = both(MOOD(NoMOOD()), MOOD(NoMOOD()))
+        @test dev < 1e-12 && abs(cf) < 1e-12 && abs(cb) < 1e-12
+        # MOOD lowers orders next to the pulse and the walls: the fluxes of the dirty particles are recomputed, the
+        # factors of the others corrected by the difference
+        dev, cf, cb, ts_f, ts_b = both(MOOD(EPD1(), MOODu1(1e-3)), MOOD(EPD1(), MOODu1(1e-3)))
+        @test any(mood_flags(ts_f)) && mood_flags(ts_b) == mood_flags(ts_f)
+        @test dev < 1e-12 && abs(cf) < 1e-12 && abs(cb) < 1e-12
+    end
+
+    @testset "The KernelAbstractions CPU backend runs the same kernels" begin
+        function run(backend)
+            set_backend!(backend)
+            try
+                pg = full_grid(true)
+                ts = GeneralRKTimeStepper(eq_f, scheme(8, wall_faces(RusanovFlux(), eq_f, pg)), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+                m = content(pg)
+                advance!((t, d) -> ts(eq_f, pg, t, d), 0.3, dt)
+                return [pg.rhos[i] for i in 1:pg.meta.N], content(pg) / m - 1
+            finally
+                set_backend!(PolyesterBackend())
+            end
+        end
+        up, cp = run(PolyesterBackend())
+        uk, ck = run(KABackend(HyperCloudCore.KA.CPU()))
+        @test maximum(maximum(abs.(a - b)) for (a, b) in zip(up, uk)) < 1e-12
+        @test abs(cp) < 1e-12 && abs(ck) < 1e-12
+    end
+
+    @testset "Scope: static walls" begin
+        moving = Cuboid((-1.0,), (1.0,)) - Moving(Tagged(Cuboid((0.8,), (2.0,)), 2), translating((-0.1,)))
+        geom = GeometricDomain(moving; bc_map = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true)), 2 => MirrorBC(EmitWall(true))),
+                               mins = (-1.0,), maxs = (1.0,))
+        pgm = ParticleGrid(geom, (dx,), ExponentialWeightFunction(1.0, 2.5dx), 8)
+        @test_throws ArgumentError wall_faces(RusanovFlux(), eq_f, pgm)
+        # (a moving grid: the frame's branch of the flux pass leaves the pairs as they are, and the faces refuse the grid)
+        pgl = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bc(true)), (dx,), ExponentialWeightFunction(1.0, 2.5dx), 8;
+                           mover = LagrangianMover())
+        @test_throws ArgumentError wall_faces(RusanovFlux(), eq_f, pgl)
+    end
+end

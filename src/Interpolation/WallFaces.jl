@@ -136,11 +136,12 @@ and about 1 at most on the orifice of the mixture study); what the bounds cut is
 Static walls only: a region with moving pieces is refused.
 """
 struct WallFaces{F <: NumericalFluxFunction, EMIT, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P},
-                 VU <: AbstractVector{UInt8}, VH <: AbstractVector, VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, H} <: NumericalFluxFunction
+                 VU <: AbstractVector{UInt8}, VH <: AbstractVector, VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, VD <: AbstractVector, H} <: NumericalFluxFunction
     inner::F
     closing::VB          # per boundary tag
     faces::VP            # per boundary tag
     role::VU             # per particle: 0, 1 (band), 2 (layer)
+    rev::VD              # per neighbour slot of a band particle: σ and the partner's face vector 2 V_j c_ji (σ = 0: the slot does not count)
     half::VH             # block pipeline: the half fluxes of the layer particles (reduced over the blocks before the flux pass)
     slot::VS             # block pipeline: the residual of the block of a launch slot (per slot and particle)
     resid::VR            # r_q
@@ -152,21 +153,21 @@ struct WallFaces{F <: NumericalFluxFunction, EMIT, P, L, T, VB <: AbstractVector
     first::Int           # block pipeline: the block whose flux pass stores `out` (the first block of the state's range)
     host::H
 end
-WallFaces{F, EMIT}(inner::F, closing::VB, faces::VP, role::VU, half::VH, slot::VS, resid::VR, out, zz, r2, mu, cap::T, first::Int, host::H) where
-    {F, EMIT, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P}, VU <: AbstractVector{UInt8}, VH, VS <: AbstractVector{T},
+WallFaces{F, EMIT}(inner::F, closing::VB, faces::VP, role::VU, rev::VD, half::VH, slot::VS, resid::VR, out, zz, r2, mu, cap::T, first::Int, host::H) where
+    {F, EMIT, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P}, VU <: AbstractVector{UInt8}, VD, VH, VS <: AbstractVector{T},
      VR <: AbstractVector{SVector{L, T}}, H} =
-    WallFaces{F, EMIT, P, L, T, VB, VP, VU, VH, VS, VR, H}(inner, closing, faces, role, half, slot, resid, out, zz, r2, mu, cap, first, host)
+    WallFaces{F, EMIT, P, L, T, VB, VP, VU, VH, VS, VR, VD, H}(inner, closing, faces, role, rev, half, slot, resid, out, zz, r2, mu, cap, first, host)
 
 # The same faces in the emission mode: the flux pass then gives the emitted part of the closed pairs, scaled by `mu`
 _emission(w::WallFaces{F}) where {F} =
-    WallFaces{F, true}(w.inner, w.closing, w.faces, w.role, w.half, w.slot, w.resid, w.out, w.zz, w.r2, w.mu, w.cap, w.first, w.host)
+    WallFaces{F, true}(w.inner, w.closing, w.faces, w.role, w.rev, w.half, w.slot, w.resid, w.out, w.zz, w.r2, w.mu, w.cap, w.first, w.host)
 
 Adapt.adapt_structure(to, w::WallFaces{F, EMIT}) where {F, EMIT} =
-    WallFaces{F, EMIT}(w.inner, adapt(to, w.closing), adapt(to, w.faces), adapt(to, w.role), adapt(to, w.half), adapt(to, w.slot),
+    WallFaces{F, EMIT}(w.inner, adapt(to, w.closing), adapt(to, w.faces), adapt(to, w.role), adapt(to, w.rev), adapt(to, w.half), adapt(to, w.slot),
                        adapt(to, w.resid), adapt(to, w.out), adapt(to, w.zz), adapt(to, w.r2), adapt(to, w.mu), w.cap, w.first, nothing)
 # (the faces of a launch slot of the block pipeline: the slot's residual array, see `_slot_view` of the scheme)
 @inline _slot_view(w::WallFaces{F, EMIT}, off::Int, len::Int) where {F, EMIT} =
-    WallFaces{F, EMIT}(w.inner, w.closing, w.faces, w.role, w.half, (@inbounds view(w.slot, (off + 1):(off + len))), w.resid, w.out, w.zz, w.r2, w.mu,
+    WallFaces{F, EMIT}(w.inner, w.closing, w.faces, w.role, w.rev, w.half, (@inbounds view(w.slot, (off + 1):(off + len))), w.resid, w.out, w.zz, w.r2, w.mu,
                        w.cap, w.first, w.host)
 
 # The flux itself is the wrapped one
@@ -187,8 +188,8 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     tags = sort!([tag for (tag, bc) in geom.bc_map if closes_wall_pairs(bc)])
     isempty(tags) && return flux
     flux isa WallFaces && throw(ArgumentError("wall_faces: the flux has wall faces already"))
-    has_moving_pieces(geom) &&
-        throw(ArgumentError("wall faces (conditions that close their wall pairs) are not available for moving walls yet"))
+    (has_moving_pieces(geom) || !(pg.mover isa NoGridMover)) &&
+        throw(ArgumentError("wall faces (conditions that close their wall pairs) are not available for moving walls or moving grids yet"))
     faces = [wall_face(_wall_op(geom.bc_map[tag]), eq) for tag in tags]
     P = typeof(first(faces))
     (isbitstype(P) && all(f -> typeof(f) === P, faces)) ||
@@ -201,7 +202,8 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     end
     L = wall_species(eq)::Int
     R = SVector{L, T}
-    return WallFaces{typeof(flux), false}(flux, adapt(AT, closing), adapt(AT, facev), Growable{UInt8}(AT), Growable{typeof(wall_half_zero(eq))}(AT),
+    return WallFaces{typeof(flux), false}(flux, adapt(AT, closing), adapt(AT, facev), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT),
+                                          Growable{typeof(wall_half_zero(eq))}(AT),
                                           Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), T(cap),
                                           first_block, _WallFacesHost(-1, Any[], UInt[], 0, 0, nothing, 0))
 end
@@ -252,8 +254,8 @@ end
 @inline _wall_zero(w::WallFaces{F, false}, eq) where {F} = (zero(eltype(w.resid)), zero(eltype(w.out)))
 @inline _wall_zero(w::WallFaces{F, true}, eq) where {F} = nothing
 
-@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, wall_i, c, dir, F_num, dw) = acc
-@inline function _wall_accumulate(w::WallFaces{F, false}, acc, eq, pg, i, j, wall_i, c::Space{D, T}, dir, F_num, dw) where {F, D, T}
+@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, k, wall_i, c, dir, F_num) = acc
+@inline function _wall_accumulate(w::WallFaces{F, false}, acc, eq, pg, i, j, k, wall_i, c::Space{D, T}, dir, F_num) where {F, D, T}
     role, _, half = wall_i
     role == 0x00 && return acc
     r, out = acc
@@ -261,20 +263,32 @@ end
         tag = _closing_tag(w, pg, j)
         tag == 0 || (out += wall_pair_outflow(w.faces[tag], _unblock(eq), half, c, dir))
     else
-        kji = _reverse_slot(pg.neighbor.indices, pg.neighbor.ranges, j, i)
-        if kji != 0
-            V = pg.core.volumes
-            d = T(2) * (V[i] * c + V[j] * dw[kji])                 # the pair's defect S_ij + S_ji
-            σ = w.role[j] == 0x00 ? one(T) : T(0.5)                # (the pair of two band particles is counted from both sides)
+        rv = w.rev[k]                                               # (σ, 2 V_j c_ji): geometry, see `_wall_rev_body!`
+        σ = rv[1]
+        if σ > zero(T)
+            Vi = pg.core.volumes[i]
             for a in 1:D
-                r += (σ * d[a]) * wall_mass(eq, F_num[a])
+                r += (σ * (T(2) * Vi * c[a] + rv[a + 1])) * wall_mass(eq, F_num[a])      # the pair's defect S_ij + S_ji
             end
         end
     end
     return (r, out)
 end
+# Whether the slot is skipped by the flux pass: in the emission mode every slot but those of the ghosts of a closing wall
+@inline _wall_skips(::NumericalFluxFunction, pg, j) = false
+@inline _wall_skips(w::WallFaces{F, true}, pg, j) where {F} = _closing_tag(w, pg, j) == 0
 
 @inline _wall_store!(::NumericalFluxFunction, eq, i, acc) = nothing
+
+# In a moving frame the pairs are not closed: `wall_faces` refuses a moving grid, but the kernels of a static run
+# compile the frame's branch of the flux pass as well
+const _WallFrame = Union{ALEFrame, LagrangianFrame}
+@inline _wall_particle(w::WallFaces, eq::_WallFrame, pg, U, i) = nothing
+@inline _wall_zero(w::WallFaces{F, false}, eq::_WallFrame) where {F} = nothing
+@inline _wall_states(w::WallFaces{F, false}, eq, pg, U, i, j, ::Nothing, fij, fji, c, dir) where {F} = (fij, fji)
+@inline _wall_states(w::WallFaces{F, true}, eq, pg, U, i, j, ::Nothing, fij, fji, c, dir) where {F} = (fij, fji)
+@inline _wall_accumulate(w::WallFaces{F, false}, acc, eq, pg, i, j, k, ::Nothing, c::Space{D, T}, dir, F_num) where {F, D, T} = acc
+@inline _wall_store!(w::WallFaces{F, false}, eq, i, ::Nothing) where {F} = nothing
 @inline function _wall_store!(w::WallFaces{F, false}, eq, i, acc) where {F}
     @inbounds w.resid[i] = acc[1]
     @inbounds w.out[i]   = acc[2]
@@ -286,24 +300,43 @@ end
 # -------------------------------------------------------------------------
 _scheme_flux(::Any) = nothing
 
-# Sizes the per-particle arrays and classifies the particles; called before a flux pass (`prepare_geometry!`)
-_prepare_wall_faces!(::Any, pg) = nothing
-function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid)
+# Sizes the per-particle arrays, classifies the particles and tabulates the partners' face vectors of the band's slots
+# (geometry: once per cloud); called before a flux pass (`prepare_geometry!`, after the scheme's slot weights `dw`)
+_prepare_wall_faces!(::Any, pg, dw) = nothing
+function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
     N = pg.meta.N
     host = w.host
     (host.version == pg.meta.geometry_version && length(w.role) >= N) && return nothing
     for a in (w.role, w.half, w.resid, w.out, w.zz, w.r2, w.mu)
         ensure_capacity!(a, N)
     end
+    ensure_capacity!(w.rev, length(pg.neighbor.indices))
     backend = get_backend()
     args = (w.role, w.closing, pg.core.is_boundary, pg.core.tags, pg.neighbor.indices, pg.neighbor.ranges)
     foreach_particle(_wall_layer_body!, backend, N, args)
     foreach_particle(_wall_band_body!, backend, N, args)
+    foreach_particle(_wall_rev_body!, backend, N, (w.rev, w.role, pg.core.is_boundary, pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
     fill!(view(parent(w.resid), 1:N), zero(eltype(w.resid))); fill!(view(parent(w.out), 1:N), zero(eltype(w.out)))
     fill!(view(parent(w.mu), 1:N), zero(eltype(w.mu)))
     empty!(host.applied); empty!(host.keys)
     host.version = pg.meta.geometry_version
     host.layer = nothing
+    return nothing
+end
+# (σ, 2 V_j c_ji) of every interior slot of a band particle: σ = ½ for the pair of two band particles, which both of them
+# count, 1 at the band's edge, 0 where the slot does not count (a ghost, a one-sided pair). The partner's weight is its
+# cached full-order one (a partner at a reduced order leaves the pair slightly off, as in the Lagrangian frame).
+@inline function _wall_rev_body!(p, rev::AbstractVector{SVector{N1, T}}, role, is_boundary, V, indices, ranges, dw) where {N1, T}
+    @inbounds begin
+        role[p] == 0x00 && return nothing
+        for k in ranges[p]
+            j = indices[k]
+            kji = is_boundary[j] ? 0 : _reverse_slot(indices, ranges, j, p)
+            σ = kji == 0 ? zero(T) : role[j] == 0x00 ? one(T) : T(0.5)
+            c = kji == 0 ? zero(eltype(dw)) : (T(2) * V[j]) * dw[kji]
+            rev[k] = SVector{N1, T}(ntuple(a -> a == 1 ? σ : c[a - 1], Val(N1)))
+        end
+    end
     return nothing
 end
 @inline function _wall_layer_body!(p, role, closing, is_boundary, tags, indices, ranges)

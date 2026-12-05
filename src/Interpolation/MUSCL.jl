@@ -188,7 +188,8 @@ function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, p
         update_divergence_weights!(muscl, pg)
         _moment_active(muscl) && update_moment_weights!(muscl, pg)
     end
-    _prepare_wall_faces!(muscl.flux, pg)        # (the roles of the particles next to walls that close their pairs, see `WallFaces`)
+    # (walls that close their pairs, see `WallFaces`: the roles of the particles next to them and the partners' face vectors)
+    _prepare_wall_faces!(muscl.flux, pg, muscl.dweights)
     return nothing
 end
 
@@ -587,6 +588,10 @@ end
     @inbounds for global_idx in nb_slice
         dist_k = dist_all[global_idx]
         j_idx  = nb_indices[global_idx]
+        if _wall_skips(muscl.flux, pg, j_idx)       # (the emission pass of `WallFaces`: only the ghosts of its walls)
+            acc += _consume(how, ib, global_idx, zero(Space{D, T}), zero(Flux{D, M, T}))
+            continue
+        end
         f_j    = U[j_idx]
         grad_j = muscl.gradients[j_idx]
 
@@ -613,7 +618,7 @@ end
 
         f_L, f_R, F_L, F_R = sort_flux(fij, fji, F_ij, F_ji, dir)
         F_num   = muscl.flux(f_L, f_R, F_L, F_R, eq)
-        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, wall_i, w_k, dir, F_num, dw)
+        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, w_k, dir, F_num)
         nc_jump = evaluate_nc_jump(eq, f_L, f_R, dist_k)
 
         dwv = _frame_dw(eq, f_i, fij, fji)                                   # w_ij − w_i (zero outside the Lagrangian frame)
