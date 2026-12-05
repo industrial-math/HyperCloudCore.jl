@@ -126,14 +126,13 @@ end
 
 """
     WallFaces(flux, …) <: NumericalFluxFunction
-    wall_faces(flux, eq, pg; storage = Array, cap = 4) -> flux or WallFaces
 
 The numerical flux `flux` with the pairs of the walls that close their pairs treated as wall faces, and the closure for
-the pair defects next to them (see the comment above). `wall_faces` returns `flux` itself when no condition of the
-grid closes its pairs. The factor `μ` is kept in `[-1, cap]` (a wall emits no less than nothing; `μ` is 0.05 on average
-and about 1 at most on the orifice of the mixture study); what the bounds cut is not handed back.
+the pair defects next to them (see the page "Wall Faces"); built by [`wall_faces`](@ref). The factor `μ` of the closure
+is kept in `[-1, cap]` (a wall emits no less than nothing; `μ` is 0.05 on average and about 1 at most on the orifice of
+the mixture study); what the bounds cut is not handed back.
 
-Static walls only: a region with moving pieces is refused.
+Walls at rest on a static grid: a region with moving pieces and a grid mover are refused.
 """
 struct WallFaces{F <: NumericalFluxFunction, EMIT, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P},
                  VU <: AbstractVector{UInt8}, VH <: AbstractVector, VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, VD <: AbstractVector, H} <: NumericalFluxFunction
@@ -181,6 +180,14 @@ Adapt.adapt_structure(to, w::WallFaces{F, EMIT}) where {F, EMIT} =
 _wall_op(bc::MirrorBC) = bc.op
 _wall_op(bc) = bc
 
+"""
+    wall_faces(flux, eq, pg; storage = Array, cap = 4, first_block = 1) -> NumericalFluxFunction
+
+`flux` with the wall faces of the conditions of `pg` that close their pairs ([`WallFaces`](@ref)), or `flux` itself
+when none does. `eq` is the equation of the run (the block equation in the block pipeline), `storage` the array type
+of the per-particle arrays, `cap` the upper bound of the factor of the closure, `first_block` the first block of
+the state's range in the block pipeline.
+"""
 function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; storage::Type{AT} = Array, cap::Real = 4,
                     first_block::Int = 1) where {D, M, T, AT <: AbstractArray}
     geom = pg.geometry
@@ -318,7 +325,7 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
     foreach_particle(_wall_rev_body!, backend, N, (w.rev, w.role, pg.core.is_boundary, pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
     fill!(view(parent(w.resid), 1:N), zero(eltype(w.resid))); fill!(view(parent(w.out), 1:N), zero(eltype(w.out)))
     fill!(view(parent(w.mu), 1:N), zero(eltype(w.mu)))
-    empty!(host.applied); empty!(host.keys)
+    foreach(g -> fill!(parent(g), zero(eltype(g))), host.applied)     # (the factors the stages' right-hand sides hold: none on a new cloud)
     host.version = pg.meta.geometry_version
     host.layer = nothing
     return nothing
@@ -426,10 +433,9 @@ end
     return nothing
 end
 
-# The array of the factors that the right-hand side `K_E` holds (one per stage array)
-function _wall_applied!(w::WallFaces, K_E, N::Int)
+# The array of the factors that a stage's right-hand side holds, by the stage's key (`_wall_key`)
+function _wall_applied!(w::WallFaces, key::UInt, N::Int)
     host = w.host
-    key = objectid(K_E)
     i = findfirst(==(key), host.keys)
     if i === nothing
         a = Growable(similar(parent(w.mu), 0))
@@ -444,14 +450,19 @@ function _wall_applied!(w::WallFaces, K_E, N::Int)
     return a
 end
 
-# The factors after a flux pass: `w.mu` holds what the emission pass has to apply to the right-hand side `K_E`
-function _wall_factors!(w::WallFaces, pg::ParticleGrid, K_E, dirty, full::Bool)
+# The key of the right-hand side `K_E` among the stage arrays of a stepper: its stage, or the array itself for another one
+function _wall_key(K_stages, K_E)
+    i = findfirst(K -> K === K_E || parent(K) === K_E || K === parent(K_E), K_stages)
+    return i === nothing ? objectid(K_E) : UInt(i)
+end
+# The factors after a flux pass: `w.mu` holds what the emission pass has to apply to the right-hand side with the key `key`
+function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::Bool)
     N = pg.meta.N
     backend = get_backend()
     idx = pg.neighbor.indices; ranges = pg.neighbor.ranges; V = pg.core.volumes
     foreach_particle(_wall_zz_body!, backend, N, (w.zz, w.out, w.role, V, idx, ranges))
     foreach_particle(_wall_handover_body!, backend, N, (w.r2, w.resid, w.out, w.zz, w.role, V, idx, ranges))
-    applied = _wall_applied!(w, K_E, N)
+    applied = _wall_applied!(w, key, N)
     foreach_particle(_wall_mu_body!, backend, N, (w.mu, applied, w.r2, w.zz, w.role, idx, ranges, w.cap, dirty, full))
     w.host.passes += 1
     return nothing
@@ -459,7 +470,7 @@ end
 
 _wall_closure!(::Any, ts, eq, pg, K_E, Y, full::Bool) = nothing
 function _wall_closure!(w::WallFaces{F, false}, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y, full::Bool) where {F, D, M, T}
-    _wall_factors!(w, pg, K_E, ts.work.dirty, full)
+    _wall_factors!(w, pg, _wall_key(ts.K_E_stages, K_E), ts.work.dirty, full)
     interp = _with_flux(ts.divergence_interpolator, _emission(w))
     foreach_particle(_wall_emit_body!, get_backend(), pg.meta.N,
         (eq, Y, K_E, w.role, pg.neighbor.ranges, ts.int_buffer, interp, ts.mood.strategy, pg, zero(State{M, T})))

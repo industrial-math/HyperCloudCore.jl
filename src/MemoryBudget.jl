@@ -51,13 +51,21 @@ slot_buffers(ts::GeneralRKTimeStepper) =
 particle_buffers(w::MLSWeights, ::Bool) = (w.inv_moment, w.ok)
 # The two weight caches of a MUSCL scheme are the same object when the degrees coincide: count it once.
 particle_buffers(m::MUSCL, moving::Bool) = (m.gradients, particle_buffers(m.grad_weights, moving)...,
-    (m.div_weights === m.grad_weights ? () : particle_buffers(m.div_weights, moving))...)
-slot_buffers(m::MUSCL) = _moment_active(m) ? (m.dweights, m.mweights) : (m.dweights,)
+    (m.div_weights === m.grad_weights ? () : particle_buffers(m.div_weights, moving))..., particle_buffers(m.flux, moving)...)
+slot_buffers(m::MUSCL) = (m.dweights, (_moment_active(m) ? (m.mweights,) : ())..., slot_buffers(m.flux)...)
+# Wall faces (the scheme's flux, `WallFaces`): the roles, the residuals and the factors per particle, the partners' face
+# vectors per slot. The factors that every stage's right-hand side holds are made by `_prepare_budget!` of the stepper;
+# the residuals of a launch's blocks are the block stepper's (`_Blocked`).
+particle_buffers(w::WallFaces, ::Bool) = (w.role, w.half, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
+slot_buffers(w::WallFaces) = (w.rev,)
+_wall_budget!(::Any, K_stages) = nothing
+_wall_budget!(w::WallFaces, K_stages) = foreach(i -> _wall_applied!(w, UInt(i), 0), eachindex(K_stages))
 
 # `_prepare_budget!(x, pg)`: makes the buffers of `x` that the run on `pg` will need but that are created lazily (before
 # `memory_estimate` prices and `reserve!` freezes them)
 _prepare_budget!(::Any, pg) = nothing
-_prepare_budget!(ts::GeneralRKTimeStepper, pg) = (_body_scratch!(ts.pde, pg); nothing)
+_prepare_budget!(ts::GeneralRKTimeStepper, pg) =
+    (_body_scratch!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
 
 # The block pipeline: the state arrays are block-major, `nb` elements per particle (`_Blocked`); the positions, volumes,
 # MOOD masks and the source parameters are per particle. With a `MirrorBC` that reduces over the blocks (the kinetic
@@ -65,6 +73,7 @@ _prepare_budget!(ts::GeneralRKTimeStepper, pg) = (_body_scratch!(ts.pde, pg); no
 # the grid's conditions first (a full copy of the state grew outside the reservation at the first wall pass).
 function _prepare_budget!(ts::BlockTimeStepper, pg)
     _body_scratch!(ts.pde, pg)
+    _wall_budget!(_scheme_flux(ts.inner.divergence_interpolator), ts.inner.K_E_stages)
     _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
     for (tag, bc) in pg.geometry.bc_map
         _is_block_wall(bc, ts.pde) && _wall_params!(ts, bc, tag, ts.pde)
@@ -104,6 +113,7 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (isempty(ts.wall_params) ? () : (_Blocked(ts.ghost_scratch, nb), values(ts.wall_params)...))...,
             (length(parent(ts.ghost_scratch_w)) > 0 || ts.ghost_scratch_w.fixed ? (_Blocked(ts.ghost_scratch_w, nb),) : ())...,
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
+            (_scheme_flux(inner.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(inner.divergence_interpolator).slot, nc),) : ())...,
             Iterators.flatten(_scratch_buffers(g) for g in values(ts.ghost_geom))...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end

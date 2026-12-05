@@ -177,6 +177,37 @@ end
         @test abs(cp) < 1e-12 && abs(ck) < 1e-12
     end
 
+    @testset "The memory budget counts the faces' arrays; a reserved run stays inside it" begin
+        # standard pipeline
+        pg = full_grid(true)
+        sc0 = scheme(8, RusanovFlux())
+        w = wall_faces(RusanovFlux(), eq_f, pg)
+        sc = scheme(8, w)
+        ts = GeneralRKTimeStepper(eq_f, sc, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        ts0 = GeneralRKTimeStepper(eq_f, sc0, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        e0 = memory_estimate(pg, ts0, sc0; particles = 1000, slots = 5000)
+        e1 = memory_estimate(pg, ts, sc; particles = 1000, slots = 5000)
+        # role, the half fluxes, five vectors of one number and one factor array per stage; the partners' face vectors per slot
+        @test e1.per_particle - e0.per_particle == 1 + 2 * 8 + 5 * 8 + 3 * 8
+        @test e1.per_slot - e0.per_slot == 2 * 8
+        reserve!(pg, ts, sc; limit = 2 * memory_estimate(pg, ts, sc).bytes)
+        m = content(pg)
+        advance!((t, d) -> ts(eq_f, pg, t, d), 0.2, dt)                     # (a fixed buffer that had to grow throws)
+        @test abs(content(pg) / m - 1) < 1e-12 && w.role.fixed && w.rev.fixed && all(a -> a.fixed, w.host.applied)
+        # block pipeline: the residuals of a launch's blocks as well
+        pg_b = grid(2, true)
+        bs = BlockState(eq_b, pg_b)
+        set_block_states!((x, b) -> State{2, Float64}(ic(x[1], 2b - 1), ic(x[1], 2b)), bs, pg_b)
+        wb = wall_faces(RusanovFlux(), eq_b, pg_b)
+        scb = scheme(2, wb)
+        ts_b = BlockTimeStepper(eq_b, scb, RK3_SSP_Tableau(Float64))
+        eb = memory_estimate(pg_b, ts_b, bs, scb)
+        reserve!(pg_b, ts_b, bs, scb; limit = 2 * eb.bytes)
+        mb = content(pg_b, bs)
+        advance!((t, d) -> ts_b(eq_b, pg_b, bs, t, d), 0.2, dt)
+        @test abs(content(pg_b, bs) / mb - 1) < 1e-12 && wb.slot.fixed
+    end
+
     @testset "Scope: static walls" begin
         moving = Cuboid((-1.0,), (1.0,)) - Moving(Tagged(Cuboid((0.8,), (2.0,)), 2), translating((-0.1,)))
         geom = GeometricDomain(moving; bc_map = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true)), 2 => MirrorBC(EmitWall(true))),

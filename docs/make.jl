@@ -37,6 +37,7 @@ makedocs(
             "Overview"            => "particle_grids/overview.md",
             "Domains"             => "particle_grids/domains.md",
             "Boundary Conditions" => "particle_grids/boundary_conditions.md",
+            "Wall Faces"          => "particle_grids/wall_faces.md",
             "Weight Functions"    => "particle_grids/weights.md",
             "Volumes & Adaptivity" => "particle_grids/volumes.md",
             "Moving Boundaries"   => "particle_grids/moving_boundaries.md",

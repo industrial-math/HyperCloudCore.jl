@@ -1069,7 +1069,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
             (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, inner.work.dirty, full))
     end
     if walls isa WallFaces
-        _wall_factors!(walls, pg, inner.K_E_stages[i], inner.work.dirty, full)
+        _wall_factors!(walls, pg, UInt(i), inner.work.dirty, full)
         layer = _wall_layer_list!(walls, pg)
         emit = _with_flux(interp, _emission(walls))
         for blocks in _launch_chunks(ts, nb)
