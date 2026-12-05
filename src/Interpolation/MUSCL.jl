@@ -112,6 +112,11 @@ end
     _div_idx(Val(D), DIV_ORDER == 0 ? MAX_ORDER : DIV_ORDER)
 
 @inline _extract_order(::MUSCL{D, M, T, B_LEN, MAX_ORDER}) where {D, M, T, B_LEN, MAX_ORDER} = MAX_ORDER
+# The scheme's numerical flux, and the scheme with another one (the same caches: the emission pass of `WallFaces`)
+_scheme_flux(m::MUSCL) = m.flux
+_with_flux(m::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, flux) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
+    MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(m.interpolators, m.limiter, flux, m.gradients, m.grad_weights, m.div_weights, m.dweights,
+                                                m.mweights, m.streamed, m.moment)
 
 function MUSCL(
     ::Type{T}, dimension::Int, M::Int, max_order::Int,
@@ -183,6 +188,8 @@ function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, p
         update_divergence_weights!(muscl, pg)
         _moment_active(muscl) && update_moment_weights!(muscl, pg)
     end
+    # (walls that close their pairs, see `WallFaces`: the roles of the particles next to them and the partners' face vectors)
+    _prepare_wall_faces!(muscl.flux, pg, muscl.dweights)
     return nothing
 end
 
@@ -431,7 +438,7 @@ end
     per_slot = _streamed(muscl) || _pairwise_dissipation(eq)
     div = if per_slot && cached
         _flux_loop(muscl, eq, i, f_i, nb_slice, pg, U, ib, strategy, eff_order_i, CachedWeights())
-    elseif (per_slot || _aligned_dissipation(muscl.flux)) && !cached
+    elseif (per_slot || _per_slot_weights(muscl.flux)) && !cached
         _dispatch_streamed_dynamic(div_idx, Val(_full_div_idx(Val(MAX_ORDER), Val(DIV_ORDER), Val(D))),
                                    muscl, eq, i, f_i, nb_slice, pg, U, ib, strategy, eff_order_i)
     else
@@ -535,7 +542,7 @@ end
 DynamicWeights{q}(chol::C, invL::T) where {q, C, T} = DynamicWeights{q, C, T}(chol, invL)
 
 @inline _slot_weight(::BufferedFlux, muscl::MUSCL{D, M, T}, k, dist_k, pg) where {D, M, T} =
-    _aligned_dissipation(muscl.flux) ? (@inbounds muscl.dweights[k]) : zero(Space{D, T})
+    _per_slot_weights(muscl.flux) ? (@inbounds muscl.dweights[k]) : zero(Space{D, T})
 @inline _slot_weight(::CachedWeights, muscl, k, dist_k, pg) = @inbounds muscl.dweights[k]
 @inline function _slot_weight(dw::DynamicWeights{q}, muscl::MUSCL{D, M, T}, k, dist_k, pg) where {q, D, M, T}
     c = dw.chol \ ((@inbounds get_weights(pg)[k]) * _intercept_basis(Val(q), dist_k * dw.invL))
@@ -573,10 +580,18 @@ end
     isb        = pg.core.is_boundary
     ranges     = pg.neighbor.ranges
     dw         = muscl.dweights
+    # closed wall pairs (`WallFaces`; nothing happens for another flux): what the particle needs for its pairs with the
+    # ghosts of such a wall, and what it accumulates for the closure
+    wall_i     = _wall_particle(muscl.flux, eq, pg, U, i)
+    wall_acc   = _wall_zero(muscl.flux, eq)
 
     @inbounds for global_idx in nb_slice
         dist_k = dist_all[global_idx]
         j_idx  = nb_indices[global_idx]
+        if _wall_skips(muscl.flux, pg, j_idx)       # (the emission pass of `WallFaces`: only the ghosts of its walls)
+            acc += _consume(how, ib, global_idx, zero(Space{D, T}), zero(Flux{D, M, T}))
+            continue
+        end
         f_j    = U[j_idx]
         grad_j = muscl.gradients[j_idx]
 
@@ -592,13 +607,18 @@ end
         fij = f_i + sum(grad_i .* p_interface_i)
         fji = f_j + sum(grad_j .* p_interface_j)
 
+        w_k   = _slot_weight(how, muscl, global_idx, dist_k, pg)
+        below = MAX_ORDER == 1 || eff_order_i < MAX_ORDER || orders[j_idx] < MAX_ORDER   # K = 1: every edge
+        dir   = _dissipation_direction(muscl.flux, w_k, dist_k, below)
+        # (a pair with the ghost of a wall that closes its pairs: the wall's emission on the ghost's side)
+        fij, fji = _wall_states(muscl.flux, eq, pg, U, i, j_idx, wall_i, fij, fji, w_k, dir)
+
         F_ij = flux(eq, fij)
         F_ji = flux(eq, fji)
 
-        w_k   = _slot_weight(how, muscl, global_idx, dist_k, pg)
-        below = MAX_ORDER == 1 || eff_order_i < MAX_ORDER || orders[j_idx] < MAX_ORDER   # K = 1: every edge
-        f_L, f_R, F_L, F_R = sort_flux(fij, fji, F_ij, F_ji, _dissipation_direction(muscl.flux, w_k, dist_k, below))
+        f_L, f_R, F_L, F_R = sort_flux(fij, fji, F_ij, F_ji, dir)
         F_num   = muscl.flux(f_L, f_R, F_L, F_R, eq)
+        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, w_k, dir, F_num)
         nc_jump = evaluate_nc_jump(eq, f_L, f_R, dist_k)
 
         dwv = _frame_dw(eq, f_i, fij, fji)                                   # w_ij − w_i (zero outside the Lagrangian frame)
@@ -627,6 +647,7 @@ end
         end
     end
     _store_volume_rate!(eq, i, acc_w)
+    _wall_store!(muscl.flux, eq, i, wall_acc)
     return acc
 end
 

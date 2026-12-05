@@ -1,0 +1,110 @@
+# Wall Faces
+
+A wall is represented by boundary particles behind it, the ghosts, whose states a [`MirrorBC`](@ref) sets from the mirror image of the interior (see [Boundary Conditions](@ref)). For a wall that has to hold a gas this has a defect that no choice of the ghost state repairs. `WallFaces` treats the pairs with such ghosts differently, and with it the content of a closed vessel stays what it is.
+
+## The mass budget of the scheme
+
+With the face vectors $S_{ij} = 2 V_i c_{ij}$ of the divergence weights (they sum to zero over the stencil of a particle) and no volume for a ghost, the content $\sum_i V_i U_i$ of the interior changes by
+
+```math
+\frac{d}{dt}\sum_i V_i U_i \;=\; -\sum_i \sum_{\text{ghosts } g} S_{ig}\cdot F^*_{ig} \;-\; \sum_{\text{pairs of interior particles}} (S_{ij} + S_{ji})\cdot F^*_{ij}
+```
+
+exactly. A wall holds the mass when both sums vanish for it.
+
+- **The pairs with the ghosts.** A ghost carries one state: the mirror image across its face, and for a kinetic wall an emission that is balanced along the normal of that face at its wall point. The flux through a pair has the pair's own direction and weight. The two do not match anywhere exactly, and next to a corner they have nothing to do with each other: a ghost is also the neighbour of particles on the other face's side, and through such a pair gas is exchanged between the two sides of the corner through the solid. On the orifice of the mixture study (a vessel whose separating wall has an opening) 86 % of the scheme's mass rate went through the 4 % of the ghost pairs whose connecting line crosses another face than the one the ghost mirrors.
+- **The pair defects of the interior.** $S_{ij} + S_{ji}$ vanishes on a lattice with uniform volumes and lives where the volumes vary, which is next to the walls (the volumes of a quadrature are smaller there: half a cell for a particle on the wall).
+
+## What `WallFaces` does
+
+[`wall_faces`](@ref) wraps the scheme's numerical flux when a condition of the grid closes its pairs ([`closes_wall_pairs`](@ref)); otherwise it returns the flux as it is, and nothing changes.
+
+1. **Every pair with a ghost of such a wall is a wall face of its own.** The particle's side of the pair is the particle's own state, the ghost's side the wall's emission with the density that returns what the particle sends through *this* pair ([`wall_pair_state`](@ref), given by the physics package). The mass flux of the pair is zero by construction, whatever the direction of the pair and wherever the ghost sits. The ghost's state enters the fluxes no more; it still enters the gradients of its neighbours and the stencils of the limiter and of MOOD.
+2. **The pair defects next to the wall are handed back through the wall's emission.** With the residual of a band particle $q$ (an interior particle with a layer particle in its stencil; a layer particle has a ghost of a closing wall in its stencil) and what a layer particle $p$ receives from the wall,
+
+   ```math
+   r_q = \mathrm{mass}\Big[\sum_j \sigma_{qj}\,(S_{qj} + S_{jq})\cdot F^*_{qj}\Big], \qquad e_p = 2 V_p \sum_g a_{pg},
+   ```
+
+   ($\sigma = \tfrac12$ inside the band, 1 at its edge; $a_{pg}$ what $p$ sends through its pair with $g$), the emission into $p$ is scaled by $1 + \mu_p$,
+
+   ```math
+   \mu_p = \sum_{q \in \{p\}\cup\,\text{stencil}(p),\ \text{layer}} \frac{\tilde r_q}{Z_q}, \qquad Z_q = \sum_{p' \in \{q\}\cup\,\text{stencil}(q),\ \text{layer}} e_{p'},
+   ```
+
+   where $\tilde r$ are the residuals after the band particles outside the layer have handed theirs to the layer particles of their stencil. So $\sum_p \mu_p e_p = \sum_q r_q$: the layer gets back what the band lost. The pieces of the budget do not vanish particle by particle for a consistent solution (they cancel over the depth of the layer), which is why the factor is spread over the stencil; $\mu$ is kept in $[-1, \text{cap}]$ (a wall emits no less than nothing).
+
+The scaled emission is the scheme's own divergence of the emitted parts, computed by the same flux pass in an emission mode, so it takes the weights the pass took (the cached fit, the dynamic fit of a particle MOOD lowered, the buffered fit). MOOD's partial passes recompute the fluxes of some particles of a stage: the residuals of those are recomputed, the factors of all, and the others get the difference to the factor their right-hand side holds.
+
+**The volumes have to be a quadrature up to the wall.** What is conserved is $\sum V U$ with the grid's volumes. The default [`ShepardVolumes`](@ref) give a particle on a wall a whole cell, and their content is not the mass: in a 1-D tube next to a hot wall it is conserved to round-off while the mass by the trapezoid rule changes by $4.6\cdot10^{-3}$ at 50 particles (and by $6.9\cdot10^{-5}$ with MLS volumes). Use [`MLSVolumes`](@ref) (`:volumes => :mls` in the `Grid` namespace).
+
+## What was measured
+
+With HyperCloud's BGK models and `diffuse_wall(…; conservative = true)`; MLS volumes.
+
+**A tube between a cold and a hot diffuse wall** (1-D, MUSCL2, ARS222, no limiter; the mass by the trapezoid rule, the temperature at the hot wall, which tends to about 1.905):
+
+| particles | 50 | 100 | 200 | 400 |
+|:--|:--|:--|:--|:--|
+| mass change, mirrored ghosts | $+6.97\cdot10^{-3}$ | $+3.60\cdot10^{-3}$ | $+1.89\cdot10^{-3}$ | $+9.8\cdot10^{-4}$ |
+| mass change, wall faces | $-6.9\cdot10^{-5}$ | $-2.1\cdot10^{-5}$ | $-6.4\cdot10^{-6}$ | $-1.9\cdot10^{-6}$ |
+| wall temperature, mirrored ghosts | 1.823 | 1.850 | 1.869 | 1.881 |
+| wall temperature, wall faces | 1.861 | 1.874 | 1.883 | 1.889 |
+
+First order becomes second, in the standard and in the block pipeline alike ($\sum V U$ itself is constant to round-off), and the wall temperature is closer to its limit at every resolution.
+
+**The orifice vessel of the mixture study** (2-D, a chamber emptying through an opening into a chamber at $10^{-4}$ of its density, jittered cloud, $\Delta x = 1/55$; the content of the vessel, and what is left in the chamber, whose reference value from a conservative semi-Lagrangian scheme is 0.979 for helium):
+
+| run | walls | content | chamber | error of the argon velocity |
+|:--|:--|:--|:--|:--|
+| single gas, limiter, 83 × 55 particles | mirrored ghosts | −2.01 % | 0.928 | |
+| | wall faces | −0.013 % | 0.959 | |
+| the same on 82 × 55 | mirrored ghosts | +2.82 % | 0.951 | |
+| | wall faces | +0.016 % | 0.956 | |
+| He–Ar mixture (helium), limiter | mirrored ghosts | −2.07 % | 0.931 | 20.2 % |
+| | wall faces | −0.012 % | 0.961 | 20.3 % |
+| mixture, `MOODk`, `EPD1` | mirrored ghosts | −1.36 % | 0.935 | 31.2 % |
+| | wall faces | −0.005 % | 0.959 | 31.3 % |
+| mixture, admissibility alone (`MOODPAD`) | mirrored ghosts | **+4.18 %** | 0.993 | 7.4 % |
+| | wall faces | +0.10 % | 0.963 | 11.1 % |
+
+- The content of the vessel no longer depends on where the cloud puts its particles relative to the walls (one column of particles changed its sign before), and the chamber drains at nearly the same rate on both clouds.
+- The unlimited scheme gained 4 % of helium at the mirrored ghosts, with densities above the initial one; with the wall faces it gains 0.1 %. What a criterion that leaves the wall layer alone is worth can only be measured on such a wall.
+- Runs without a limiter keep the content to $10^{-3}$ rather than $10^{-4}$, and their temperature still undershoots at trace densities next to a wall that faces the vacuum: that is the scheme's, not the wall's.
+- Cost: the limiter run of the mixture takes 35 % longer at this resolution, where a quarter of the particles are layer particles (the wall's Maxwellian is evaluated for every pair and block, and the emission pass is a second flux pass over the layer). The share of the layer falls with the resolution.
+
+## Scope
+
+Walls at rest on a static grid (a region with moving pieces and a grid mover are refused), MUSCL schemes, the standard and the block pipeline on one device (not yet on a state split over devices). The physics package decides which conditions close their pairs and what a wall emits.
+
+## For a physics package
+
+A condition (the operator of a `MirrorBC`) that closes its pairs defines `closes_wall_pairs(op) = true` and [`wall_face`](@ref)`(op, eq)`, a bits value with what the kernels need of the wall. The equation defines the conserved quantities and how a pair is closed; the functions are called in the flux pass, so they must not allocate:
+
+| function | gives |
+|:--|:--|
+| [`wall_species`](@ref)`(eq)` | the number `L` of quantities conserved one by one |
+| [`wall_mass`](@ref)`(eq, U)` | their values for a state (linear), `SVector{L}` |
+| [`wall_half_fluxes`](@ref)`(eq, U)`, `wall_half_zero(eq)` | what the equation needs of a particle's state for its pairs, once per particle |
+| [`wall_pair_state`](@ref)`(face, eq, U_i, half, c, dir)` | the ghost side of a pair with the slot weight `c` and the sorting direction `dir` |
+| [`wall_pair_emission`](@ref)`(face, eq, U_i, half, c, dir, μ)` | its emitted part, scaled per conserved quantity |
+| [`wall_pair_outflow`](@ref)`(face, eq, half, c, dir)` | what the particle sends through the pair |
+
+In the block pipeline `wall_half_fluxes(eq, Y, N, nb, p)` reduces over the blocks of a particle, the pair functions get `BlockOf(eq, b)` and one block of the state, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
+
+## API
+
+```@docs
+WallFaces
+wall_faces
+closes_wall_pairs
+wall_face
+wall_species
+wall_mass
+wall_half_fluxes
+HyperCloudCore.wall_half_zero
+HyperCloudCore.wall_block_species
+wall_pair_state
+wall_pair_emission
+wall_pair_outflow
+```
