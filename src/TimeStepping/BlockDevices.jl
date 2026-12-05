@@ -374,7 +374,7 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
         end
         if inner1.reset_orders_per_stage
             _foreach_part(parts) do pt
-                fill!(view(pt.pg.core.particle_orders, 1:N), max_order)
+                reset_orders!(pt.pg, max_order)
             end
         end
         _devices_rhs!(devs, i, time + bt.c_t[i] * dt, true)
@@ -583,8 +583,7 @@ function _devices_detect_and_drop!(devs::BlockDevices, i::Int, cand_sub::Bool, f
     _foreach_part(parts) do pt
         _mood_reset!(pt.ts.inner.work, N)
         _launch_flag_pass!(pt.ts, eq, pt.pg, i, cand_sub, full, N, pt.bs.nb,
-                           _mood_implicit(pt.ts.inner, i, dt, !isempty(pt.ts.implicit_sources)); scales_ready = scaled,
-                           parts = _mood_implicit_parts(pt.ts.inner, i, dt, !isempty(pt.ts.implicit_sources)))
+                           _mood_implicit_parts(pt.ts.inner, i, dt, !isempty(pt.ts.implicit_sources)); scales_ready = scaled)
     end
     P = admissible_partial_type(eq)
     if P !== nothing

@@ -29,6 +29,7 @@ const MOOD_TRANSPORT          = 0x0400
 const MOOD_RELAXATION         = 0x0800
 const MOOD_UNSPECIFIED        = 0x1000
 const MOOD_ENTROPY            = 0x2000
+const MOOD_AT_BOUNDARY        = 0x4000
 
 """
     mood_reasons() -> NamedTuple
@@ -44,21 +45,22 @@ since the last reset (and over its blocks).
 | `dmp` | `0x0004` | a component left the range of the reference state over the stencil by more than the criterion accepts |
 | `no_tolerance` | `0x0008` | the criterion had no tolerance to apply to that component: `MOODu1`, `MOODu2`; `MOODu3` without a non-advective rate (no equation or step, no gradient cache, a rate of zero: scalar laws, kinetic transport, the block pipeline) away from a jump; `MOODk` where the component is rough |
 | `near_jump` | `0x0010` | `MOODu3`: the stencil is next to a jump of some component (no tolerance) |
-| `rough` | `0x0020` | the component is rough: `MOODu3` (the tolerance is capped), `MOODk` (no tolerance) |
-| `smooth` | `0x0040` | the component is smooth and the violation is beyond its tolerance (`MOODu3`: the rate alone; `MOODk`: the share of the range, the implicit increment, the flat level) |
+| `rough` | `0x0020` | the component is rough: `MOODu3` (the tolerance is capped), `MOODk` (the tolerance of a rough component: none away from a boundary by default) |
+| `smooth` | `0x0040` | the component is smooth and the violation is beyond its tolerance (`MOODu3`: the rate alone; `MOODk`: the share of the range, the implicit part, the flat level) |
 | `extremum_sign` | `0x0080` | the smooth-extremum test failed because the second differences (`MOODu3`, `MOODk`) or curvatures (`MOODu2`) change sign over the stencil |
 | `extremum_ratio` | `0x0100` | it failed because their magnitudes are not comparable among the nearest neighbours (one sign) |
 | `extremum_off` | `0x0200` | no smooth-extremum test: `MOODu1`; `MOODu2` below order 3 or without cached coefficients; `ratio < 0` |
-| `transport` | `0x0400` | the candidate without the implicit increment of its stage violates as well (see `transport` of the fields) |
-| `relaxation` | `0x0800` | it does not: the implicit part of the stage made the violation |
+| `transport` | `0x0400` | a rejected component of the candidate violates without the candidate's implicit terms as well (see `transport` of the fields) |
+| `relaxation` | `0x0800` | a rejected component does not: the implicit part of the candidate made its violation |
 | `unspecified` | `0x1000` | flagged by a criterion that reports no details (`OnlyMOOD`, a criterion of another package) |
 | `entropy` | `0x2000` | the specific entropy of the candidate is below that of its stencil (`MOODsmin`) or changed by more than the criterion accepts (`MOODsprod`); no component is recorded |
+| `at_boundary` | `0x4000` | `MOODk`: the stencil of the particle holds a boundary particle and the component was judged with the tolerance of a wall (`relative_wall`) |
 """
 mood_reasons() = (inadmissible = MOOD_INADMISSIBLE, inadmissible_cross = MOOD_INADMISSIBLE_CROSS, dmp = MOOD_DMP,
                   no_tolerance = MOOD_NO_TOLERANCE, near_jump = MOOD_NEAR_JUMP, rough = MOOD_ROUGH, smooth = MOOD_SMOOTH,
                   extremum_sign = MOOD_EXTREMUM_SIGN, extremum_ratio = MOOD_EXTREMUM_RATIO, extremum_off = MOOD_EXTREMUM_OFF,
                   transport = MOOD_TRANSPORT, relaxation = MOOD_RELAXATION, unspecified = MOOD_UNSPECIFIED,
-                  entropy = MOOD_ENTROPY)
+                  entropy = MOOD_ENTROPY, at_boundary = MOOD_AT_BOUNDARY)
 
 """
     mood_reason_names(mask::Integer) -> Vector{Symbol}
@@ -80,26 +82,31 @@ struct MOODEvent{M, T}
     tolerance::T
     threshold::T                     # what a violation has to exceed to count at all (δ, round-off)
     rejected::NTuple{M, Bool}
+    los::NTuple{M, T}                # the bounds of every rejected component (zero for the others)
+    his::NTuple{M, T}
 end
 @inline _new_event(::Nothing, ::State) = nothing
 @inline _new_event(rec, ::State{M, T}) where {M, T} =
-    MOODEvent{M, T}(0x0000, Int32(0), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), ntuple(_ -> false, Val(M)))
+    MOODEvent{M, T}(0x0000, Int32(0), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), ntuple(_ -> false, Val(M)),
+                    ntuple(_ -> zero(T), Val(M)), ntuple(_ -> zero(T), Val(M)))
 
 # Component `m` is rejected for the reasons `bits`. The worst one is kept: the largest v / (hi − lo), compared without
 # the division (a range of zero is the largest).
 @inline _note(::Nothing, m, bits, v, lo, hi, scale, tol, thr) = nothing
 @inline function _note(ev::MOODEvent{M, T}, m::Int, bits::UInt16, v::T, lo::T, hi::T, scale::T, tol::T, thr::T) where {M, T}
-    old = ev.rejected
+    old, olo, ohi = ev.rejected, ev.los, ev.his
     rejected = ntuple(j -> (j == m) | old[j], Val(M))
+    los = ntuple(j -> j == m ? lo : olo[j], Val(M))
+    his = ntuple(j -> j == m ? hi : ohi[j], Val(M))
     if ev.component == 0 || v * (ev.hi - ev.lo) > ev.violation * (hi - lo)
-        return MOODEvent{M, T}(ev.reasons | bits, Int32(m), v, lo, hi, scale, tol, thr, rejected)
+        return MOODEvent{M, T}(ev.reasons | bits, Int32(m), v, lo, hi, scale, tol, thr, rejected, los, his)
     end
-    return MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, rejected)
+    return MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, rejected, los, his)
 end
 # A reason that belongs to no component
 @inline _note_reason(::Nothing, bits) = nothing
 @inline _note_reason(ev::MOODEvent{M, T}, bits::UInt16) where {M, T} =
-    MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, ev.rejected)
+    MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, ev.rejected, ev.los, ev.his)
 
 """
     MOODDiagnostics{T}
@@ -115,11 +122,11 @@ Recorded by the flag pass, per particle and block, for every rejected candidate:
 - the number of rejections and the reasons ([`mood_reasons`](@ref));
 - of the worst rejection (the largest violation relative to the range of the component over the stencil): the
   component, the violation `v = max(U* − max, min − U*)`, the range `max − min`, the scale of the component and the
-  tolerance the criterion applied, and `transport`: the violation of the candidate without the implicit increment of
-  its stage, `U* − Δt a_ii K_I` (the state the implicit solve started from; for the final combination of a tableau
-  whose last stage is the solution, that stage's; `NaN` where the candidate has no such part). It tells a violation
-  that the transport made from one that the implicit source made, e.g. the relaxation of a kinetic model. With several
-  implicit sources in the standard stepper `K_I` is evaluated at the stage state, so the split is approximate;
+  tolerance the criterion applied, and `transport`: the violation of the candidate without its implicit terms,
+  `U* − Δt Σ_j a_ij K_I,j` (for the final combination `Σ_j b_j K_I,j`; `NaN` where the candidate has none). It tells a
+  violation that the transport made from one that the implicit source made, e.g. the relaxation of a kinetic model.
+  With several implicit sources in the standard stepper `K_I` is evaluated at the stage state, so the split is
+  approximate;
 - the number of rejections per component.
 
 Recorded by the drop pass, per particle: the order decrements (`drops`) and the rejections at order 1, where there
@@ -210,8 +217,8 @@ function reset_mood_diagnostics!(d::MOODDiagnostics{T}) where {T}
 end
 
 # --- the record: what the flag kernel writes into ----------------------------------------------------------------
-# The arrays of the container (of one block, in the block pipeline: `_block_arg` below), and the implicit increment of
-# the candidate's stage with its coefficient (`nothing`: the candidate has none)
+# The arrays of the container (of one block, in the block pipeline: `_block_arg` below), and the implicit terms of the
+# candidate: the implicit sources of the stages with their coefficients (`nothing`: the candidate has none)
 struct MOODRecord{AI, AR, AT, K, C}
     rejections::AI
     reasons::AR
@@ -232,25 +239,27 @@ Adapt.adapt_structure(to, r::MOODRecord) = MOODRecord(
     adapt(to, r.scale), adapt(to, r.tolerance), adapt(to, r.transport), adapt(to, r.components), adapt(to, r.implicit),
     r.coefficient, r.N, r.W)
 
-# `implicit`: `nothing` or `(K, coefficient)` with the block-major array of the implicit increments
-_mood_record(::Nothing, implicit) = nothing
-function _mood_record(d::MOODDiagnostics{T}, implicit) where {T}
-    K, c = implicit === nothing ? (nothing, zero(T)) : (parent(implicit[1]), T(implicit[2]))
+# `parts`: `nothing` or `(K_j, c_j)` with the block-major arrays of the implicit sources of the stages and their
+# coefficients in the candidate (`_mood_implicit_parts`)
+_mood_record(::Nothing, parts) = nothing
+function _mood_record(d::MOODDiagnostics{T}, parts) where {T}
+    K, c = parts === nothing ? (nothing, nothing) : (map(parent, parts[1]), parts[2])
     return MOODRecord(parent(d.rejections), parent(d.reasons), parent(d.component), parent(d.violation), parent(d.range),
                       parent(d.scale), parent(d.tolerance), parent(d.transport), parent(d.components), K, c, d.N[], d.W)
 end
 # Block `b` of a launch over (particle, block) pairs sees its part of every array
 @inline _block_part(a, b, n) = @inbounds view(a, ((b - 1) * n + 1):(b * n))
 @inline _block_part(::Nothing, b, n) = nothing
+@inline _block_part(a::Tuple, b, n) = map(x -> _block_part(x, b, n), a)
 @inline _block_arg(r::MOODRecord, b, c, N, off) = MOODRecord(
     _block_part(r.rejections, b, N), _block_part(r.reasons, b, N), _block_part(r.component, b, N), _block_part(r.violation, b, N),
     _block_part(r.range, b, N), _block_part(r.scale, b, N), _block_part(r.tolerance, b, N), _block_part(r.transport, b, N),
     _block_part(r.components, b, N * r.W), _block_part(r.implicit, b, N), r.coefficient, r.N, r.W)
 
-# The violation of component `m` of the candidate without the implicit increment of its stage (NaN: none)
-@inline _transport_violation(::Nothing, coefficient, p, m, cand::State{M, T}, lo, hi) where {M, T} = T(NaN)
-@inline function _transport_violation(K, coefficient, p, m, cand::State{M, T}, lo, hi) where {M, T}
-    x = @inbounds cand[m] - coefficient * K[p][m]
+# The violation of component `m` of the candidate without its implicit terms (NaN: it has none)
+@inline _transport_violation(::Nothing, coefficients, p, m, cand::State{M, T}, lo, hi) where {M, T} = T(NaN)
+@inline function _transport_violation(Ks::Tuple, coefficients, p, m, cand::State{M, T}, lo, hi) where {M, T}
+    x = @inbounds cand[m] - _implicit_sum(zero(cand), p, Ks, coefficients)[m]
     return max(x - hi, lo - x, zero(T))
 end
 
@@ -264,7 +273,15 @@ end
         if ev.component != 0
             m  = Int(ev.component)
             tr = _transport_violation(rec.implicit, rec.coefficient, p, m, cand, ev.lo, ev.hi)
-            isnan(tr) || (bits |= tr > ev.threshold ? MOOD_TRANSPORT : MOOD_RELAXATION)
+            # (the two bits for every rejected component, so that the mask of a particle does not depend on how its
+            # state is cut into blocks: the worst component of a block is not the worst of the whole state)
+            if !isnan(tr)
+                for j in 1:M
+                    ev.rejected[j] || continue
+                    tj = _transport_violation(rec.implicit, rec.coefficient, p, j, cand, ev.los[j], ev.his[j])
+                    bits |= tj > ev.threshold ? MOOD_TRANSPORT : MOOD_RELAXATION
+                end
+            end
             rng = ev.hi - ev.lo
             # the worst rejection since the reset: the largest violation relative to the range (as in `_note`)
             if rec.component[p] == 0 || ev.violation * rec.range[p] > rec.violation[p] * rng
