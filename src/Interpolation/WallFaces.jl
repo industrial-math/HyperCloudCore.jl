@@ -118,8 +118,7 @@ mutable struct _WallFacesHost
     version::Int                 # the geometry version the roles belong to
     applied::Vector{Any}         # per stage: the factor μ that the stage's right-hand side holds (same storage as `mu`)
     keys::Vector{UInt}           # the right-hand-side arrays they belong to
-    cut::Int                     # factors cut by the cap, over the run
-    passes::Int
+    passes::Int                  # closures made (a diagnostic)
     layer::Any                   # block pipeline: the list of the layer particles (a `Growable` on the faces' storage)
     nlayer::Int
 end
@@ -212,7 +211,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     return WallFaces{typeof(flux), false}(flux, adapt(AT, closing), adapt(AT, facev), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT),
                                           Growable{typeof(wall_half_zero(eq))}(AT),
                                           Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), T(cap),
-                                          first_block, _WallFacesHost(-1, Any[], UInt[], 0, 0, nothing, 0))
+                                          first_block, _WallFacesHost(-1, Any[], UInt[], 0, nothing, 0))
 end
 
 # -------------------------------------------------------------------------
