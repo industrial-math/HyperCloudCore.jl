@@ -426,7 +426,9 @@ end
 @inline _slot_view(x::Tuple{<:DivergenceInterpolator, Nothing}, off::Int, len::Int) = x[1]
 @inline function _slot_view(x::Tuple{<:MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, <:AbstractVector}, off::Int, len::Int) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}
     m, scratch = x
-    return MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(m.interpolators, m.limiter, m.flux, (@inbounds view(scratch, (off + 1):(off + len))),
+    # (the flux of the slot: wall faces keep a per-particle array per slot, see `WallFaces`; any other flux is passed as it is)
+    return MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(m.interpolators, m.limiter, _slot_view(m.flux, off, len),
+                                                      (@inbounds view(scratch, (off + 1):(off + len))),
                                                       m.grad_weights, m.div_weights, m.dweights, m.mweights, m.streamed, m.moment)
 end
 # The replicated per-particle scratch of a scheme for the blocks of one launch (`blocks_per_launch` copies, on the
@@ -1047,6 +1049,10 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
         list = _tag_list!(ts, pg, -1))
     # (on a device the passes of MUSCL run split: the particles with the cached fit, then the others, see `_CommonPath`)
     split = _split_paths(interp, backend)
+    # walls that close their pairs (`WallFaces`): the half fluxes of the particles next to them before the pass, the
+    # residuals of the blocks after every launch, the closure at the end
+    walls = _scheme_flux(interp)
+    walls isa WallFaces && _wall_before_flux!(walls, eq, pg, parent(inner.Y_stages[i]), nb, _launch_width(ts, nb), inner.work.dirty, full)
     for blocks in _launch_chunks(ts, nb)
         args = (PerBlock(inner.Y_stages[i]), isb, pg.neighbor.ranges, PerSlot(inner.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
                 inner.work.changed, true)
@@ -1059,6 +1065,19 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
                 mover, pg, inner.explicit_sources, inner.work.dirty, full, moving, t_i, zero(State{W, T}), zero(Space{D, T}))
         split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
                 foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
+        walls isa WallFaces && foreach_particle(_wall_gather_body!, backend, N,
+            (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, inner.work.dirty, full))
+    end
+    if walls isa WallFaces
+        _wall_factors!(walls, pg, inner.K_E_stages[i], inner.work.dirty, full)
+        layer = _wall_layer_list!(walls, pg)
+        emit = _with_flux(interp, _emission(walls))
+        for blocks in _launch_chunks(ts, nb)
+            # (the pre-pass is not repeated: the emission pass replaces both interface states of every pair)
+            args = (PerBlockEq(eq, ts.block_table), PerBlock(inner.Y_stages[i]), PerBlock(inner.K_E_stages[i]), walls.role, pg.neighbor.ranges,
+                    PerSlot(inner.int_buffer, stride), PerSlot((emit, ts.grad_scratch), N), inner.mood.strategy, pg, zero(State{W, T}))
+            foreach_block(_wall_emit_body!, backend, N, blocks, args; block_offset = off, list = layer)
+        end
     end
     return nothing
 end
@@ -1332,4 +1351,19 @@ function get_time_step(pg::ParticleGrid{D, W, T}, eq::HyperbolicPDE{D, W, T}, ma
             block_offset = off)
     end
     return minimum(view(buf, 1:(nb * N)); init = T(Inf))
+end
+
+# -------------------------------------------------------------------------
+# Wall faces on blocks (`WallFaces`): what the flux pass of a block reads and stores
+# -------------------------------------------------------------------------
+# The half fluxes of a particle are reduced over its blocks before the flux pass (`_wall_before_flux!`)
+@inline _wall_half(w::WallFaces, eq::BlockOf, i, Ui, role::UInt8) = @inbounds w.half[i]
+@inline _unblock(eq::BlockOf) = eq.eq
+@inline _wall_zero(w::WallFaces{F, false}, eq::BlockOf) where {F} = (zero(eltype(w.slot)), zero(eltype(w.out)))
+# (a block: its residual into the slot's array, gathered per species after the launch; what the particle sends is
+# the same for every block and stored by one of them)
+@inline function _wall_store!(w::WallFaces{F, false}, eq::BlockOf, i, acc) where {F}
+    @inbounds w.slot[i] = acc[1]
+    eq.b == w.first && (@inbounds w.out[i] = acc[2])
+    return nothing
 end

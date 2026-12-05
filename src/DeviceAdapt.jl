@@ -47,7 +47,7 @@ Adapt.adapt_structure(to, w::MLSWeightsView{B, IO, T, L}) where {B, IO, T, L} =
         adapt(to, w.inv_moment), adapt(to, w.ok), w.version, w.invL, w.scales)
 
 Adapt.adapt_structure(to, m::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
-    MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(m.interpolators, m.limiter, m.flux, adapt(to, m.gradients),
+    MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(m.interpolators, m.limiter, adapt(to, m.flux), adapt(to, m.gradients),
                                                 adapt(to, m.grad_weights), adapt(to, m.div_weights), adapt(to, m.dweights),
                                                 adapt(to, m.mweights), m.streamed, m.moment)
 

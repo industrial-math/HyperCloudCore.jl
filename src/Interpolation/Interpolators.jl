@@ -686,6 +686,7 @@ moment matrix (replaces the factorisation in `_mls_divergence`).
 end
 
 include("FluxFunctions.jl")
+include("WallFaces.jl")
 
 include("Central.jl")
 
