@@ -437,8 +437,11 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, ts.mood.strategy, mover, pg,
             ts.explicit_sources, ts.work.dirty, full, moving, t, zero(State{M, T}), zero(Space{D, T}))   # (20 arguments)
     split ? _foreach_particle_paths(_rhs_flux!, backend, N, args, Val(10)) : foreach_particle(_rhs_flux!, backend, N, args)
+    h = _RHS_LAB[]                                   # LAB (not to be committed): a host pass after the flux pass
+    h === nothing || h(ts, eq, pg, K_E, Y, t, full)
     return nothing
 end
+const _RHS_LAB = Ref{Any}(nothing)
 
 # Kernel bodies of the right-hand side (see Backend.jl): the scheme's pre-pass (cached gradients), then the flux pass.
 # Boundary particles take part in the full gather: their reconstruction gradients enter the interface states of
