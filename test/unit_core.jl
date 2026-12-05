@@ -2061,6 +2061,51 @@ end
         @test flags(MOODk(δ; rough = 1e-4, flat = 0), p, S2(U[p][1], hi + 0.01 * (hi - lo))) == true    # (a level below it: rough)
     end
 
+    @testset "A rough component next to a boundary: the share of its range (`relative_wall`)" begin
+        # a jump: the component is rough, and strict away from boundaries
+        set_fields!(x -> x[1] < 0.5 ? 1.0 : 2.0, x -> 1.0)
+        p = nearest((0.5 - dx, 0.5))
+        lo, hi = local_extrema(p, 1)
+        r = hi - lo
+        over(f) = S2(hi + f * r, 1.0)
+        c = MOODk(δ; rough = 1, relative_wall = 0.02)
+        R = mood_reasons()
+        has(bits, names...) = all(nm -> (bits & getproperty(R, nm)) != 0, names)
+        @test c.relative == 0.02 && c.relative_wall == 0.02 && MOODk(δ).relative_wall == 0.0      # (off by default)
+        @test !HyperCloudCore._has_boundary_neighbour(pg, pg.neighbor.ranges[p])
+        @test flags(c, p, over(0.01)) == true
+        @test has(event(c, p, over(0.01))[2].reasons, :rough, :no_tolerance) && !has(event(c, p, over(0.01))[2].reasons, :at_boundary)
+        # with a boundary particle in the stencil the rough component has the wall's share of its range
+        j = pg.neighbor.indices[first(pg.neighbor.ranges[p])]
+        pg.core.is_boundary[j] = true
+        try
+            @test HyperCloudCore._has_boundary_neighbour(pg, pg.neighbor.ranges[p])
+            @test flags(c, p, over(0.01)) == false
+            @test flags(c, p, over(0.03)) == true
+            flagged, ev = event(c, p, over(0.03))
+            @test flagged && has(ev.reasons, :rough, :at_boundary) && !has(ev.reasons, :no_tolerance) && ev.tolerance ≈ 0.02r
+            @test flags(MOODk(δ; rough = 1, relative_wall = 0.05), p, over(0.03)) == false
+            @test flags(MOODk(δ; rough = 1), p, over(0.01)) == true                               # (the default: as away from a boundary)
+            @test has(event(MOODk(δ; rough = 1), p, over(0.01))[2].reasons, :no_tolerance)
+            # the implicit part counts where the share is not zero
+            work = HyperCloudCore.MOODWork(Array; scale = HyperCloudCore.Growable{Float64}(Array))
+            HyperCloudCore.update_size!(work, N)
+            HyperCloudCore._state_scales!(work, U, N, 1)
+            aux = HyperCloudCore._kinetic_aux(work, (([S2(0.5, 0.0) for _ in 1:N],), (0.1,)), pg)   # the implicit part: (0.05, 0)
+            @test flags(c, p, S2(hi + 0.02r + 0.04, 1.0); aux) == false
+            @test flags(c, p, S2(hi + 0.02r + 0.06, 1.0); aux) == true
+            @test flags(MOODk(δ; rough = 1, relative_wall = 0), p, S2(hi + 0.04, 1.0); aux) == true
+        finally
+            pg.core.is_boundary[j] = false
+        end
+        # the builder keys
+        ctx = Dict{Symbol, Any}(:T => Float64, :Grid => pg)
+        k = build_mood_criterion(Val(:K), Dict{Symbol, Any}(:delta_relax => 1e-4, :relative => 0.03), ctx)
+        @test k.relative == 0.03 && k.relative_wall == 0.0
+        k = build_mood_criterion(Val(:K), Dict{Symbol, Any}(:delta_relax => 1e-4, :relative_wall => 0.02), ctx)
+        @test k.relative == 0.02 && k.relative_wall == 0.02
+    end
+
     @testset "The level of roughness follows the scale handed in and the resolution" begin
         # the scales of the flag pass: the largest component of every particle, over the blocks of a block-major array
         work = HyperCloudCore.MOODWork(Array; scale = HyperCloudCore.Growable{Float64}(Array))
@@ -2072,7 +2117,7 @@ end
         HyperCloudCore._state_scales!(work, Y2, N, 2)
         @test parent(work.scale)[1:N] == [10.0 + i for i in 1:N]
         aux = HyperCloudCore._kinetic_aux(work, nothing, pg)
-        @test aux[1] === parent(work.scale) && aux[2] === nothing && aux[3] == 0.0 && aux[4] ≈ level
+        @test aux[1] === parent(work.scale) && aux[2] === nothing && aux[3] === nothing && aux[4] ≈ level
         # the jump of height 1 against a distribution of scale > 10 · N^(3/4): below the level, not rough
         p = nearest((0.5 - dx, 0.5))
         _, hi = local_extrema(p, 1)
@@ -2083,7 +2128,7 @@ end
         @test event(MOODk(δ; rough = 1e-3), p, S2(hi + 1e-3, U[p][2]); aux)[2].scale == 1e3
     end
 
-    @testset "The implicit increment is no transport" begin
+    @testset "The implicit part is no transport" begin
         set_fields!(wave, x -> 1.0)
         p = nearest(c0)
         lo, hi = local_extrema(p, 1)
@@ -2091,9 +2136,13 @@ end
         work = HyperCloudCore.MOODWork(Array; scale = HyperCloudCore.Growable{Float64}(Array))
         HyperCloudCore.update_size!(work, N)
         HyperCloudCore._state_scales!(work, U, N, 1)
-        K   = [S2(-0.3, 0.2) for _ in 1:N]
-        aux = HyperCloudCore._kinetic_aux(work, (K, 0.1), pg)                      # the increment c K = (−0.03, 0.02)
-        @test aux[2] === K && aux[3] == 0.1
+        # the implicit terms of three stages (the second with coefficient zero: not read, whatever it holds):
+        # 0.1 (−0.1, 0.2) + 0.2 (−0.1, 0) = (−0.03, 0.02)
+        Ks  = ([S2(-0.1, 0.2) for _ in 1:N], [S2(NaN, NaN) for _ in 1:N], [S2(-0.1, 0.0) for _ in 1:N])
+        aux = HyperCloudCore._kinetic_aux(work, (Ks, (0.1, 0.0, 0.2)), pg)
+        @test aux[2] === Ks && aux[3] === (0.1, 0.0, 0.2)
+        @test HyperCloudCore._k_increment(aux, p, U[p]) ≈ S2(0.03, 0.02)
+        @test HyperCloudCore._needs_implicit_parts(MOODk(δ)) && HyperCloudCore._needs_scale(MOODk(δ))
         cand = S2(hi + 0.02r + 0.025, 1.0)
         @test flags(MOODk(δ; rough = 1), p, cand; aux) == false                               # within relative · r + |c K|
         @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.02r + 0.035, 1.0); aux) == true
@@ -2169,8 +2218,8 @@ end
         U32  = parent(pg32.rhos)
         w32  = HyperCloudCore.MOODWork(Array; scale = HyperCloudCore.Growable{Float32}(Array))
         HyperCloudCore.update_size!(w32, pg32.meta.N)
-        aux32 = HyperCloudCore._kinetic_aux(w32, (pg32.rhos, 0.1), pg32)
-        @test aux32 isa Tuple{Vector{Float32}, typeof(U32), Float32, Float32}
+        aux32 = HyperCloudCore._kinetic_aux(w32, ((pg32.rhos, pg32.rhos), (0.1f0, 0.2f0)), pg32)
+        @test aux32 isa Tuple{Vector{Float32}, NTuple{2, typeof(U32)}, NTuple{2, Float32}, Float32}
         argt = (typeof(c32), typeof(g32), Int, eltype(U32), typeof(pg32.neighbor.ranges[1]), eltype(U32), typeof(pg32),
                 typeof(U32), typeof(aux32), Nothing, Nothing)
         ci, rt = only(code_typed(HyperCloudCore._k_check, argt))
@@ -2286,7 +2335,7 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         @test ev.component == 1 && ev.violation ≈ 2e-3r && ev.tolerance ≈ 1e-3r && ev.hi - ev.lo ≈ r
         @test event(MOODNAD(1e-5), p, S2(hi + 2e-3r, 101.0))[2].rejected == (true, true)
         @test has(event(MOODNAD(0.0; epsilon = 0), p, S2(hi + 2e-3r, 100.0))[2].reasons, :no_tolerance)
-        @test !HyperCloudCore._needs_scale(MOODNAD()) && !HyperCloudCore._needs_implicit(MOODNAD()) && !HyperCloudCore._reads_gradients(MOODNAD())
+        @test !HyperCloudCore._needs_scale(MOODNAD()) && !HyperCloudCore._needs_implicit_parts(MOODNAD()) && !HyperCloudCore._reads_gradients(MOODNAD())
         # the second pass (eMOOD: α = 1e-3, then 1e-1): the share for a particle that has dropped an order in this step
         two = MOODNAD(0.0; epsilon = 1e-3, epsilon2 = 0.1)
         @test flags(two, p, S2(hi + 2e-3r, 100.0)) == true
@@ -2333,11 +2382,11 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         # around MOODk (its scales through the wrapper), and inside the other wrappers
         HyperCloudCore._state_scales!(work, U, N, 1)
         k    = OnComponents(MOODk(δ; ratio = -1), 1)
-        auxk = HyperCloudCore._check_aux(k, work, U, pg, 1e-3, nothing, nothing)
+        auxk = HyperCloudCore._check_aux(k, work, U, pg, 1e-3, nothing)
         @test auxk[1] === parent(work.scale)
         @test flags(k.criterion, p, second; aux = auxk) == true && flags(k, p, second; aux = auxk) == false
         @test flags(OnComponents(k.criterion, 2), p, second; aux = auxk) == true
-        @test HyperCloudCore._needs_scale(k) && HyperCloudCore._needs_implicit(k) && HyperCloudCore._reads_gradients(k) && !HyperCloudCore._needs_whole_state(k)
+        @test HyperCloudCore._needs_scale(k) && HyperCloudCore._needs_implicit_parts(k) && HyperCloudCore._reads_gradients(k) && !HyperCloudCore._needs_whole_state(k)
         @test HyperCloudCore._needs_whole_state(OnComponents(MOODNAD(; primitive = true), 1))
         @test isbits(BeforeImplicit(ShockOnly(OnComponents(MOODu2(δ; plateau = 0), 1))))
         # what the stepper refuses when it is built: a criterion that does not say which components it rejects, a
@@ -2359,9 +2408,9 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         Ks = ([S2(0.1, 0.0) for _ in 1:N], [S2(7.0, 7.0) for _ in 1:N], [S2(0.1, -0.1) for _ in 1:N])
         cs = (0.1, 0.0, 0.2)
         crit = BeforeImplicit(MOODu1(δ))
-        aux  = HyperCloudCore._check_aux(crit, work, U, pg, 1e-3, nothing, (Ks, cs))
+        aux  = HyperCloudCore._check_aux(crit, work, U, pg, 1e-3, (Ks, cs))
         @test aux === (nothing, Ks, cs)
-        @test HyperCloudCore._check_aux(crit, work, U, pg, 1e-3, nothing, nothing) === (nothing, nothing, nothing)
+        @test HyperCloudCore._check_aux(crit, work, U, pg, 1e-3, nothing) === (nothing, nothing, nothing)
         @test HyperCloudCore._transport_part(aux, p, S2(1.0, 1.0)) ≈ S2(0.97, 1.02)
         @test flags(crit, p, S2(hi + 0.02, 1.0 - 0.02); aux) == false               # the transported state is inside the range
         @test flags(MOODu1(δ), p, S2(hi + 0.02, 1.0 - 0.02)) == true                # the candidate itself is not
@@ -2371,16 +2420,16 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         # without implicit terms (an explicit tableau, the plain functor): the criterion itself
         @test flags(crit, p, S2(hi + 0.02, 1.0); aux = (nothing, nothing, nothing)) == true
         @test flags(crit, p, S2(hi + 0.02, 1.0)) == true && functor(crit, p, S2(hi + 0.02, 1.0)) == true && functor(crit, p, U[p]) == false
-        # around MOODk: its scales and level, no tolerance for the increment (none is left); MOODk with `relax = 1`
-        # accepts what the wrapper accepts when the stage's own increment is all there is
+        # around MOODk: its scales and level, no tolerance for the implicit part (none is left); MOODk with `relax = 1`
+        # accepts what the wrapper accepts
         critk = BeforeImplicit(MOODk(δ; rough = 1))
         HyperCloudCore._state_scales!(work, U, N, 1)
         K1   = [S2(0.3, -0.2) for _ in 1:N]
-        auxk = HyperCloudCore._check_aux(critk, work, U, pg, 1e-3, (K1, 0.1), ((K1,), (0.1,)))
+        auxk = HyperCloudCore._check_aux(critk, work, U, pg, 1e-3, ((K1,), (0.1,)))
         @test auxk[1][1] === parent(work.scale) && auxk[1][2] === nothing && auxk[2] === (K1,) && auxk[3] === (0.1,)
         @test flags(critk, p, S2(hi + 0.03 + 0.015r, 1.0 - 0.02); aux = auxk) == false   # transported: hi + 1.5 % of the range
         @test flags(critk, p, S2(hi + 0.03 + 0.03r, 1.0 - 0.02); aux = auxk) == true
-        kaux = HyperCloudCore._check_aux(MOODk(δ; rough = 1), work, U, pg, 1e-3, (K1, 0.1), nothing)
+        kaux = HyperCloudCore._check_aux(MOODk(δ; rough = 1), work, U, pg, 1e-3, ((K1,), (0.1,)))
         @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.03 + 0.015r, 1.0 - 0.02); aux = kaux) == false
         @test flags(MOODk(δ; rough = 1), p, S2(hi + 0.03 + 0.03r, 1.0 - 0.02); aux = kaux) == true
         # … and more: a candidate inside the range whose transported state is not
@@ -2390,9 +2439,9 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         flagged, ev = event(crit, p, S2(hi + 0.04, 1.0 - 0.02); aux)
         @test flagged && ev.component == 1 && ev.violation ≈ 0.01 && has(ev.reasons, :dmp)
         # the traits: every implicit term instead of the stage's increment, the rest follows the criterion
-        @test HyperCloudCore._needs_implicit_parts(crit) && !HyperCloudCore._needs_implicit(crit) && !HyperCloudCore._needs_scale(crit) && !HyperCloudCore._reads_gradients(crit)
-        @test HyperCloudCore._needs_scale(critk) && HyperCloudCore._reads_gradients(critk) && HyperCloudCore._needs_implicit(MOODk(δ)) && !HyperCloudCore._needs_implicit_parts(MOODk(δ))
-        @test HyperCloudCore._reads_gradients(BeforeImplicit(MOODu2(δ))) && !HyperCloudCore._needs_implicit(MOODu3(δ))
+        @test HyperCloudCore._needs_implicit_parts(crit) && !HyperCloudCore._needs_scale(crit) && !HyperCloudCore._reads_gradients(crit)
+        @test HyperCloudCore._needs_scale(critk) && HyperCloudCore._reads_gradients(critk) && HyperCloudCore._needs_implicit_parts(MOODk(δ))
+        @test HyperCloudCore._reads_gradients(BeforeImplicit(MOODu2(δ))) && !HyperCloudCore._needs_implicit_parts(MOODu3(δ))
         @test HyperCloudCore._needs_implicit_parts(ShockOnly(BeforeImplicit(MOODu1(δ)))) && HyperCloudCore._needs_implicit_parts(OnComponents(BeforeImplicit(MOODu1(δ)), 1))
         @test isbits(critk) && isbits(BeforeImplicit(ShockOnly(MOODNAD())))
 
@@ -2432,6 +2481,12 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
             n_u1, _    = run(MOODu1(1e-11))
             @test n_pre == 0 && top > 2.2                 # (the maximum grew: 2 → 2.27 at t = 0.06)
             @test n_u1 > 0
+            # MOODk's tolerance for the implicit part covers the terms of all stages (the smooth-extremum override
+            # off, the profile smooth to it): no rejection either; without the tolerance the growth is rejected. With
+            # the implicit term of the candidate's own stage alone, the last stage of the IMEX tableaus was.
+            n_k, _  = run(MOODk(1e-11; rough = 100, ratio = -1))
+            n_k0, _ = run(MOODk(1e-11; rough = 100, ratio = -1, relax = 0))
+            @test n_k == 0 && n_k0 > 0
         end
     end
 
@@ -2460,8 +2515,8 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         @test flags(ShockOnly(OnComponents(MOODu1(1e-12), 1)), p, cand; eq) == true
         @test flags(ShockOnly(OnComponents(MOODu1(1e-12), 2)), p, cand; eq) == false
         @test_throws ArgumentError functor(crit, p, cand)
-        @test HyperCloudCore._reads_gradients(crit) && HyperCloudCore._needs_whole_state(crit) && !HyperCloudCore._needs_implicit(crit)
-        @test HyperCloudCore._check_aux(ShockOnly(MOODu2(1e-12; plateau = 0)), work, U, pg, 1e-3, nothing, nothing) === nothing   # (its criterion's)
+        @test HyperCloudCore._reads_gradients(crit) && HyperCloudCore._needs_whole_state(crit) && !HyperCloudCore._needs_implicit_parts(crit)
+        @test HyperCloudCore._check_aux(ShockOnly(MOODu2(1e-12; plateau = 0)), work, U, pg, 1e-3, nothing) === nothing   # (its criterion's)
         # what the stepper refuses when it is built
         @test_throws ArgumentError GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), ShockOnly(MOODu1(1e-6))), RK2_SSP_Tableau(Float64))   # no sensor
         iso = IsothermalEuler(1.0)
@@ -2484,7 +2539,7 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         @test flagged && ev.reasons == R.entropy && ev.component == 0
         # the production indicator of eMOOD: the change of the particle's own entropy, times the mean spacing h̄ (the
         # paper's recommendation), by itself, or over h̄ (its eq. 12)
-        h = HyperCloudCore._check_aux(MOODsprod(1.0), work, U, pg, 1e-3, nothing, nothing)
+        h = HyperCloudCore._check_aux(MOODsprod(1.0), work, U, pg, 1e-3, nothing)
         @test h ≈ dx
         up(Δ) = S2(U[p][1] + Δ, 7.0)
         @test MOODsprod(1.0) == MOODsprod(1.0; second = 5, scaling = :times_h) && MOODsprod(1f0) isa MOODsprod{Float32}
@@ -2502,7 +2557,7 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         @test flags(MOODsprod(1.0), p, S2(NaN, 7.0); eq, aux = h) == true
         @test event(MOODsprod(1.0), p, up(1.1 / dx); eq, aux = h)[2].reasons == R.entropy
         # inside the wrapper its spacing travels with it
-        pre = HyperCloudCore._check_aux(BeforeImplicit(MOODsprod(1.0)), work, U, pg, 1e-3, nothing, nothing)
+        pre = HyperCloudCore._check_aux(BeforeImplicit(MOODsprod(1.0)), work, U, pg, 1e-3, nothing)
         @test pre[1] == h && flags(BeforeImplicit(MOODsprod(1.0)), p, up(1.1 / dx); eq, aux = pre) == true
         @test_throws ArgumentError functor(MOODsmin(), p, U[p])
         @test_throws ArgumentError functor(MOODsprod(1.0), p, U[p])

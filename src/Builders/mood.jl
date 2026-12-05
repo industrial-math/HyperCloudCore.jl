@@ -13,7 +13,7 @@ multiplied by the cell volume `prod(context[:Grid].meta.dx)`, so they need the g
 `:U3` also reads `:tolerance` (default `0.3`), `:gate` (default `8`), `:curvature_ratio` (default `0.5`), `:smooth`
 (default `0.05`), `:jump` (default `0.1`) and `:noise` (default `1e-3`), see [`MOODu3`](@ref).
 `:K` also reads `:relative` (default `0.02`), `:relax` (default `1`), `:flat` (default `1e-5`), `:curvature_ratio` (default
-`0.5`), `:smooth` (default `0.05`) and `:rough` (default `4`), see [`MOODk`](@ref).
+`0.5`), `:smooth` (default `0.05`), `:rough` (default `4`) and `:relative_wall` (default `0`), see [`MOODk`](@ref).
 
 Criteria from the literature, for comparisons: `:NAD` ([`MOODNAD`](@ref), the range-relaxed maximum principle; reads
 `:delta0`, default `1e-4`, `:epsilon`, default `1e-3`, `:epsilon2`, default `:epsilon`, and `:primitive`, default
@@ -79,9 +79,11 @@ function build_mood_criterion(::Val{:K}, conf::Dict, context::Dict)
     T  = real_type(context)
     pg = context[:Grid]
     delta_relax = prod(pg.meta.dx) * T(conf[:delta_relax])
-    return MOODk(delta_relax; relative = T(get(conf, :relative, K_RELATIVE_DEFAULT)), relax = T(get(conf, :relax, K_RELAX_DEFAULT)),
+    relative = T(get(conf, :relative, K_RELATIVE_DEFAULT))
+    return MOODk(delta_relax; relative = relative, relax = T(get(conf, :relax, K_RELAX_DEFAULT)),
                  flat = T(get(conf, :flat, K_FLAT_DEFAULT)), ratio = T(get(conf, :curvature_ratio, 0.5)),
-                 smooth = T(get(conf, :smooth, K_SMOOTH_DEFAULT)), rough = T(get(conf, :rough, K_ROUGH_DEFAULT)))
+                 smooth = T(get(conf, :smooth, K_SMOOTH_DEFAULT)), rough = T(get(conf, :rough, K_ROUGH_DEFAULT)),
+                 relative_wall = T(get(conf, :relative_wall, 0)))
 end
 
 function build_mood_criterion(::Val{:NAD}, conf::Dict, context::Dict)
