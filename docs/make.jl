@@ -55,6 +55,8 @@ makedocs(
             "Butcher Tableaus" => "time_integration/tableaus.md",
             "MOOD"             => "time_integration/mood.md",
             "MOOD Criteria from the Literature" => "time_integration/mood_criteria.md",
+            "MOOD at Boundaries" => "time_integration/mood_walls.md",
+            "MOOD Diagnostics"   => "time_integration/mood_diagnostics.md",
             "Moving Grids"     => "time_integration/moving_grids.md",
             "Block States"     => "time_integration/block_state.md",
             "Checkpoints"      => "time_integration/checkpoints.md",
