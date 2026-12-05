@@ -1,0 +1,33 @@
+name: CI
+
+# Tests on Julia 1.12 and the latest release, and the Documenter docs with the AI signoff report at the
+# organisation's aisignoff version (see SETUP.md, "Julia packages").
+on:
+  push:
+    branches: ["main"]
+    tags: ["*"]
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  # cancel intermediate runs of the same pull request
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+permissions:
+  actions: write         # julia-actions/cache removes outdated caches
+  contents: write        # deploydocs pushes to gh-pages
+  statuses: write
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: industrial-math/.github/.github/workflows/julia-ci.yml@main
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+    # with:
+    #   julia-versions: '["1.10", "1.12", "1"]'   # the Julia versions to test (default ["1.12", "1"])
+    #   os: '["ubuntu-latest", "macos-latest"]'   # the runners to test on (default ["ubuntu-latest"])
+    #   xvfb: true                                 # tests and docs need a display (GLMakie)
+    #   docs: false                                # no Documenter docs
+    #   aisignoff-report: false                    # no AI signoff report in the docs
