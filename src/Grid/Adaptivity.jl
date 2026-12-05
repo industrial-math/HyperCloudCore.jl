@@ -1083,10 +1083,13 @@ function _host_chunks(body::F, pg::ParticleGrid, n::Int, args::Tuple) where {F}
     return nothing
 end
 
-# Chunk `c` of `nC` of the local reconstruction of a remap (`_local_reconstruction!`)
-function _reconstruction_chunk!(c, nC, grads, lo, hi, U, loc_idx, n_loc, nb, dfs, scale, vd)
+# Chunk `c` of `nC` of the local reconstruction of a remap (`_local_reconstruction!`), for every state array (`states`
+# is a list of arrays known by their abstract type: one dispatch per array and chunk, the loops behind it)
+function _reconstruction_chunk!(c, nC, grads, lo, hi, states, loc_idx, n_loc, nb, dfs, scale, vd)
     ls = ((c - 1) * n_loc ÷ nC + 1):(c * n_loc ÷ nC)
-    _local_reconstruction!(grads, lo, hi, U, loc_idx, ls, nb, dfs[c], scale, vd)
+    for s in eachindex(states)
+        _local_reconstruction!(grads[s], lo[s], hi[s], states[s], loc_idx, ls, nb, dfs[c], scale, vd)
+    end
     return nothing
 end
 
@@ -1100,23 +1103,23 @@ function _slab_sum(a::Vector{S}, n_w::Int, nq::Int) where {S}
     return out
 end
 function _remap_slab!(q, acc, scr, grid, loc, box, sts)
-    n_w   = acc[4]
-    slab  = ((q - 1) * n_w + 1):(q * n_w)
-    δV, I_old = view(acc[1], slab), view(acc[2], slab)
-    # (the state arrays as tuples: the loop over the points is compiled for their types, behind this barrier)
-    δm    = Tuple(view(a, slab) for a in acc[3])
-    qidx, qd, w_add    = scr[1][q], scr[2][q], scr[3][q]
+    n_w = acc[4]
     pg, geom, t_bnd, wf, R_sq = grid
-    lmap, is_removed, is_fixed, loc_idx, n_loc = loc
+    lmap, is_removed, is_fixed, n_loc = loc
     center, half, hq, nq, ω, added = box
-    states, grads, lo, hi = Tuple(sts[1]), Tuple(sts[2]), Tuple(sts[3]), Tuple(sts[4])
-    _remap_slab_points!(q, δV, I_old, δm, qidx, qd, w_add, pg, geom, t_bnd, wf, R_sq, lmap, is_removed, is_fixed, loc_idx, n_loc,
-                        center, half, hq, nq, ω, added, states, grads, lo, hi)
+    _remap_slab_points!(q, (q - 1) * n_w, acc[1], acc[2], acc[3], scr[1][q], scr[2][q], scr[3][q], scr[4][q], scr[5][q], pg, geom, t_bnd, wf, R_sq,
+                        lmap, is_removed, is_fixed, n_loc, center, half, hq, nq, ω, added, sts[1], sts[2], sts[3], sts[4])
     return nothing
 end
-function _remap_slab_points!(q, δV::AbstractVector{T}, I_old::AbstractVector{T}, δm, qidx::Vector{Int}, qd::Vector{Space{D, T}}, w_add::Vector{T},
-                             pg, geom, t_bnd, wf, R_sq::T, lmap, is_removed, is_fixed, loc_idx, n_loc::Int,
-                             center::Space{D, T}, half::T, hq::T, nq::Int, ω::T, added, states, grads, lo, hi) where {D, T}
+# The state arrays are lists of one concrete type (the states of the local set gathered, their reconstruction data, the
+# slabs' sums), so the loop over them at a point is compiled once, whatever their number. They were tuples up to
+# 0.9.15, with one specialization per number of arrays: a block state of 225 arrays (a kinetic model with 900
+# velocities in blocks of 8) did not get through compilation in half an hour, one of 450 took more than 60 GB.
+function _remap_slab_points!(q, off::Int, δV::AbstractVector{T}, I_old::AbstractVector{T}, δm::Vector{Vector{State{M, T}}}, qidx::Vector{Int}, qd::Vector{Space{D, T}},
+                             w_add::Vector{T}, cidx::Vector{Int}, coef::Vector{T}, pg, geom, t_bnd, wf, R_sq::T, lmap, is_removed, is_fixed,
+                             n_loc::Int, center::Space{D, T}, half::T, hq::T, nq::Int, ω::T, added, U_loc::Vector{Vector{State{M, T}}},
+                             grads::Vector{Vector{SVector{D, State{M, T}}}}, lo::Vector{Vector{State{M, T}}},
+                             hi::Vector{Vector{State{M, T}}}) where {D, M, T}
     L, Li = pg.domain.L_wrap, pg.domain.invL_wrap
     n_add = length(added)
     for J in CartesianIndices(ntuple(_ -> nq, Val(D - 1)))
@@ -1159,16 +1162,40 @@ function _remap_slab_points!(q, δV::AbstractVector{T}, I_old::AbstractVector{T}
         inv_old, inv_new = inv(S_old), inv(S_new)
         lstar = lmap[qidx[jstar]]
 
-        _swept_states!(true, δm, states, grads, lo, hi, δV, I_old, loc_idx, lstar, qd[jstar], qidx, qd, n,
-                       lmap, is_removed, is_fixed, wf, inv_old, inv_new, ω, w_add, n_loc)
+        # The change of every shape function at the point, times the weight of the point: the swept volumes, and the
+        # coefficients of the swept contents (the same for every state array)
+        length(coef) < n + n_add && (resize!(coef, n + n_add); resize!(cidx, n + n_add))
+        nc = 0
+        @inbounds for k in 1:n
+            l = lmap[qidx[k]]
+            (l == 0 || is_removed[l] || is_fixed[l]) && continue
+            wk = wf(sum(abs2, qd[k]))
+            dφ = wk * inv_new - wk * inv_old
+            δV[off + l] += ω * dφ; I_old[off + l] += ω * wk * inv_old
+            nc += 1; cidx[nc] = off + l; coef[nc] = ω * dφ
+        end
+        @inbounds for a in 1:n_add
+            dφ = w_add[a] * inv_new
+            δV[off + n_loc + a] += ω * dφ
+            nc += 1; cidx[nc] = off + n_loc + a; coef[nc] = ω * dφ
+        end
+        # The swept contents of every state array: Ũ(y), the limited linear reconstruction of the nearest old particle
+        # `lstar` (at `d_star = x − y`), times the coefficients
+        d_star = @inbounds qd[jstar]
+        @inbounds for s in eachindex(δm)
+            u_rec = U_loc[s][lstar]
+            g = grads[s][lstar]
+            for d in 1:D
+                u_rec -= d_star[d] * g[d]                   # d_star = x_j − y  ⇒  y − x_j = −d_star
+            end
+            u_rec = math_max.(lo[s][lstar], math_min.(hi[s][lstar], u_rec))
+            δm_s = δm[s]
+            for c in 1:nc
+                δm_s[cidx[c]] += coef[c] * u_rec
+            end
+        end
     end
     return nothing
-end
-# `_swept_point!` for every state array (tuples: no dispatch at the points); the volumes with the first
-@inline _swept_states!(first::Bool, δm::Tuple{}, U::Tuple{}, grads::Tuple{}, lo::Tuple{}, hi::Tuple{}, δV, I_old, rest::Vararg{Any, N}) where {N} = nothing
-@inline function _swept_states!(first::Bool, δm::Tuple, U::Tuple, grads::Tuple, lo::Tuple, hi::Tuple, δV, I_old, rest::Vararg{Any, N}) where {N}
-    _swept_point!(δm[1], δV, I_old, first, U[1], grads[1], lo[1], hi[1], rest...)
-    return _swept_states!(false, Base.tail(δm), Base.tail(U), Base.tail(grads), Base.tail(lo), Base.tail(hi), δV, I_old, rest...)
 end
 
 # The reach `r_ev` of an event (its farthest particle from its centre) and the radius of its local set around the
@@ -1244,9 +1271,9 @@ function _remap_event!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ev:
     nC    = clamp(n_loc ÷ 32, 1, 64)
     dfs   = [State{M, T}[] for _ in 1:nC]               # scratch of one neighbour list per chunk
     nC == 1 && (dfs[1] = df)
-    for s in 1:nS                                       # (`states` is a list of arrays: the loops run behind a barrier)
-        _host_chunks(_reconstruction_chunk!, pg, nC, (nC, grads[s], lo[s], hi[s], states[s], loc_idx, n_loc, nb, dfs, scale, Val(D)))
-    end
+    _host_chunks(_reconstruction_chunk!, pg, nC, (nC, grads, lo, hi, states, loc_idx, n_loc, nb, dfs, scale, Val(D)))
+    # (the states of the local set, gathered behind a barrier: `states[s]` is known by its abstract type only)
+    U_loc = Vector{State{M, T}}[_local_values(states[s], loc_idx, n_loc) for s in 1:nS]
 
     # 3. Quadrature over the box center ± half (the region at `boundary_time`: moving pieces have been swept), in
     #    slabs along the last axis on the threads of the host. Every slab sums into arrays of its own, which are added
@@ -1261,10 +1288,11 @@ function _remap_event!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ev:
     δV_q    = zeros(T, n_w * nq)                        # (slab q: the entries (q - 1) n_w + 1 : q n_w)
     I_old_q = zeros(T, n_w * nq)                        # ∫ φ_old over the box: the share a survivor can lose at most
     δm_q    = [zeros(State{M, T}, n_w * nq) for _ in 1:nS]
-    scr     = ([Vector{Int}(undef, 128) for _ in 1:nq], [Vector{Space{D, T}}(undef, 128) for _ in 1:nq], [zeros(T, n_add) for _ in 1:nq])
+    scr     = ([Vector{Int}(undef, 128) for _ in 1:nq], [Vector{Space{D, T}}(undef, 128) for _ in 1:nq], [zeros(T, n_add) for _ in 1:nq],
+               [Vector{Int}(undef, 128) for _ in 1:nq], [Vector{T}(undef, 128) for _ in 1:nq])
     _host_chunks(_remap_slab!, pg, nq,
-                 ((δV_q, I_old_q, δm_q, n_w), scr, (pg, geom, t_bnd, wf, R_sq), (lmap, is_removed, is_fixed, loc_idx, n_loc),
-                  (ev.center, half, hq, nq, ω, ev.added), (states, grads, lo, hi)))
+                 ((δV_q, I_old_q, δm_q, n_w), scr, (pg, geom, t_bnd, wf, R_sq), (lmap, is_removed, is_fixed, n_loc),
+                  (ev.center, half, hq, nq, ω, ev.added), (U_loc, grads, lo, hi)))
     δV, I_old = _slab_sum(δV_q, n_w, nq), _slab_sum(I_old_q, n_w, nq)
     δm = [_slab_sum(δm_q[s], n_w, nq) for s in 1:nS]
     qidx, qd = scr[1][1], scr[2][1]
@@ -1323,18 +1351,17 @@ function _remap_event!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ev:
     εV = V_before - V_after
     mn = [zeros(State{M, T}, n_loc + n_add) for _ in 1:nS]
     for s in 1:nS
-        # (the states of the local set, gathered behind a barrier: `states[s]` is known by its abstract type only)
-        U_loc = _local_values(states[s], loc_idx, n_loc)
+        U_s = U_loc[s]
         m_before = zero(State{M, T}); m_after = zero(State{M, T})
         @inbounds for l in 1:n_loc
             (is_fixed[l] || is_other[l]) && continue
             j = loc_idx[l]
-            m_before += V[j] * U_loc[l]
+            m_before += V[j] * U_s[l]
         end
         @inbounds for l in 1:n_loc
             (is_removed[l] || is_fixed[l]) && continue
             j = loc_idx[l]
-            mn[s][l] = V[j] * U_loc[l] + fV[l] * δm[s][l]
+            mn[s][l] = V[j] * U_s[l] + fV[l] * δm[s][l]
             m_after += mn[s][l]
         end
         @inbounds for a in 1:n_add
@@ -1438,36 +1465,6 @@ function _local_reconstruction!(grads::AbstractVector{SVector{D, State{M, T}}}, 
 end
 
 _local_values(U::AbstractVector{S}, loc_idx, n_loc::Int) where {S} = S[@inbounds(U[loc_idx[l]]) for l in 1:n_loc]
-
-# The swept contributions of one quadrature point to one state array (`_remap_event!`, step 3): Ũ(y), the limited
-# linear reconstruction of the nearest old particle `lstar` (at `d_star = x − y`), times the change of every shape
-# function at the point; the volumes with the first array (`first`)
-function _swept_point!(δm::AbstractVector{State{M, T}}, δV::AbstractVector{T}, I_old::AbstractVector{T}, first::Bool, U::AbstractVector{State{M, T}},
-                       grads::Vector{SVector{D, State{M, T}}}, lo::Vector{State{M, T}}, hi::Vector{State{M, T}}, loc_idx,
-                       lstar::Int, d_star::Space{D, T}, qidx, qd, n::Int, lmap, is_removed, is_fixed, wf, inv_old::T, inv_new::T,
-                       ω::T, w_add::Vector{T}, n_loc::Int) where {D, M, T}
-    @inbounds begin
-        u_rec = U[loc_idx[lstar]]
-        for d in 1:D
-            u_rec -= d_star[d] * grads[lstar][d]            # d_star = x_j − y  ⇒  y − x_j = −d_star
-        end
-        u_rec = math_max.(lo[lstar], math_min.(hi[lstar], u_rec))
-        for k in 1:n
-            l = lmap[qidx[k]]
-            (l == 0 || is_removed[l] || is_fixed[l]) && continue
-            wk = wf(sum(abs2, qd[k]))
-            dφ = wk * inv_new - wk * inv_old
-            first && (δV[l] += ω * dφ; I_old[l] += ω * wk * inv_old)
-            δm[l] += (ω * dφ) * u_rec
-        end
-        for a in eachindex(w_add)
-            dφ = w_add[a] * inv_new
-            first && (δV[n_loc + a] += ω * dφ)
-            δm[n_loc + a] += (ω * dφ) * u_rec
-        end
-    end
-    return nothing
-end
 
 # The single-state forms (the grid's own state only), as before the state arrays were threaded through
 _remap_event!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ev::_AdaptEvent{D, T}, new_pos::Vector{Space{D, T}},

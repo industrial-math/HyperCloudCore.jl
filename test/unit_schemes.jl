@@ -2102,6 +2102,26 @@ end
         @test seen == 1:7
     end
 
+    @testset "A remap of many state arrays (the blocks of a block state): every array as if alone" begin
+        # The quadrature of a remap loops over the state arrays as lists of one type. They were tuples up to 0.9.15, one
+        # specialization per number of arrays: 100 arrays took a minute to compile, 225 (a kinetic state of 900
+        # velocities in blocks of 8) did not get through in half an hour. 240 arrays here take what one takes.
+        ad_m = ParticleAdaptivity(Float64; exclude_reduced_order = false, volume_estimator = ShepardVolumes())
+        pg1, _ = clustered_cloud_2d()
+        pg2, _ = clustered_cloud_2d()
+        x0 = [State{1, Float64}(2 + cos(π * x[2])) for x in view(pg1.core.positions, 1:pg1.meta.N)]
+        x1 = copy(x0)
+        adapt_particles!(pg1, ad_m, kmax; states = (x1,))
+        xs = [isodd(k) ? copy(x0) : [k * u for u in x0] for k in 1:240]
+        t_many = @elapsed rep = adapt_particles!(pg2, ad_m, kmax; states = Tuple(xs))
+        n = pg1.meta.N
+        @test rep.removed > 0 && rep.inserted > 0 && pg2.meta.N == n
+        @test view(pg2.rhos, 1:n) == view(pg1.rhos, 1:n) && view(pg2.core.volumes, 1:n) == view(pg1.core.volumes, 1:n)
+        @test all(k -> view(xs[k], 1:n) == view(x1, 1:n), 1:2:240)                   # bit for bit the array alone
+        @test all(k -> maximum(abs(a[1] - k * b[1]) for (a, b) in zip(view(xs[k], 1:n), view(x1, 1:n))) < 1e-11 * k, 2:2:240)
+        @test t_many < 90                                                            # (a few seconds; minutes with the tuples)
+    end
+
     @testset "The cloud warning reports the closest pair of the particles that have neighbours" begin
         # a particle without neighbours used to be reported as the closest pair, at -1 / dx spacings
         pg = make_pg_1d(40; mover = LagrangianMover())
