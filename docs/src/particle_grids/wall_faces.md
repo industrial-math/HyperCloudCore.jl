@@ -38,6 +38,18 @@ The scaled emission is the scheme's own divergence of the emitted parts, compute
 
 **The volumes have to be a quadrature up to the wall.** What is conserved is $\sum V U$ with the grid's volumes. The default [`ShepardVolumes`](@ref) give a particle on a wall a whole cell, and their content is not the mass: in a 1-D tube next to a hot wall it is conserved to round-off while the mass by the trapezoid rule changes by $4.6\cdot10^{-3}$ at 50 particles (and by $6.9\cdot10^{-5}$ with MLS volumes). Use [`MLSVolumes`](@ref) (`:volumes => :mls` in the `Grid` namespace).
 
+## Moving walls
+
+The walls may move ([Moving Boundaries](@ref), [Free bodies](@ref)); the interior cloud stays where it is. Three things change for a wall that moves with the velocity $w$:
+
+1. **The pair is closed in the frame of the wall.** What the particle sends *relative to the wall* returns, so the pair carries the flux of the wall's motion, $c \cdot w\,n$ with the density $n$ of the pair's interface states ([`wall_pair_target`](@ref HyperCloudCore.wall_pair_target)): the gas in front of an advancing wall is compressed by it. The content $\sum V U$ of the cloud changes by this flux between the sweeps of the region, which take the swept volume away (`sweep_boundaries!`: the volumes follow the region, the states of the particles that stay do not change).
+2. **The residual of the interior pairs is that of the flux relative to the wall**, $F^* - w\,n^*$ ($n^*$ the mean density of the two interface states, $w$ the velocity of the wall's piece at the pair). The pair defects next to a wall carry a part of the boundary term (in 1-D about 8 % of the wall's measure, the pairs with the ghosts the rest). At a wall at rest that part meets a flux that vanishes at the wall. At a moving wall it carries its share of the flux of the wall's motion, which has to stay: handed back, a piston lost 2.3 % of the gas it compressed where the mirrored ghosts lose 0.5 %. A gas that moves with the wall has no residual at all in the wall's frame.
+3. **The wall's emission is made per particle** where it depends on the wall's velocity or on the gas ([`wall_local_face`](@ref HyperCloudCore.wall_local_face); a condition says that its face depends on the gas with [`wall_face_local`](@ref HyperCloudCore.wall_face_local), the tags of moving pieces always have such faces): once per layer particle and pass, from the velocity of the wall's piece between the particle and the wall's nearest ghost. The velocity of the piece is refreshed before every pass (a free body's changes from step to step), and the pair functions get it at the midpoint of each pair.
+
+The stepper runs its moving-grid path for moving pieces, with the frame velocity zero for the interior particles: the faces see the equation itself there. A pair that cannot be closed (the weights of a one-sided stencil can point the wrong way) puts what it carries beyond its target into the residual of its particle, at walls at rest too (that changed nothing measurable: such pairs carry little).
+
+What stays first order is the bookkeeping of the region: the sweep's volumes follow the region in steps (a quadrature point is covered at some instant), so $\sum V U$ of a snapshot carries the content of up to a quarter spacing along the moving faces, and the content of what a wall covers or uncovers is interpolated, not transported.
+
 ## What was measured
 
 With HyperCloud's BGK models and `diffuse_wall(…; conservative = true)`; MLS volumes.
@@ -73,9 +85,27 @@ First order becomes second, in the standard and in the block pipeline alike ($\s
 - Runs without a limiter keep the content to $10^{-3}$ rather than $10^{-4}$, and their temperature still undershoots at trace densities next to a wall that faces the vacuum: that is the scheme's, not the wall's.
 - Cost: the limiter run of the mixture takes 35 % longer at this resolution, where a quarter of the particles are layer particles (the wall's Maxwellian is evaluated for every pair and block, and the emission pass is a second flux pass over the layer). The share of the layer falls with the resolution.
 
+**A piston closing a tube** (1-D, the wall at the gas temperature moves with 0.2 into a gas at rest until the shock has come back from the end wall, $t = 1$; MUSCL2, ARS222, no limiter; the mass by the trapezoid rule up to the faces):
+
+| particles per unit length | 50 | 100 | 200 | 400 |
+|:--|:--|:--|:--|:--|
+| mass change, mirrored ghosts | $-9.2\cdot10^{-3}$ | $-5.0\cdot10^{-3}$ | $-2.6\cdot10^{-3}$ | |
+| mass change, wall faces | $+1.3\cdot10^{-3}$ | $+4.3\cdot10^{-4}$ | $+1.9\cdot10^{-4}$ | $+8.6\cdot10^{-5}$ |
+
+The rest is first order and bounded: it appears while the wall starts to move and does not grow (the same with half the time step and with a smooth start; an offset of 0.03 spacings in where the wall is for the gas). At 100 particles a receding piston: $+4.3\cdot10^{-3}$ before, $+1.1\cdot10^{-3}$ with the faces; a piston at twice the gas temperature: $-2.6\cdot10^{-3}$ and $+7\cdot10^{-5}$; a piston at the temperature of the gas (`diffuse_wall(:gas; conservative = true)`): $-4.5\cdot10^{-3}$ and $+4.1\cdot10^{-4}$; a nearly collisionless gas: $-3.4\cdot10^{-3}$ and $+8.5\cdot10^{-4}$.
+
+**A free body in a lid-driven cavity** (2-D, the L-shaped body of Tiwari, Klar and Russo's Example 6 with ten times the density of the gas, its wall at the temperature of the gas; diffuse walls, the lid sliding at 1; $\Delta x = 1/40$, jittered cloud, 20² velocities, block pipeline, limiter; the mass of the gas in the closed cavity):
+
+| time | 0.5 | 1 | 1.5 | 2 |
+|:--|:--|:--|:--|:--|
+| mirrored ghosts | +0.16 % | +0.47 % | +0.78 % | +1.10 % |
+| wall faces on every wall | −0.018 % | −0.025 % | +0.001 % | −0.036 % |
+
+The drift is gone; what is left moves within ±0.04 % with the sweep's volumes. The body's path changes with it: at $t = 2$ its centre is at (0.406, 0.483) and it has turned by −0.14 rad, against (0.378, 0.491) and −0.17 rad with the mirrored ghosts (a fifth less far). The run takes 37 % longer.
+
 ## Scope
 
-Walls at rest on a static grid (a region with moving pieces and a grid mover are refused), MUSCL schemes, the standard and the block pipeline on one device (not yet on a state split over devices). The physics package decides which conditions close their pairs and what a wall emits.
+A static interior cloud (a grid mover is refused); the walls may be at rest or move, as prescribed pieces or free bodies. MUSCL schemes, the standard and the block pipeline on one device (not yet on a state split over devices). The physics package decides which conditions close their pairs and what a wall emits.
 
 ## For a physics package
 
@@ -90,7 +120,15 @@ A condition (the operator of a `MirrorBC`) that closes its pairs defines `closes
 | [`wall_pair_emission`](@ref)`(face, eq, U_i, half, c, dir, μ)` | its emitted part, scaled per conserved quantity |
 | [`wall_pair_outflow`](@ref)`(face, eq, half, c, dir)` | what the particle sends through the pair |
 
-In the block pipeline `wall_half_fluxes(eq, Y, N, nb, p)` reduces over the blocks of a particle, the pair functions get `BlockOf(eq, b)` and one block of the state, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
+For a wall that moves, or whose emission depends on the gas (`wall_face_local(op) = true`):
+
+| function | gives |
+|:--|:--|
+| `wall_local_face(face, eq, U_i, half, w)`, `wall_local_zero(eq)` | what the pairs of a particle need of the wall besides the face of its tag: its emission at the wall's velocity `w` next to the particle (a bits value), once per particle |
+| `wall_pair_state(face, eq, U_i, half, c, dir, local, w)`, `wall_pair_emission(…, μ, local, w)`, `wall_pair_outflow(…, local, w)` | the pair functions in the frame of the wall, `w` its velocity at the pair |
+| `wall_pair_target(face, eq, half, c, dir, local, w)` | what the pair has to carry, `c ⋅ w n` |
+
+In the block pipeline `wall_half_fluxes(eq, Y, N, nb, p)` and `wall_local_face(face, eq, Y, N, nb, p, half, w)` reduce over the blocks of a particle, the pair functions get `BlockOf(eq, b)` and one block of the state, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
 
 ## API
 
@@ -107,4 +145,8 @@ HyperCloudCore.wall_block_species
 wall_pair_state
 wall_pair_emission
 wall_pair_outflow
+HyperCloudCore.wall_face_local
+HyperCloudCore.wall_local_face
+HyperCloudCore.wall_local_zero
+HyperCloudCore.wall_pair_target
 ```
