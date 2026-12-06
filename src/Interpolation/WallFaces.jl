@@ -186,7 +186,7 @@ struct WallFaces{F <: NumericalFluxFunction, EMIT, LOC, P, L, T, VB <: AbstractV
     loctag::VB           # per boundary tag: a face completed per particle (a moving piece, a face that depends on the gas)
     faces::VP            # per boundary tag
     motion::VM           # per boundary tag: the rigid motion of the tag's piece at the time of the pass, (v, Ω, c) (zero: at rest)
-    wtag::VW             # per band particle: the tag of the moving wall next to it (0: none), in whose frame its residual is taken
+    wtag::VW             # per band particle: the tag of the wall with local faces next to it (0: none), in whose frame its residual is taken
     role::VU             # per particle: 0, 1 (band), 2 (layer)
     rev::VD              # per neighbour slot of a band particle: σ and the partner's face vector 2 V_j c_ji (σ = 0: the slot does not count)
     half::VH             # block pipeline: the half fluxes of the layer particles (reduced over the blocks before the flux pass)
@@ -493,7 +493,8 @@ function _refresh_wall_motion!(w::WallFaces, pg::ParticleGrid{D, M, T}) where {D
     copyto!(w.motion, motion)
     return nothing
 end
-# The tag of the moving wall next to every band particle: for a layer particle that of the nearest ghost of such a wall
+# The tag of the wall with local faces (a moving piece; at rest its motion is zero) next to every band particle: for a
+# layer particle that of the nearest ghost of such a wall
 # in its stencil, for a band particle outside the layer that of the nearest layer particle that has one
 _wall_tags!(w::WallFaces{F, EMIT, false}, pg, backend, N) where {F, EMIT} = nothing
 function _wall_tags!(w::WallFaces{F, EMIT, true}, pg, backend, N) where {F, EMIT}

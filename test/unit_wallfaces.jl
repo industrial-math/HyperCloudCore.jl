@@ -5,7 +5,10 @@
 
 struct EmitWall
     closing::Bool
+    locally::Bool                # the emission made per particle (as for a wall whose face depends on the gas)
 end
+EmitWall(closing::Bool) = EmitWall(closing, false)
+HyperCloudCore.wall_face_local(w::EmitWall) = w.locally
 # (the ghost fill: the even reflection, block by block in the block pipeline too)
 @inline (::EmitWall)(eq::Union{DiscreteTransport, BlockOf}, U::State, wall) = U
 HyperCloudCore.closes_wall_pairs(w::EmitWall) = w.closing
@@ -253,6 +256,33 @@ end
         mb = content(pg_b, bs)
         advance!((t, d) -> ts_b(eq_b, pg_b, bs, t, d), 0.2, dt)
         @test abs(content(pg_b, bs) / mb - 1) < 1e-12 && wb.slot.fixed
+    end
+
+    @testset "A wall at rest whose emission is made per particle: the run of the wall at rest" begin
+        # (a wall whose face depends on the gas, `wall_face_local`: the pair functions with the local face and the wall's
+        # velocity zero; for the test wall they give what the plain ones give)
+        local_bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true, true)), 2 => MirrorBC(EmitWall(true)))
+        @test HyperCloudCore.wall_face_local(MirrorBC(EmitWall(true, true))) && !HyperCloudCore.wall_face_local(MirrorBC(EmitWall(true))) &&
+              !HyperCloudCore.wall_face_local(OutflowBC())
+        function local_run(bcs)
+            pg = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bcs), (dx,), ExponentialWeightFunction(1.0, 2.5dx), 8;
+                              volume_estimator = MLSVolumes(2))
+            for i in 1:pg.meta.N
+                pg.rhos[i] = State{8, Float64}(ntuple(k -> ic(pg.core.positions[i][1], k), 8))
+            end
+            w  = wall_faces(RusanovFlux(), eq_f, pg)
+            ts = GeneralRKTimeStepper(eq_f, scheme(8, w), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+            m  = content(pg)
+            advance!((t, d) -> ts(eq_f, pg, t, d), 0.5, dt)
+            return pg, w, content(pg) / m - 1
+        end
+        pgl, wl, cl = local_run(local_bc)
+        pgs, ws, cs = local_run(bc(true))
+        @test wl isa WallFaces{RusanovFlux, false, true} && ws isa WallFaces{RusanovFlux, false, false} && Array(wl.loctag) == [true, false]
+        @test abs(cl) < 1e-12 && abs(cs) < 1e-12
+        @test maximum(maximum(abs.(pgl.rhos[i] - pgs.rhos[i])) for i in 1:pgs.meta.N) < 1e-12
+        # (the band of the wall with local faces carries its tag; its motion is zero: no moving piece)
+        @test all(in((0, 1)), Array(wl.wtag)[1:pgl.meta.N]) && any(==(1), Array(wl.wtag)[1:pgl.meta.N]) && all(iszero, Array(wl.motion))
     end
 
     @testset "A moving wall: the pairs closed in the frame of the wall" begin
