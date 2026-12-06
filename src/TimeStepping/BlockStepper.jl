@@ -1066,7 +1066,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
         split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
                 foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
         walls isa WallFaces && foreach_particle(_wall_gather_body!, backend, N,
-            (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, inner.work.dirty, full))
+            (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, inner.work.dirty, full, walls.tgt, walls.first))
     end
     if walls isa WallFaces
         _wall_factors!(walls, pg, UInt(i), inner.work.dirty, full)
@@ -1355,11 +1355,15 @@ end
 # The half fluxes of a particle are reduced over its blocks before the flux pass (`_wall_before_flux!`)
 @inline _wall_half(w::WallFaces, eq::BlockOf, i, Ui, role::UInt8) = @inbounds w.half[i]
 @inline _unblock(eq::BlockOf) = eq.eq
-@inline _wall_zero(w::WallFaces{F, false}, eq::BlockOf) where {F} = (zero(eltype(w.slot)), zero(eltype(w.out)))
+@inline _wall_local(w::WallFaces{F, EMIT, true}, eq::BlockOf, pg, i, Ui, half, role::UInt8) where {F, EMIT} = @inbounds w.loc[i]
+@inline _wall_zero(w::WallFaces{F, false}, eq::BlockOf) where {F} = (zero(eltype(w.slot)), zero(eltype(w.out)), zero(eltype(w.out)))
 # (a block: its residual into the slot's array, gathered per species after the launch; what the particle sends is
 # the same for every block and stored by one of them)
 @inline function _wall_store!(w::WallFaces{F, false}, eq::BlockOf, i, acc) where {F}
     @inbounds w.slot[i] = acc[1]
-    eq.b == w.first && (@inbounds w.out[i] = acc[2])
+    if eq.b == w.first
+        @inbounds w.out[i] = acc[2]
+        @inbounds w.tgt[i] = acc[3]
+    end
     return nothing
 end

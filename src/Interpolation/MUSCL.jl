@@ -618,7 +618,7 @@ end
 
         f_L, f_R, F_L, F_R = sort_flux(fij, fji, F_ij, F_ji, dir)
         F_num   = muscl.flux(f_L, f_R, F_L, F_R, eq)
-        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, w_k, dir, F_num)
+        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, w_k, dir, F_num, f_L, f_R)
         nc_jump = evaluate_nc_jump(eq, f_L, f_R, dist_k)
 
         dwv = _frame_dw(eq, f_i, fij, fji)                                   # w_ij − w_i (zero outside the Lagrangian frame)

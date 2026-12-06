@@ -5,7 +5,10 @@
 
 struct EmitWall
     closing::Bool
+    locally::Bool                # the emission made per particle (as for a wall whose face depends on the gas)
 end
+EmitWall(closing::Bool) = EmitWall(closing, false)
+HyperCloudCore.wall_face_local(w::EmitWall) = w.locally
 # (the ghost fill: the even reflection, block by block in the block pipeline too)
 @inline (::EmitWall)(eq::Union{DiscreteTransport, BlockOf}, U::State, wall) = U
 HyperCloudCore.closes_wall_pairs(w::EmitWall) = w.closing
@@ -62,6 +65,52 @@ end
     SVector{1, T}(_emit_density(half, face.half, c, dir)[2])
 @inline HyperCloudCore.wall_mass(::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = SVector{1, T}(sum(U))
 @inline HyperCloudCore.wall_mass(::BlockOf{D, W, T, <:DiscreteTransport}, U::State{W, T}) where {D, W, T} = sum(U)
+
+# A wall that moves: the same emission, the pair closed in the frame of the wall. The pair then has to carry c ⋅ w n;
+# the emission of this wall does not move with it, so n is the density of the particle (with the mean of the two sides
+# the pair carried 3 % too much at every resolution), and a + λ b = c ⋅ w n_i gives λ. What the pairs of a particle
+# need of it besides its half fluxes is its density (`EmitLocal`).
+struct EmitLocal{T}
+    n::T
+end
+HyperCloudCore.wall_local_zero(::DiscreteTransport{D, W, T}) where {D, W, T} = EmitLocal(zero(T))
+@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T, 1}, Ui::State{W, T}, half, w) where {D, W, T} = EmitLocal(sum(Ui))
+@inline function HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int, half, w) where {D, W, T}
+    n = zero(T)
+    @inbounds for b in 1:nb
+        n += sum(Y[(b - 1) * N + p])
+    end
+    return EmitLocal(n)
+end
+# (the density of the emission, what the particle sends relative to the wall, what the pair has to carry)
+@inline function _emit_density(half_i::SVector{H, T}, half_w::SVector{H, T}, c::Space{D, T}, dir::Space{D, T}, n_i::T, w::Space{D, T}) where {H, D, T}
+    a = zero(T); b = zero(T)
+    @inbounds for d in 1:D
+        if dir[d] > zero(T)
+            a += c[d] * half_i[2d - 1]; b += c[d] * half_w[2d]
+        else
+            a += c[d] * half_i[2d];     b += c[d] * half_w[2d - 1]
+        end
+    end
+    q = sum(c .* w) * n_i
+    s = a - q
+    (s > zero(T) && b < zero(T)) || return (-one(T), zero(T), q)
+    return (-s / b, s, q)
+end
+@inline function HyperCloudCore.wall_pair_state(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir,
+                                                loc::EmitLocal, w) where {D, W, T}
+    λ, _, _ = _emit_density(half, face.half, c, dir, loc.n, w)
+    return λ < zero(T) ? Ui : State{W, T}(ntuple(_ -> λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
+end
+@inline function HyperCloudCore.wall_pair_emission(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir, μ,
+                                                   loc::EmitLocal, w) where {D, W, T}
+    λ, _, _ = _emit_density(half, face.half, c, dir, loc.n, w)
+    return λ < zero(T) ? zero(State{W, T}) : State{W, T}(ntuple(_ -> μ[1] * λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
+end
+@inline HyperCloudCore.wall_pair_outflow(face::EmitFace, eq::DiscreteTransport{D, W, T}, half, c, dir, loc::EmitLocal, w) where {D, W, T} =
+    SVector{1, T}(_emit_density(half, face.half, c, dir, loc.n, w)[2])
+@inline HyperCloudCore.wall_pair_target(face::EmitFace, eq::DiscreteTransport{D, W, T}, half, c, dir, loc::EmitLocal, w) where {D, W, T} =
+    SVector{1, T}(_emit_density(half, face.half, c, dir, loc.n, w)[3])
 
 @testset "Wall faces" begin
     sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
@@ -187,8 +236,9 @@ end
         ts0 = GeneralRKTimeStepper(eq_f, sc0, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
         e0 = memory_estimate(pg, ts0, sc0; particles = 1000, slots = 5000)
         e1 = memory_estimate(pg, ts, sc; particles = 1000, slots = 5000)
-        # role, the half fluxes, five vectors of one number and one factor array per stage; the partners' face vectors per slot
-        @test e1.per_particle - e0.per_particle == 1 + 2 * 8 + 5 * 8 + 3 * 8
+        # role, the tag of the moving wall, the half fluxes, the (empty) local face, six vectors of one number and one factor
+        # array per stage; the partners' face vectors per slot
+        @test e1.per_particle - e0.per_particle == 1 + 4 + 2 * 8 + 1 + 6 * 8 + 3 * 8
         @test e1.per_slot - e0.per_slot == 2 * 8
         reserve!(pg, ts, sc; limit = 2 * memory_estimate(pg, ts, sc).bytes)
         m = content(pg)
@@ -208,12 +258,90 @@ end
         @test abs(content(pg_b, bs) / mb - 1) < 1e-12 && wb.slot.fixed
     end
 
-    @testset "Scope: static walls" begin
-        moving = Cuboid((-1.0,), (1.0,)) - Moving(Tagged(Cuboid((0.8,), (2.0,)), 2), translating((-0.1,)))
-        geom = GeometricDomain(moving; bc_map = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true)), 2 => MirrorBC(EmitWall(true))),
-                               mins = (-1.0,), maxs = (1.0,))
-        pgm = ParticleGrid(geom, (dx,), ExponentialWeightFunction(1.0, 2.5dx), 8)
-        @test_throws ArgumentError wall_faces(RusanovFlux(), eq_f, pgm)
+    @testset "A wall at rest whose emission is made per particle: the run of the wall at rest" begin
+        # (a wall whose face depends on the gas, `wall_face_local`: the pair functions with the local face and the wall's
+        # velocity zero; for the test wall they give what the plain ones give)
+        local_bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true, true)), 2 => MirrorBC(EmitWall(true)))
+        @test HyperCloudCore.wall_face_local(MirrorBC(EmitWall(true, true))) && !HyperCloudCore.wall_face_local(MirrorBC(EmitWall(true))) &&
+              !HyperCloudCore.wall_face_local(OutflowBC())
+        function local_run(bcs)
+            pg = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bcs), (dx,), ExponentialWeightFunction(1.0, 2.5dx), 8;
+                              volume_estimator = MLSVolumes(2))
+            for i in 1:pg.meta.N
+                pg.rhos[i] = State{8, Float64}(ntuple(k -> ic(pg.core.positions[i][1], k), 8))
+            end
+            w  = wall_faces(RusanovFlux(), eq_f, pg)
+            ts = GeneralRKTimeStepper(eq_f, scheme(8, w), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+            m  = content(pg)
+            advance!((t, d) -> ts(eq_f, pg, t, d), 0.5, dt)
+            return pg, w, content(pg) / m - 1
+        end
+        pgl, wl, cl = local_run(local_bc)
+        pgs, ws, cs = local_run(bc(true))
+        @test wl isa WallFaces{RusanovFlux, false, true} && ws isa WallFaces{RusanovFlux, false, false} && Array(wl.loctag) == [true, false]
+        @test abs(cl) < 1e-12 && abs(cs) < 1e-12
+        @test maximum(maximum(abs.(pgl.rhos[i] - pgs.rhos[i])) for i in 1:pgs.meta.N) < 1e-12
+        # (the band of the wall with local faces carries its tag; its motion is zero: no moving piece)
+        @test all(in((0, 1)), Array(wl.wtag)[1:pgl.meta.N]) && any(==(1), Array(wl.wtag)[1:pgl.meta.N]) && all(iszero, Array(wl.motion))
+    end
+
+    @testset "A moving wall: the pairs closed in the frame of the wall" begin
+        # A piston closing the tube from the right (the wall at x = 0.6 moves with −0.2 into a gas at rest): its pairs
+        # carry the flux of its motion, c ⋅ w n, and the gas in front of it is compressed by what the piston sweeps.
+        # The mass is measured by the trapezoid rule up to the walls (the sweep's volumes follow the region in steps).
+        wp = 0.2
+        function piston_grid(W)
+            shape = Cuboid((-1.0,), (1.0,)) - Moving(Tagged(Cuboid((0.6,), (2.0,)), 2), translating((-wp,)))
+            geom = GeometricDomain(shape; bc_map = bc(true), mins = (-1.0,), maxs = (1.0,))
+            return ParticleGrid(geom, (dx,), ExponentialWeightFunction(1.0, 2.5dx), W; volume_estimator = MLSVolumes(2))
+        end
+        function mass(xs, ns, t)
+            o = sortperm(xs)
+            return sum((ns[o[i]] + ns[o[i + 1]]) / 2 * (xs[o[i + 1]] - xs[o[i]]) for i in 1:length(o) - 1) + ns[o[1]] * (xs[o[1]] + 1) +
+                   ns[o[end]] * (0.6 - wp * t - xs[o[end]])
+        end
+        interior(pg) = [i for i in 1:pg.meta.N if !pg.core.is_boundary[i]]
+        function run_full(backend = PolyesterBackend(); tend = 1.0)
+            set_backend!(backend)
+            try
+                pg = piston_grid(8)
+                for i in 1:pg.meta.N; pg.rhos[i] = State{8, Float64}(ntuple(_ -> 1.0, 8)); end
+                w  = wall_faces(RusanovFlux(), eq_f, pg)
+                ts = GeneralRKTimeStepper(eq_f, scheme(8, w), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+                advance!((t, d) -> ts(eq_f, pg, t, d), tend, dt)
+                I = interior(pg)
+                return pg, w, [pg.core.positions[i][1] for i in I], [sum(pg.rhos[i]) for i in I]
+            finally
+                set_backend!(PolyesterBackend())
+            end
+        end
+        pg, w, xs, ns = run_full()
+        @test w isa WallFaces{RusanovFlux, false, true} && Array(w.loctag) == [false, true]
+        @test Array(w.motion)[2][1] ≈ -wp && iszero(Array(w.motion)[1])                    # (the piece's velocity; the end wall is at rest)
+        @test maximum(xs) < 0.6 - wp * 1.0 && length(xs) < 48                              # the piston has swept particles away
+        m1 = mass(xs, ns, 1.0) / (8 * 1.6) - 1
+        @test maximum(ns) > 8.5 && minimum(ns) > 7.99                                      # compressed in front of the piston
+        # (measured −2.3e-3, and −2.9e-3 at every finer resolution: the emission of the test wall does not move with the
+        # wall, so the density of the pair's target is not that of the gas at the wall in the limit. HyperCloud's diffuse
+        # wall emits the Maxwellian at the wall's velocity and converges)
+        @test abs(m1) < 5e-3
+        # the tags of the band next to the moving wall: its layer and the particles next to it
+        role, wtag = Array(w.role)[1:pg.meta.N], Array(w.wtag)[1:pg.meta.N]
+        @test all(i -> wtag[i] in (0, 2), 1:pg.meta.N) && count(==(2), wtag) > count(i -> role[i] == 0x02 && wtag[i] == 2, 1:pg.meta.N) > 0
+        @test all(i -> wtag[i] == 0 || role[i] != 0x00, 1:pg.meta.N)
+        # the block pipeline: the same run
+        pg_b = piston_grid(2)
+        bs = BlockState(eq_b, pg_b)
+        set_block_states!((x, b) -> State{2, Float64}(1.0, 1.0), bs, pg_b)
+        ts_b = BlockTimeStepper(eq_b, scheme(2, wall_faces(RusanovFlux(), eq_b, pg_b)), MOOD(NoMOOD()), (), RK3_SSP_Tableau(Float64))
+        advance!((t, d) -> ts_b(eq_b, pg_b, bs, t, d), 1.0, dt)
+        Ib = interior(pg_b)
+        nb_ = [sum(sum(block_view(bs, b)[i]) for b in 1:bs.nb) for i in Ib]
+        @test [pg_b.core.positions[i][1] for i in Ib] == xs && maximum(abs.(nb_ .- ns)) < 1e-10
+        # the KernelAbstractions CPU backend
+        _, _, xk, nk = run_full(KABackend(HyperCloudCore.KA.CPU()); tend = 0.3)
+        _, _, xp, np_ = run_full(; tend = 0.3)
+        @test xk == xp && maximum(abs.(nk .- np_)) < 1e-10
         # (a moving grid: the frame's branch of the flux pass leaves the pairs as they are, and the faces refuse the grid)
         pgl = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bc(true)), (dx,), ExponentialWeightFunction(1.0, 2.5dx), 8;
                            mover = LagrangianMover())
