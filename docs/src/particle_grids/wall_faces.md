@@ -96,12 +96,15 @@ The rest is first order and bounded: it appears while the wall starts to move an
 
 **A free body in a lid-driven cavity** (2-D, the L-shaped body of Tiwari, Klar and Russo's Example 6 with ten times the density of the gas, its wall at the temperature of the gas; diffuse walls, the lid sliding at 1; $\Delta x = 1/40$, jittered cloud, 20² velocities, block pipeline, limiter; the mass of the gas in the closed cavity):
 
-| time | 0.5 | 1 | 1.5 | 2 |
-|:--|:--|:--|:--|:--|
-| mirrored ghosts | +0.16 % | +0.47 % | +0.78 % | +1.10 % |
-| wall faces on every wall | −0.018 % | −0.025 % | +0.001 % | −0.036 % |
+| time | 0.5 | 1 | 2 | 3 | 4 | 5 |
+|:--|:--|:--|:--|:--|:--|:--|
+| mirrored ghosts | +0.16 % | +0.47 % | +1.10 % | +1.81 % | +2.70 % | +3.73 % |
+| wall faces on every wall | −0.018 % | −0.025 % | −0.036 % | −0.19 % | −0.34 % | −0.51 % |
 
-The drift is gone; what is left moves within ±0.04 % with the sweep's volumes. The body's path changes with it: at $t = 2$ its centre is at (0.406, 0.483) and it has turned by −0.14 rad, against (0.378, 0.491) and −0.17 rad with the mirrored ghosts (a fifth less far). The run takes 37 % longer.
+- The gain is gone. Until $t = 2$, while the body moves slowly, the content stays within ±0.04 % (it moves with the sweep's volumes).
+- **A loss of about 0.15 % per unit time is left once the body travels** (it crosses a third of the cavity between $t = 2$ and 5): a seventh of the rate of the gain before, and not zero. A fifth of it is the scheme's pair defects in the bulk of the jittered cloud (the cavity without the body loses 0.03 % per unit time, and nothing on a lattice). The rest is not attributed; the candidate is the sweep, which drops the state of a particle the body covers and gives its remaining volume to neighbours a little less dense.
+- The body's path changes with the walls: it is slower. At $t = 2$ its centre is at (0.406, 0.483) with −0.14 rad, against (0.378, 0.491) and −0.17 rad with the mirrored ghosts; at $t = 5$ at (0.193, 0.728) with −0.53 rad, against (0.208, 0.828) and −0.86 rad: the same path about half a time unit later. The gas below the lid is slower as well (0.53 against 0.56 at $t = 2$).
+- The run takes a third longer (37 % to $t = 2$, 34 % to $t = 5$).
 
 ## Scope
 
