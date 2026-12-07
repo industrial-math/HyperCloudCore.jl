@@ -64,7 +64,7 @@ Computes the divergence of the flux at particle `i`. Note that `MUSCL` relies on
 - Retrieves the pre-calculated, limited gradients for particle `i` and its neighbors.
 - Evaluates the reconstructed states at the midpoint between particles using distance-scaled spatial basis polynomials.
 - Interface degrees are chosen by the MOOD strategy via `_get_interface_orders` (EPD0/StrictEPD0: own order per side; EPD1: edge minimum; EPD2: neighbourhood minimum).
-- Resolves the interface using the provided numerical flux function and evaluates non-conservative jumps.
+- Resolves the interface using the provided numerical flux function.
 - Computes the final divergence using the dynamically resolved divergence order.
 
 # Fields
@@ -562,8 +562,7 @@ end
     return acc
 end
 
-# The pass over the neighbours of particle `i`: interface reconstructions, numerical flux and non-conservative
-# jump per slot, then `_consume` for the flux difference. Returns the accumulated divergence (zero when the
+# The pass over the neighbours of particle `i`: interface reconstructions and numerical flux per slot, then `_consume` for the flux difference. Returns the accumulated divergence (zero when the
 # flux differences are buffered) plus the moment correction of a first-order scheme.
 @inline function _flux_loop(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER}, eq, i, f_i::State{M, T}, nb_slice, pg, U, ib, strategy,
                             eff_order_i, how) where {D, M, T, B_LEN, MAX_ORDER}
@@ -619,13 +618,12 @@ end
         f_L, f_R, F_L, F_R = sort_flux(fij, fji, F_ij, F_ji, dir)
         F_num   = muscl.flux(f_L, f_R, F_L, F_R, eq)
         wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, w_k, dir, F_num, f_L, f_R)
-        nc_jump = evaluate_nc_jump(eq, f_L, f_R, dist_k)
 
         dwv = _frame_dw(eq, f_i, fij, fji)                                   # w_ij − w_i (zero outside the Lagrangian frame)
         # the volume term (w_ij − w_i) ⊗ U_i of the point-value form; a frame that tracks the volume rate carries the
         # volume change in the stage volumes instead (content form) and gets none
         vterm = _tracks_volume(eq) ? zero(Flux{D, M, T}) : Flux{D, M, T}(ntuple(d -> dwv[d] * f_i, Val(D)))
-        acc += _consume(how, ib, global_idx, w_k, F_num - F_i + nc_jump + vterm)
+        acc += _consume(how, ib, global_idx, w_k, F_num - F_i + vterm)
         acc_w += sum(w_k .* dwv)
         if pairwise && !(_aligned_dissipation(muscl.flux) && below) && !isb[j_idx] && vol[i] > zero(T)
             # The dissipation of the pair with the antisymmetrised face vector ½(V_i c_ij − V_j c_ji) (its volume-weighted

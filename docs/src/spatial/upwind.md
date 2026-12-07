@@ -4,7 +4,7 @@ First-order upwind schemes on a particle cloud. Three algorithms are available, 
 
 | Algorithm | Systems | Dimension | Form |
 |---|---|---|---|
-| `:Classic` | any $M$ | any $D$ | Riemann fluxes at particle midpoints (conservative, supports non-conservative jumps) |
+| `:Classic` | any $M$ | any $D$ | Riemann fluxes at particle midpoints (conservative) |
 | `:Tiwari` | $M = 1$ | any $D$ | One-sided MLS gradient per direction, times the advection speed |
 | `:Praveen` | $M = 1$ | $D = 2$ | Normal/tangential splitting of edge velocities (Praveen's meshless upwind) |
 

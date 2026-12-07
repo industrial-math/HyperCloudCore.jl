@@ -51,7 +51,7 @@ not buffered: schemes read them from the state vector through `neighbour_states`
 `neighbour_differences`.
 
 # Fields
-- `df_flux`: numerical flux differences / non-conservative jumps.
+- `df_flux`: numerical flux differences.
 - `df_scratch`: MLS scratch.
 - `mask`: directional stencil filter.
 """
@@ -84,12 +84,6 @@ end
         expr = :($expr + evaluate_source(sts[$i], U, p_idx, pg, t))
     end
     return expr
-end
-
-@inline function pre_solve_updates!(sts::Tuple{Vararg{AbstractImplicitSourceTerm}}, Y_stage, pg, t::Real)
-    for st in sts
-        pre_solve_update!(st, Y_stage, pg, t)
-    end
 end
 
 @inline @generated function implicit_solve(sts::Tuple{Vararg{AbstractImplicitSourceTerm}}, U_in, dt_coeff::Real, p_idx::Int, pg, t::Real)
@@ -518,7 +512,6 @@ function form_candidate!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt::
          zero(Space{D, T})))
 
     if !is_final
-        pre_solve_updates!(ts.implicit_sources, parent(target), pg, t_i)
         a_ii = bt.a[i, i]
         if abs(a_ii) > T(1e-14)
             # solve and its right-hand side in one pass: S(U_out) = (U_out - U_in) / (dt a_ii)
