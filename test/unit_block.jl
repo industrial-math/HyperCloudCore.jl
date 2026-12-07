@@ -536,6 +536,31 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test length(parent(bs.data)) >= 2 * pg.meta.N && bs.nb == 2
     end
 
+    @testset "An IMEX tableau without implicit sources: the implicit stage buffers are not read" begin
+        # Nothing writes K_I without implicit block sources (the standard stepper writes zeros), and the predictor added
+        # whatever the buffers held, with the tableau's implicit coefficients: zeros in fresh host memory, anything in
+        # pooled device memory. Here they hold 1e3 from the second step on.
+        speeds = [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)]
+        eq_f = DiscreteTransport(Val(8), speeds)
+        eq_b = DiscreteTransport(Val(2), speeds)
+        N = 50
+        pg_f = block_pg_1d(N, 8)
+        for i in 1:N
+            pg_f.rhos[i] = State{8, Float64}(ntuple(k -> 1 + 0.3 * sin(π * pg_f.core.positions[i][1] + 0.4k), 8))
+        end
+        pg_b = block_pg_1d(N, 2)
+        bs   = BlockState(eq_b, pg_b)
+        set_block_states!((x, b) -> State{2, Float64}(1 + 0.3 * sin(π * x[1] + 0.4 * (2b - 1)), 1 + 0.3 * sin(π * x[1] + 0.8b)), bs, pg_b)
+        ts_f = GeneralRKTimeStepper(eq_f, MUSCL(Float64, 1, 8, 2, MinmodLimiter(:hard), RusanovFlux()), MOOD(NoMOOD()), (), IMEX_ARS222_Tableau(Float64))
+        ts_b = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), (), IMEX_ARS222_Tableau(Float64))
+        dt = 0.3 * (2 / N) / 2.0
+        ts_f(eq_f, pg_f, 0.0, dt); ts_b(eq_b, pg_b, bs, 0.0, dt)                 # (the first step sizes the buffers)
+        foreach(K -> fill!(parent(K), State{2, Float64}(1e3, 1e3)), ts_b.inner.K_I_stages)
+        advance!((t, d) -> (ts_f(eq_f, pg_f, t + dt, d); ts_b(eq_b, pg_b, bs, t + dt, d)), 0.1, dt)
+        @test block_vs_full(bs, view(pg_f.rhos, 1:N)) < 1e-13
+        @test maximum(maximum(abs, u) for u in view(pg_f.rhos, 1:N)) < 1.31
+    end
+
     @testset "Block sources: the reduction over the blocks, implicit (IMEX) and explicit, bit-identical to the standard stepper" begin
         # (the stage states and K_I are bit-identical; the flux pass compiled with another argument tuple differs by an
         # ulp in K_E: fused multiply-adds in the MLS sums, not a formula difference)
