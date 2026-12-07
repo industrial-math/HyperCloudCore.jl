@@ -19,13 +19,16 @@ U_{ji} = U_j + \sum_{\beta} c_{j,\beta}\, p_\beta\!\left(-\tfrac12 x_{ij}\right)
 ## Construction
 
 ```julia
-MUSCL(T, D, M, order, limiter, flux; div_order = 0)
+MUSCL(T, D, M, order, limiter, flux; div_order = 0, streamed = false, moment_correction = false, storage = Array)
 ```
 
 - `order ≥ 1` is the **consistency order**. The reconstruction has degree `order - 1`: `order = 1` is piecewise constant (first-order upwind with the given flux), `order = 2` linear, `order = 3` quadratic, and so on.
 - `limiter`: `NoLimiter()`, `BarthJespersenLimiter(mode)`, `VenkatakrishnanLimiter(mode)`, and (1-D only) `MinmodLimiter(mode)`, `SuperbeeLimiter(mode)`. `mode = :hard` limits all coefficients, `:soft` only the first-order ones.
 - `flux`: a `NumericalFluxFunction`.
 - `div_order`: with `0` the divergence fit follows the particle's current order $k_i$; with a positive value it uses `div_order` for every particle, independent of order drops (keeps the divergence weights of neighbouring particles consistent when MOOD lowers orders). The degree that order maps to is described in [Divergence degree](#Divergence-degree).
+- `streamed`: accumulate the divergence in the flux pass instead of buffering the flux differences; see [Streamed divergence](@ref).
+- `moment_correction`: first-order schemes only; see [Moment-corrected first-order dissipation](@ref).
+- `storage`: the array type of the scheme's per-particle caches (`Array`; a device array type for a grid built with `device_grid`).
 - The divergence fit has a **constant term** and runs over the neighbours only, so its weights sum to zero; see [Divergence fits: weights that sum to zero](@ref).
 
 ## Divergence degree
@@ -57,10 +60,12 @@ Independently, every divergence fit lowers its degree where a particle has fewer
 
 ## Supported orders
 
-The fits are solved inside the kernels with `StaticArrays` matrices. Up to 24 unknowns the Cholesky
-factorisation is unrolled and runs on every backend; larger fits fall back to a heap-allocating LAPACK call,
-which still works on the CPU backends (slower) but does not compile for GPUs. The largest fit of a scheme is
-the reconstruction ($B(D, o-1)$ unknowns) or the divergence ($B(D, q) + 1$):
+The fits are solved inside the kernels with `StaticArrays` matrices. The Cholesky factorisation is unrolled
+for every size (a generated function): it allocates nothing and runs on the CPU backends at any order (checked
+with 27 and 35 unknowns). The GPU limits in the table were measured when fits above 24 unknowns still fell back
+to a heap-allocating LAPACK call; whether the device compilers now take the larger unrolled fits has not been
+measured again. The largest fit of a scheme is the reconstruction ($B(D, o-1)$ unknowns) or the divergence
+($B(D, q) + 1$):
 
 | $D$ | highest order on GPUs | largest fit there | first CPU-only order | minimum radius for the full order |
 |---|---|---|---|---|
@@ -68,8 +73,8 @@ the reconstruction ($B(D, o-1)$ unknowns) or the divergence ($B(D, q) + 1$):
 | 2 | **6** | 21 (divergence of degree 5) | 7 (reconstruction: 27 unknowns) | MUSCL3/4: 2.5Δx, MUSCL5/6: 3.5Δx |
 | 3 | **4** | 20 (divergence of degree 3) | 5 (reconstruction: 34 unknowns) | MUSCL3/4: 2.5Δx |
 
-(Verified with a few steps of 2-D MUSCL7 and 3-D MUSCL5 on `KABackend(ROCBackend())`, which fail to compile,
-and on `PolyesterBackend()`, which run.) Two more limits apply to high orders: the CFL estimate evaluates the
+(Measured then with a few steps of 2-D MUSCL7 and 3-D MUSCL5 on `KABackend(ROCBackend())`, which failed to
+compile, and on `PolyesterBackend()`, which run.) Two more limits apply to high orders: the CFL estimate evaluates the
 derivative stencil with at most degree 4 (degree 3 in 3-D), so for higher divergence degrees the time step
 is estimated from the degree-4 stencil and slightly too large; and the radius must provide enough
 neighbours for the reconstruction, $B(D, o - 1)$, or particles drop to first order (see the pre-gather pass
@@ -201,7 +206,7 @@ budget counts `dweights` instead. The toggle is the constructor keyword (`:strea
 - **Barth–Jespersen / Venkatakrishnan** (any dimension). The reconstruction is evaluated at every interface. If an interface value leaves the range $[\min_{\nu(i)} U, \max_{\nu(i)} U]$, the coefficients are scaled by $\phi = \min_j \phi(r_j)$ with $\phi_{BJ}(r) = \min(1, r)$ and the smooth Venkatakrishnan function. This is done per state component.
 - **Minmod / Superbee** (1-D only, rejected by the constructor in 2-D and 3-D). They compare the left and right one-sided slopes from the nearest neighbours on each side.
 
-The round-off cut-offs are relative to the local data, not absolute: Barth–Jespersen and Venkatakrishnan ignore interface increments below `16 eps(T) max(|u_i|, max − min)`, and Minmod/Superbee skip neighbours closer than `1e-6 Δx` and compare slope signs rather than products (which underflow). A profile of height $10^{-13}$ (a kinetic tail, say) is therefore limited exactly like one of height 1; with the earlier absolute $10^{-12}$ it was left unlimited.
+The round-off cut-offs are relative to the local data, not absolute: Barth–Jespersen and Venkatakrishnan ignore interface increments below `16 eps(T) max(|u_i|, |b|)`, with `b` the bound the increment points to (the local maximum for a positive increment, the minimum for a negative one), and Minmod/Superbee skip neighbours closer than `1e-6 Δx` and compare slope signs rather than products (which underflow). A profile of height $10^{-13}$ (a kinetic tail, say) is therefore limited exactly like one of height 1; with the earlier absolute $10^{-12}$ it was left unlimited.
 
 Limiting and MOOD can be combined: the limiter acts on every reconstruction, and MOOD reduces the order where the limited update is still inadmissible.
 

@@ -209,12 +209,42 @@ include("RigidBodies.jl")
 export get_positions, get_weights, get_distances, get_neighbors
 
 # --- 1. Unified Position Accesso rs (No more reinterpret hacks!) ---
+"""
+    get_positions(pg::ParticleGrid) -> AbstractVector{Space{D, T}}
+    get_positions(sb::SharedBuffers) -> AbstractVector{Space{D, T}}
+
+The particle positions `pg.core.positions` (not a copy), or the position scratch buffer `sb.pos_buffer` of the grid's
+shared buffers. Only the first `pg.meta.N` entries are active particles; the buffer may be longer after growth.
+"""
 @inline get_positions(pg::ParticleGrid) = pg.core.positions
 @inline get_positions(sb::SharedBuffers) = sb.pos_buffer
 
 # --- 2. Unified Neighbor Accessors ---
+"""
+    get_weights(pg::ParticleGrid) -> AbstractVector{T}
+
+The MLS weights of the neighbour slots, `pg.neighbor.weights` (not a copy): slot `k ∈ pg.neighbor.ranges[i]` holds
+`w(|x_j - x_i|²)` of the weight function for the neighbour `j = get_neighbors(pg)[k]` of particle `i` (zero for a
+pair that drifted beyond the cutoff `R` since the last neighbour search, see `refresh_geometry!`).
+"""
 @inline get_weights(pg::ParticleGrid)   = pg.neighbor.weights
+
+"""
+    get_distances(pg::ParticleGrid) -> AbstractVector{Space{D, T}}
+
+The distance vectors of the neighbour slots, `pg.neighbor.distances` (not a copy): slot `k ∈ pg.neighbor.ranges[i]`
+holds `x_j - x_i` for the neighbour `j = get_neighbors(pg)[k]` of particle `i`, the shortest (minimum-image) vector
+on periodic axes.
+"""
 @inline get_distances(pg::ParticleGrid) = pg.neighbor.distances # Returns Space{D}
+
+"""
+    get_neighbors(pg::ParticleGrid) -> AbstractVector{Int}
+
+The neighbour indices of the neighbour slots, `pg.neighbor.indices` (not a copy): slot `k ∈ pg.neighbor.ranges[i]`
+holds the index `j` of a neighbour of particle `i` (a particle is never its own neighbour). [`get_weights`](@ref) and
+[`get_distances`](@ref) are indexed by the same slots.
+"""
 @inline get_neighbors(pg::ParticleGrid) = pg.neighbor.indices
 # =========================================================================
 # UNIFIED DISTANCE CALCULATIONS 

@@ -38,6 +38,22 @@ Base.size(d::SlotDifferences) = size(d.indices)
 Base.IndexStyle(::Type{<:SlotDifferences}) = IndexLinear()
 Base.@propagate_inbounds Base.getindex(d::SlotDifferences, k::Int) = d.U[d.indices[k]] - d.f_i
 
+"""
+    neighbour_states(U::AbstractVector, pg::ParticleGrid) -> AbstractVector
+
+Lazy view of the neighbours' states by neighbour slot: `neighbour_states(U, pg)[k] == U[pg.neighbor.indices[k]]`,
+so the states of the neighbours of particle `i` are the entries `k ∈ pg.neighbor.ranges[i]`. Nothing is copied:
+the view indexes `U` on the fly. In a kernel body it is a bits type, built from the kernel arguments at no cost.
+"""
 @inline neighbour_states(U::AbstractVector{S}, pg) where {S} = SlotStates{S, typeof(U), typeof(pg.neighbor.indices)}(U, pg.neighbor.indices)
+
+"""
+    neighbour_differences(U::AbstractVector{S}, pg::ParticleGrid, f_i::S) -> AbstractVector
+
+Lazy view of the differences of the neighbours' states to the state `f_i` of the centre particle, by neighbour
+slot: `neighbour_differences(U, pg, f_i)[k] == U[pg.neighbor.indices[k]] - f_i`. Like [`neighbour_states`](@ref),
+nothing is copied; this is the right-hand side of the MLS fits of particle `i` over its slots
+`pg.neighbor.ranges[i]`.
+"""
 @inline neighbour_differences(U::AbstractVector{S}, pg, f_i::S) where {S} =
     SlotDifferences{S, typeof(U), typeof(pg.neighbor.indices)}(U, pg.neighbor.indices, f_i)

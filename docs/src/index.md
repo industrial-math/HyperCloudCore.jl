@@ -49,13 +49,17 @@ scheme = MUSCL(T, 1, 1, 3, NoLimiter(), RusanovFlux())
 mood   = MOOD(EPD1(), MOODu2(1e-4 * dx[1]))
 ts     = GeneralRKTimeStepper(eq, scheme, mood, RK3_SSP_Tableau(T))
 
-# 4. Time loop
-t, tmax, cfl = zero(T), T(1), T(0.4)
-while t < tmax
-    dt = min(cfl * get_time_step(pg, eq, ts.divergence_interpolator), tmax - t)
-    ts(eq, pg, t, dt)
-    t += dt
+# 4. Time loop (in a function: a loop at the top level of a script cannot assign to the global `t`)
+function run!(ts, eq, pg, tmax, cfl)
+    t = zero(tmax)
+    while t < tmax
+        dt = min(cfl * get_time_step(pg, eq, ts.divergence_interpolator), tmax - t)
+        ts(eq, pg, t, dt)
+        t += dt
+    end
+    return t
 end
+run!(ts, eq, pg, T(1), T(0.4))
 ```
 
 To move the particles with the flow instead, construct the grid with `ParticleGrid(...; mover = LagrangianMover())` and define `fluid_velocity` for your PDE. Nothing else changes; see [Moving Grids (ALE)](@ref).
@@ -71,7 +75,7 @@ To move the particles with the flow instead, construct the grid with `ParticleGr
 | Time integration | `GeneralRKTimeStepper`, `IMEXButcherTableau` | Stages, implicit sources, boundary conditions, grid motion |
 | Robustness | `AbstractSlopeLimiter`, `MOOD` | *A priori* limiting and *a posteriori* order reduction |
 
-A call `ts(eq, pg, t, dt)` advances one step. Per stage, it forms the stage state (explicit predictor, then the implicit diagonal solve, then boundary conditions), runs the MOOD check against the previous stage, switches the grid to the stage positions if the grid moves, and evaluates the explicit right-hand side. At the end of the step it writes the new state and positions back into the grid and rebuilds the neighbour lists.
+A call `ts(eq, pg, t, dt)` advances one step. Per stage, it forms the stage state (explicit predictor, then the implicit diagonal solve, then boundary conditions), runs the MOOD check (against the previous stage for the substeps of an SSP tableau, against the state of the step start otherwise), switches the grid to the stage positions if the grid moves, and evaluates the explicit right-hand side. At the end of the step it writes the new state back into the grid; on a moving grid it also writes the new positions and rebuilds the neighbour lists.
 
 ## Conventions used throughout
 

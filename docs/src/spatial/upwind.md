@@ -46,4 +46,8 @@ This is the advective (quasi-linear) form $v\cdot\nabla u$, which is conservativ
 
 ```@docs
 UpwindDivergence
+UpwindAlgorithm
+ClassicAlgorithm
+TiwariAlgorithm
+PraveenAlgorithm
 ```

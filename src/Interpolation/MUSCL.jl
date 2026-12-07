@@ -38,7 +38,7 @@ end
 """
     MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER, INTERPS, L, NF} <: DivergenceInterpolator
     MUSCL(::Type{T}, dimension::Int, M::Int, max_order::Int, limiter, flux; div_order::Int=0)
-    (muscl::MUSCL)(eq, i, f_i, nb_slice, pg, ib)
+    (muscl::MUSCL)(eq, i, f_i, nb_slice, pg, U, ib, strategy)
 
 A divergence interpolator executing MUSCL-type interface reconstruction and flux evaluation. It dynamically tracks particle polynomial limits strictly via the underlying grid core.
 
@@ -58,7 +58,7 @@ A divergence interpolator executing MUSCL-type interface reconstruction and flux
 
 # Callable / Functor
 
-    (muscl::MUSCL)(eq, i, f_i, nb_slice, pg, ib, strat) -> State{M, T}
+    (muscl::MUSCL)(eq, i, f_i, nb_slice, pg, U, ib, strategy) -> State{M, T}
 
 Computes the divergence of the flux at particle `i`. Note that `MUSCL` relies on a pre-calculation pass (`update_content!`) to compute and limit the local gradients beforehand. The execution follows these steps:
 - Retrieves the pre-calculated, limited gradients for particle `i` and its neighbors.

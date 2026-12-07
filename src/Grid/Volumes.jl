@@ -34,6 +34,14 @@ export VolumeEstimator, ShepardVolumes, MLSVolumes, update_volumes!, interior_ma
 # in 1-D and 2-D (the lattice's midpoint rule). Measured against ∫_Ω f for non-harmonic f (R = 2.5Δx,
 # docs/src/particle_grids/volumes.md; a harmonic f such as exp(x) cos(y) cancels the leading terms).
 
+"""
+    VolumeEstimator
+
+Abstract supertype of the particle volume estimators, which compute the partition-of-unity quadrature weights
+`pg.core.volumes` (`Σ_interior V_i = |Ω|`, zero for the ghost particles): [`ShepardVolumes`](@ref) and
+[`MLSVolumes`](@ref). A new estimator implements `update_volumes!(pg, est)` ([`update_volumes!`](@ref));
+`ParticleGrid`, the time stepper (moving grids) and the particle adaptivity call it.
+"""
 abstract type VolumeEstimator end
 
 """
@@ -212,6 +220,16 @@ end
 # -------------------------------------------------------------------------
 # Shepard volumes
 # -------------------------------------------------------------------------
+"""
+    update_volumes!(pg::ParticleGrid, est::VolumeEstimator) -> nothing
+
+Recompute the particle volumes `pg.core.volumes[1:pg.meta.N]` of the current cloud with the estimator `est`
+([`ShepardVolumes`](@ref) or [`MLSVolumes`](@ref)). Negative volumes are clamped to zero, the ghost particles get
+zero, and the interior volumes are rescaled to sum to `domain_volume(pg)` ([`domain_volume`](@ref)).
+`ShepardVolumes` reads the current neighbour lists and weights (run the neighbour search first) and runs as kernels
+on every backend; with a weight function that is not bounded at zero distance it warns and uses uniform volumes.
+`MLSVolumes` sweeps a background lattice on the host (a device grid is copied to the host and back).
+"""
 function update_volumes!(pg::ParticleGrid{D, M, T}, est::ShepardVolumes) where {D, M, T}
     N   = pg.meta.N
     N == 0 && return nothing

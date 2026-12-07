@@ -171,7 +171,19 @@ Source term evaluated implicitly via stiff solvers during IMEX integration.
 """
 abstract type AbstractImplicitSourceTerm <: AbstractSourceTerm end
 
+"""
+    NoExplicitSource()
+
+Empty explicit source term: `evaluate_source` returns a zero state.
+"""
 struct NoExplicitSource <: AbstractExplicitSourceTerm end
+
+"""
+    NoImplicitSource()
+
+Empty implicit source term: `evaluate_source` returns a zero state and `implicit_solve` returns its input state
+unchanged.
+"""
 struct NoImplicitSource <: AbstractImplicitSourceTerm end
 
 """

@@ -18,8 +18,14 @@ densely is not, and such systems are not the large ones in practice.
 A block equation is a `HyperbolicPDE{D, W, T}` whose state type is one block of width ``W``, with
 ``n_b`` blocks in total. It implements the three functions of the contract: `num_blocks`, `block_flux` and
 `block_max_eigenvalue`. Every `HyperbolicPDE` is a block equation with one block (the defaults forward to
-`flux` and `max_eigenvalue`), so the block pipeline reproduces the standard one for any equation,
-bit for bit.
+`flux` and `max_eigenvalue`), so for an equation without source terms the block pipeline reproduces the
+standard one on a static grid and with a prescribed mover: bit for bit with periodic, `FixedDirichlet` and
+`OutflowBC` boundaries, to round-off with the fit-based conditions (`ExtrapolationBC`, `MirrorBC`), whose ghost
+fits the block pipeline evaluates as weights of the donor stencil's states. The defaults end there: a source has to
+be written as a block source (below), a Lagrangian mover needs [`block_fluid_velocity`](@ref), which has no
+default, and runs in the frozen-velocity frame where the standard stepper with MUSCL uses its conservative
+Lagrangian frame (see [Moving grids on blocks](@ref)), and a `MirrorBC` operator gets `BlockOf(eq, b)`, so one
+whose method is typed on the equation itself is refused at the start of the step.
 
 [`BlockOf`](@ref)`(eq, b)` is block `b` as an ordinary PDE: `flux` and `max_eigenvalue` forward to the block
 functions with the block index as a run-time field, so a single compiled kernel serves every block.
@@ -47,7 +53,7 @@ eq  = MyDVM(...)                                   # a HyperbolicPDE{D, W, T} wi
 pg  = ParticleGrid(geom, dxs, weight, W)           # W components per particle
 bs  = BlockState(eq, pg)
 set_block_states!((x, b) -> initial_block(x, b), bs, pg)
-ts  = BlockTimeStepper(eq, MUSCL(T, D, W, 2, MinmodLimiter(:hard), RusanovFlux()), RK3_SSP_Tableau(T))
+ts  = BlockTimeStepper(eq, MUSCL(T, D, W, 2, VenkatakrishnanLimiter(), RusanovFlux()), RK3_SSP_Tableau(T))
 dt  = 0.3 * get_time_step(pg, eq, ts.inner.divergence_interpolator, bs)
 ts(eq, pg, bs, t, dt)
 f_b = block_view(bs, b)                            # the states of block b
@@ -93,7 +99,8 @@ with the wave speed bound [`block_max_eigenvalue`](@ref)`(eq, U, d, b, w_i)` (th
 block's velocities makes the dissipation vanish where the block moves with the frame), the positions are stage
 variables as in the standard stepper and the volumes are re-estimated at the end of the step. The conservative
 Lagrangian frame of the standard stepper, which evaluates the frame velocity of every interface state, has no
-block form: a block cannot give the fluid velocity. Moving boundary pieces are not available yet.
+block form: a block cannot give the fluid velocity. Moving boundary pieces are placed and swept as in the standard
+stepper (see [below](@ref "Adaptivity, reordering and moving pieces on blocks")).
 
 ## Walls on blocks
 

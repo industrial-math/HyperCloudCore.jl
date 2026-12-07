@@ -48,7 +48,7 @@ The `context::Dict{Symbol, Any}` carries everything that is already built:
 | `:Grid` | [`build_particle_grid`](@ref) | [`build_mood_criterion`](@ref), memory reservation |
 | `:Flux`, `:Limiter`, `:MOOD`, `:Scheme`, `:Tableau` | the respective builders | [`build_scheme`](@ref), [`build_timestepper`](@ref) |
 | `:ExplicitSources`, `:ImplicitSources` | caller | [`build_timestepper`](@ref) |
-| `:VolumeEstimator` (optional) | caller | [`build_timestepper`](@ref) |
+| `:VolumeEstimator` | [`build_particle_grid`](@ref) (the estimator of the initial volumes) | [`build_timestepper`](@ref), [`build_adaptivity`](@ref) (`ShepardVolumes()` if the key is absent) |
 | `:Storage` (array type, default `Array`) | caller | [`build_particle_grid`](@ref) ([`device_grid`](@ref)), [`build_scheme`](@ref), [`build_timestepper`](@ref) |
 | `:MemoryLimit` (bytes), `:MemoryTolerance`, `:SlotsPerParticle` | caller | [`build_timestepper`](@ref) ([`reserve!`](@ref); stores the reservation in `:Memory`) |
 
@@ -62,14 +62,27 @@ The `context::Dict{Symbol, Any}` carries everything that is already built:
 | [`build_weights`](@ref) | `Weight` | `:name` | `:exponential`, `:inverse` |
 | [`build_mover`](@ref) | `Grid` | `:mover` | `:none`, `:lagrangian`, `:scaled_lagrangian`, `:sinusoidal` |
 | [`build_volume_estimator`](@ref) | `Grid` | `:volumes` | `:shepard`, `:mls` |
-| [`build_flux`](@ref) | `Flux` | `:name` | `:Rusanov`, `:Upwind` |
+| [`build_flux`](@ref) | `Flux` | `:name` | `:Rusanov`, `:AlignedRusanov`, `:Upwind` |
 | [`build_limiter`](@ref) | `Limiter` | `:name` | `:none`, `:minmod`, `:superbee`, `:VK`, `:BJ` (+ `:mode`) |
-| [`build_mood`](@ref) | `MOOD` | `:criterion`, `:strategy` | `:none`/`:only`/`:U1`/`:U2`; `:EPD0`/`:SEPD0`/`:EPD1`/`:EPD2` |
+| [`build_mood`](@ref) | `MOOD` | `:criterion`, `:strategy` | `:none`/`:only`/`:PAD`/`:U1`/`:U2`/`:U3`/`:K`/`:NAD`/`:SMIN`/`:SPROD`; `:EPD0`/`:SEPD0`/`:EPD1`/`:EPD2` |
 | [`build_scheme`](@ref) | `Scheme` | `:name` | `:MUSCL`, `:Upwind`, `:Central`, `:WENO` |
-| [`build_tableau`](@ref) | `Time` | `:stepper` | `:Euler`, `:RK2`, `:RK2Ralston`, `:RK3`, `:RK4`, `:IMEXEuler`, `:ARS222`, `:ARS233`, `:PRSSP3`, `:SSP332` |
+| [`build_tableau`](@ref) | `Time` | `:stepper` | `:Euler`, `:RK2`, `:RK2Ralston`, `:RK3`, `:RK4`, `:RK4SSP`, `:IMEXEuler`, `:ARS222`, `:ARS233`, `:PRSSP3`, `:SSP332` |
 | [`build_adaptivity`](@ref) | `Adapt` | `:enabled` | `true`/`false` (+ the [`ParticleAdaptivity`](@ref) knobs) |
 
 [`build_particle_grid`](@ref) calls [`build_weights`](@ref), [`build_mover`](@ref) and [`build_volume_estimator`](@ref) itself, and [`build_domain`](@ref) resolves the boundary conditions with [`parse_bc`](@ref). The per-builder keys are listed in the docstrings below.
+
+## Parameter conversion
+
+Configuration values arrive as plain numbers, tuples or vectors. The `param2*` helpers turn them into the static
+array aliases of the package (see [Abstract Types](@ref)), e.g. for the constructor of a PDE in the wrapper:
+
+```@docs
+param2uvec
+param2xvec
+param2svec
+param2fvec
+param2vel
+```
 
 ## Reference
 
