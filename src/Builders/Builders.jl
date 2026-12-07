@@ -42,7 +42,7 @@
 export real_type, storage_type
 export build_weights, build_domain, parse_bc, build_particle_grid, build_mover, build_volume_estimator
 export build_flux, build_limiter, build_mood, build_mood_criterion, build_mood_strategy, build_scheme
-export build_tableau, build_timestepper, build_adaptivity
+export build_tableau, build_timestepper, build_block_timestepper, build_adaptivity
 
 """
     real_type(context) -> DataType

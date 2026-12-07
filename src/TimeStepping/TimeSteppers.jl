@@ -32,14 +32,13 @@ MOODWork(::Type{AT} = Array; diagnostics = nothing, scale = nothing) where {AT <
 
 # (`nb`: the blocks per particle of the block pipeline, for the diagnostics; the masks are per particle)
 function update_size!(w::MOODWork, N::Int, nb::Int = 1)
-    ensure_capacity!(w.triggered, N); ensure_capacity!(w.changed, N)
-    ensure_capacity!(w.dirty, N);     ensure_capacity!(w.scratch, N)
-    ensure_capacity!(w.snapshot, N);  ensure_capacity!(w.triggered_step, N)
+    foreach(g -> ensure_capacity!(g, N), _mask_buffers(w))
     w.N[] = N
-    w.scale === nothing || ensure_capacity!(w.scale, N)
     update_size!(w.diagnostics, N, nb)
     return nothing
 end
+# The per-particle buffers of the MOOD scratch (`update_size!` and the memory budget iterate them)
+_mask_buffers(w::MOODWork) = (w.triggered, w.changed, w.dirty, w.scratch, w.snapshot, w.triggered_step, (w.scale === nothing ? () : (w.scale,))...)
 
 """
     InteractionBuffer{D, M, T}(storage = Array)
@@ -102,6 +101,85 @@ include("MOODCriteria.jl")
 include("GridMovers.jl")
 
 # =========================================================================
+# THE STAGE BUFFERS: what a step works with besides the equation and its sources
+# =========================================================================
+"""
+    StageBuffers(pde, div_interp, mood, tableau; full_search_per_stage = false,
+                 volume_estimator = ShepardVolumes(), storage = Array, mood_substeps = true)
+
+What a Runge–Kutta step works with besides the equation and its sources, shared by `GeneralRKTimeStepper` (its
+`stages`, one state) and `BlockTimeStepper` (its `stages`, the blocks of a state block-major): the scheme
+(`divergence_interpolator`), the MOOD object and its scratch (`work`), the static tableau, the options (see
+`GeneralRKTimeStepper`) and the stage buffers (`Growable`s on `storage`). `pde` gives the types (`D`, `W`, `T`) and the
+checks of the criterion and the scheme; it is not stored.
+
+The buffers are declared once, with their sizing class: `_state_buffers` (one entry per particle and block),
+`_substep_buffers` (the same when MOOD checks the Euler substeps), `_moving_buffers` (one per particle on a moving
+grid), the interaction buffer (per neighbour slot and block of a launch) and the MOOD masks (per particle);
+`update_size!` and the memory budget (`particle_buffers`, `slot_buffers`) iterate that declaration.
+"""
+struct StageBuffers{D, M, T, G <: DivergenceInterpolator, MO <: MOOD, VE <: Union{Nothing, VolumeEstimator}, S,
+                    GS <: Growable{State{M, T}}, GP <: Growable{Space{D, T}}, GT <: Growable{T},
+                    IB <: InteractionBuffer{D, M, T}, WORK <: MOODWork, BT <: IMEXButcherTableau{T}}
+    divergence_interpolator::G
+    mood::MO
+    tableau::BT          # static form (`static_tableau`): a bits kernel argument of concrete type
+    full_search_per_stage::Bool
+    volume_estimator::VE
+    substep_ratio::T     # Δt/C per Δt of the Euler substeps MOOD checks; 0: check the stage candidates
+
+    rho_n::GS
+    rho_cand::GS
+    rho_sub::GS
+    # Stage arrays as tuples (one entry per stage): indexable inside kernels, unlike a Vector of Vectors.
+    Y_stages::NTuple{S, GS}
+    K_E_stages::NTuple{S, GS}
+    K_I_stages::NTuple{S, GS}
+
+    x_n::GP
+    x_cand::GP
+    X_stages::NTuple{S, GP}
+    K_X_stages::NTuple{S, GP}
+
+    v_n::GT
+    v_cand::GT
+    V_stages::NTuple{S, GT}
+    K_V_stages::NTuple{S, GT}
+
+    int_buffer::IB
+    work::WORK
+    num_stages::Int
+end
+function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, tableau::IMEXButcherTableau{T};
+                      full_search_per_stage::Bool = false,
+                      volume_estimator::VE = ShepardVolumes(), storage::Type{AT} = Array, mood_substeps::Bool = true,
+                      ssp::Real = ssp_coefficient(tableau)) where {D, M, T, G <: DivergenceInterpolator, VE <: Union{Nothing, VolumeEstimator}, AT <: AbstractArray}
+    s  = num_stages(tableau)
+    C  = ssp                         # (the SSP coefficient of the Euler substeps MOOD checks)
+    bt = static_tableau(tableau, Val(s))
+    states    = () -> Growable{State{M, T}}(AT)
+    positions = () -> Growable{Space{D, T}}(AT)
+    volumes   = () -> Growable{T}(AT)
+    ib   = InteractionBuffer{D, M, T}(AT)
+    # (the criterion's parameters in the float type of the state, see `_criterion_precision`; unchanged if they are)
+    mood = _mood_precision(mood, T)
+    _check_criterion(mood.criterion, pde, div_interp)
+    _check_wall_scheme(div_interp)
+    _warn_deprecated_hooks(pde, div_interp, mood.strategy)
+    work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
+    ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
+    return StageBuffers{D, M, T, G, typeof(mood), VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
+        div_interp, mood, bt, full_search_per_stage, volume_estimator, ratio,
+        states(), states(), states(),
+        ntuple(_ -> states(), s), ntuple(_ -> states(), s), ntuple(_ -> states(), s),
+        positions(), positions(),
+        ntuple(_ -> positions(), s), ntuple(_ -> positions(), s),
+        volumes(), volumes(),
+        ntuple(_ -> volumes(), s), ntuple(_ -> volumes(), s),
+        ib, work, s)
+end
+
+# =========================================================================
 # THE TIME STEPPER
 # =========================================================================
 """
@@ -161,6 +239,8 @@ false` checks the stage candidates everywhere.
   the stage candidates.
 
 # Fields
+`pde`, `explicit_sources`, `implicit_sources` and `stages`, the `StageBuffers` (the scheme, MOOD, the tableau, the
+options and the stage buffers), whose fields read as the stepper's own (`ts.rho_n`, `ts.divergence_interpolator`, …):
 - `rho_n`, `rho_cand`, `Y_stages`, `K_E_stages`, `K_I_stages`: states and RHS (`K_E = -div(F − w_i ρ) + S_expl`).
 - `rho_sub`, `substep_ratio`: the Euler substep MOOD checks and its step `Δt/C` per `Δt` (`0`: the
   stage candidates are checked; `rho_sub` is then never sized).
@@ -179,51 +259,18 @@ through the stepper's copy.
 struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterpolator, MO <: MOOD,
                             EST <: Tuple{Vararg{AbstractExplicitSourceTerm}},
                             IST <: Tuple{Vararg{AbstractImplicitSourceTerm}},
-                            VE <: Union{Nothing, VolumeEstimator}, S,
-                            GS <: Growable{State{M, T}}, GP <: Growable{Space{D, T}}, GT <: Growable{T},
-                            IB <: InteractionBuffer{D, M, T}, WORK <: MOODWork,
-                            BT <: IMEXButcherTableau{T}} <: TimeStepper
+                            SB <: StageBuffers{D, M, T, G, MO}} <: TimeStepper
     pde::PDE
-    divergence_interpolator::G
-    mood::MO
     explicit_sources::EST
     implicit_sources::IST
-    tableau::BT          # static form (`static_tableau`): a bits kernel argument of concrete type
-    full_search_per_stage::Bool
-    volume_estimator::VE
-    substep_ratio::T     # Δt/C per Δt of the Euler substeps MOOD checks; 0: check the stage candidates
-
-    rho_n::GS
-    rho_cand::GS
-    rho_sub::GS
-    # Stage arrays as tuples (one entry per stage): indexable inside kernels, unlike a Vector of Vectors.
-    Y_stages::NTuple{S, GS}
-    K_E_stages::NTuple{S, GS}
-    K_I_stages::NTuple{S, GS}
-
-    x_n::GP
-    x_cand::GP
-    X_stages::NTuple{S, GP}
-    K_X_stages::NTuple{S, GP}
-
-    v_n::GT
-    v_cand::GT
-    V_stages::NTuple{S, GT}
-    K_V_stages::NTuple{S, GT}
-
-    int_buffer::IB
-    work::WORK
-    num_stages::Int
+    stages::SB
 
     function GeneralRKTimeStepper(
-        pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MO,
-        explicit_sources::EST, implicit_sources::IST, tableau::IMEXButcherTableau{T};
-        full_search_per_stage::Bool = false,
-        volume_estimator::VE = ShepardVolumes(), storage::Type{AT} = Array, mood_substeps::Bool = true
-    ) where {D, M, T, G, MO <: MOOD, EST <: Tuple{Vararg{AbstractExplicitSourceTerm}}, IST <: Tuple{Vararg{AbstractImplicitSourceTerm}},
-             VE <: Union{Nothing, VolumeEstimator}, AT <: AbstractArray}
-        s  = num_stages(tableau)
-        C  = ssp_coefficient(tableau)
+        pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD,
+        explicit_sources::EST, implicit_sources::IST, tableau::IMEXButcherTableau{T}; kwargs...
+    ) where {D, M, T, G, EST <: Tuple{Vararg{AbstractExplicitSourceTerm}}, IST <: Tuple{Vararg{AbstractImplicitSourceTerm}}}
+        s = num_stages(tableau)
+        C = ssp_coefficient(tableau)                    # (of the tableau as given: the converted one below has an implicit part)
         if !isempty(implicit_sources) && all(iszero, tableau.a) && all(iszero, tableau.b)   # no implicit part
             @warn "Implicit source terms given with a purely explicit tableau: they are applied explicitly, with the " *
                   "explicit weights of the tableau (no implicit solve)."
@@ -233,30 +280,32 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
             @warn "Implicit source terms given with a tableau whose implicit part has a zero diagonal: they are " *
                   "evaluated explicitly, with the implicit weights of the tableau (no implicit solve)."
         end
-        bt = static_tableau(tableau, Val(s))
-        states    = () -> Growable{State{M, T}}(AT)
-        positions = () -> Growable{Space{D, T}}(AT)
-        volumes   = () -> Growable{T}(AT)
-        ib   = InteractionBuffer{D, M, T}(AT)
-        # (the criterion's parameters in the float type of the state, see `_criterion_precision`; unchanged if they are)
-        mood = _mood_precision(mood, T)
-        _check_criterion(mood.criterion, pde, div_interp)
-        _warn_deprecated_hooks(pde, div_interp, mood.strategy)
-        _check_wall_scheme(div_interp)
-        work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
-        ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
-        new{D, M, T, typeof(pde), G, typeof(mood), EST, IST, VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
-            pde, div_interp, mood, explicit_sources, implicit_sources, bt,
-            full_search_per_stage, volume_estimator, ratio,
-            states(), states(), states(),
-            ntuple(_ -> states(), s), ntuple(_ -> states(), s), ntuple(_ -> states(), s),
-            positions(), positions(),
-            ntuple(_ -> positions(), s), ntuple(_ -> positions(), s),
-            volumes(), volumes(),
-            ntuple(_ -> volumes(), s), ntuple(_ -> volumes(), s),
-            ib, work, s
-        )
+        sb = StageBuffers(pde, div_interp, mood, tableau; ssp = C, kwargs...)
+        new{D, M, T, typeof(pde), G, typeof(sb.mood), EST, IST, typeof(sb)}(pde, explicit_sources, implicit_sources, sb)
     end
+end
+# The fields of the stage buffers read as the stepper's own (`ts.rho_n`, `ts.mood`, …)
+@inline Base.getproperty(ts::GeneralRKTimeStepper, s::Symbol) =
+    (s === :pde || s === :explicit_sources || s === :implicit_sources || s === :stages) ? getfield(ts, s) : getfield(getfield(ts, :stages), s)
+Base.propertynames(::GeneralRKTimeStepper, private::Bool = false) = (fieldnames(GeneralRKTimeStepper)..., fieldnames(StageBuffers)...)
+# The stage buffers of a stepper, or the buffers themselves
+const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M, T}}
+
+# The declaration of the buffers by sizing class (see `StageBuffers`)
+_state_buffers(sb::_Stages) = (sb.rho_n, sb.rho_cand, sb.Y_stages..., sb.K_E_stages..., sb.K_I_stages...)
+_substep_buffers(sb::_Stages) = _checks_substeps(sb) ? (sb.rho_sub,) : ()
+_moving_buffers(sb::_Stages) = (sb.x_n, sb.x_cand, sb.X_stages..., sb.K_X_stages..., sb.v_n, sb.v_cand, sb.V_stages..., sb.K_V_stages...)
+
+# The buffers for `nb` blocks of `N` particles (`nb = 1`: one state): the state buffers `nb N` (block-major), the
+# positions and volumes of a moving grid and the MOOD masks per particle, the interaction buffer for the `nc` blocks of
+# a launch (`M_neighbors` slots each)
+function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bool, nc::Int)
+    foreach(g -> ensure_capacity!(g, nb * N), _state_buffers(sb))
+    foreach(g -> ensure_capacity!(g, nb * N), _substep_buffers(sb))
+    moving && foreach(g -> ensure_capacity!(g, N), _moving_buffers(sb))
+    uses_slot_buffers(sb.divergence_interpolator) && update_size!(sb.int_buffer, nc * M_neighbors)
+    update_size!(sb.work, N, nb)
+    return nothing
 end
 
 """
@@ -292,7 +341,7 @@ GeneralRKTimeStepper(pde::HyperbolicPDE{D, M, T}, div_interp, mood::MOOD, tablea
 Per-step diagnostic: `true` for every particle that dropped an order during the last step. A view of the
 stepper's mask over the particles of that step (the buffer behind it is over-allocated).
 """
-mood_flags(ts::GeneralRKTimeStepper) = view(parent(ts.work.triggered_step), 1:ts.work.N[])
+mood_flags(ts::_Stages) = view(parent(ts.work.triggered_step), 1:ts.work.N[])
 
 """
     mood_inadmissible(ts::GeneralRKTimeStepper) -> Int
@@ -306,7 +355,7 @@ irregular cloud; `AlignedRusanovFlux` is local-extremum-diminishing). The run go
 (sub)step, which often ends it a few steps later. The stepper warns the first time it happens; the count is `0`
 without a MOOD criterion (`NoMOOD` checks nothing).
 """
-mood_inadmissible(ts::GeneralRKTimeStepper) = ts.work.inadmissible[]
+mood_inadmissible(ts::_Stages) = ts.work.inadmissible[]
 
 """
     mood_diagnostics(ts) -> MOODDiagnostics or nothing
@@ -314,7 +363,7 @@ mood_inadmissible(ts::GeneralRKTimeStepper) = ts.work.inadmissible[]
 The MOOD diagnostics of the stepper `ts` ([`MOODDiagnostics`](@ref)): what MOOD rejected and why since the last
 [`reset_mood_diagnostics!`](@ref), `nothing` unless the stepper's `MOOD` object was built with `diagnostics = true`.
 """
-mood_diagnostics(ts::GeneralRKTimeStepper) = ts.work.diagnostics
+mood_diagnostics(ts::_Stages) = ts.work.diagnostics
 mood_diagnostics(::TimeStepper) = nothing             # (a stepper of another kind records none)
 reset_mood_diagnostics!(ts::TimeStepper) = reset_mood_diagnostics!(mood_diagnostics(ts))
 
@@ -376,31 +425,7 @@ function _sync_substeps(pg::ParticleGrid{D, M, T}, t0::T, t::T) where {D, M, T}
     return n
 end
 
-function update_size!(ts::GeneralRKTimeStepper, N::Int, M_neighbors::Int, moving::Bool)
-    ensure_capacity!(ts.rho_n, N)
-    ensure_capacity!(ts.rho_cand, N)
-    _checks_substeps(ts) && ensure_capacity!(ts.rho_sub, N)
-    for i in 1:ts.num_stages
-        ensure_capacity!(ts.Y_stages[i], N)
-        ensure_capacity!(ts.K_E_stages[i], N)
-        ensure_capacity!(ts.K_I_stages[i], N)
-    end
-    if moving
-        ensure_capacity!(ts.x_n, N)
-        ensure_capacity!(ts.x_cand, N)
-        ensure_capacity!(ts.v_n, N)
-        ensure_capacity!(ts.v_cand, N)
-        for i in 1:ts.num_stages
-            ensure_capacity!(ts.X_stages[i], N)
-            ensure_capacity!(ts.K_X_stages[i], N)
-            ensure_capacity!(ts.V_stages[i], N)
-            ensure_capacity!(ts.K_V_stages[i], N)
-        end
-    end
-    uses_slot_buffers(ts.divergence_interpolator) && update_size!(ts.int_buffer, M_neighbors)
-    update_size!(ts.work, N)
-    return nothing
-end
+update_size!(ts::GeneralRKTimeStepper, N::Int, M_neighbors::Int, moving::Bool) = update_size!(ts, N, 1, M_neighbors, moving, 1)
 update_size!(ts::GeneralRKTimeStepper, N::Int, M_neighbors::Int) = update_size!(ts, N, M_neighbors, true)
 
 # =========================================================================
@@ -679,7 +704,7 @@ end
 # stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
 # sources applied explicitly): `h` for the stage it starts from. (Point values: in the content form of a moving grid the
 # terms carry the stage volumes, which this ignores.)
-function _mood_implicit_parts(ts::GeneralRKTimeStepper{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
+function _mood_implicit_parts(ts::_Stages{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
     ((_needs_implicit_parts(ts.mood.criterion) || ts.work.diagnostics !== nothing) && with_implicit) || return nothing
     s, bt = ts.num_stages, ts.tableau
     S  = Val(length(ts.K_I_stages))
@@ -691,12 +716,12 @@ end
 
 # The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or
 # else at most the step (the stage candidates against `Uⁿ`)
-@inline _mood_check_step(ts::GeneralRKTimeStepper, dt) = _checks_substeps(ts) ? dt * ts.substep_ratio : dt
+@inline _mood_check_step(ts::_Stages, dt) = _checks_substeps(ts) ? dt * ts.substep_ratio : dt
 # MOOD checks the Euler substeps (an SSP tableau, a criterion that flags anything)
-@inline _checks_substeps(ts::GeneralRKTimeStepper) = ts.substep_ratio > zero(ts.substep_ratio) && !(ts.mood.criterion isa NoMOOD)
+@inline _checks_substeps(ts::_Stages) = ts.substep_ratio > zero(ts.substep_ratio) && !(ts.mood.criterion isa NoMOOD)
 # The reference of a MOOD check (the bounds of the DMP, the ranges of the plateau test): the state an Euler substep starts
 # from, `Y_{i-1}`, or else the state of the step start `Uⁿ` (see the stepper's docstring)
-@inline _mood_reference(ts::GeneralRKTimeStepper, Y_prev) = _checks_substeps(ts) ? Y_prev : ts.rho_n
+@inline _mood_reference(ts::_Stages, Y_prev) = _checks_substeps(ts) ? Y_prev : ts.rho_n
 
 """
     form_substep!(ts, pg, i, dt) -> rho_sub
@@ -731,7 +756,7 @@ end
 
 # Switch the grid to stage geometry X (frozen topology or full search); the ghosts of moving pieces are placed at
 # the stage time first (X holds their positions of the step start)
-function _apply_stage_geometry!(ts::GeneralRKTimeStepper, pg, X, t_n, t_i)
+function _apply_stage_geometry!(ts::_Stages, pg, X, t_n, t_i)
     place_ghosts!(pg, X, t_n, t_i)
     set_positions!(pg, X, ts.full_search_per_stage)
     ts.full_search_per_stage && uses_slot_buffers(ts.divergence_interpolator) && update_size!(ts.int_buffer, length(pg.neighbor.indices))

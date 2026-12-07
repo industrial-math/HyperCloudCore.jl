@@ -12,7 +12,8 @@ the grid, the scheme and the stepper are reserved under that limit (`reserve!`, 
 """
 function build_timestepper end
 
-function build_timestepper(context::Dict; time_conf::Dict = Dict{Symbol, Any}())
+# The options of the stage buffers from the `Time` keys and the context (see `build_timestepper`)
+function _stepper_options(context::Dict, time_conf::Dict)
     # (removed: it restored the maximum order before every stage, had no test and no user; ignoring the key would
     # silently change what a configuration asks for)
     haskey(time_conf, :reset_orders_per_stage) &&
@@ -20,9 +21,12 @@ function build_timestepper(context::Dict; time_conf::Dict = Dict{Symbol, Any}())
     kwargs = (; full_search_per_stage  = get(time_conf, :full_search_per_stage, false)::Bool,
                 mood_substeps          = get(time_conf, :mood_substeps, true)::Bool,
                 storage                = storage_type(context))
-    if haskey(context, :VolumeEstimator)
-        kwargs = (; kwargs..., volume_estimator = context[:VolumeEstimator])
-    end
+    haskey(context, :VolumeEstimator) && (kwargs = (; kwargs..., volume_estimator = context[:VolumeEstimator]))
+    return kwargs
+end
+
+function build_timestepper(context::Dict; time_conf::Dict = Dict{Symbol, Any}())
+    kwargs = _stepper_options(context, time_conf)
     ts = GeneralRKTimeStepper(
         context[:Equation], context[:Scheme], context[:MOOD],
         context[:ExplicitSources], context[:ImplicitSources], context[:Tableau]::IMEXButcherTableau;
@@ -35,4 +39,20 @@ function build_timestepper(context::Dict; time_conf::Dict = Dict{Symbol, Any}())
         context[:Memory] = reserve!(pg, ts, context[:Scheme]; rkw...)
     end
     return ts
+end
+
+"""
+    build_block_timestepper(context, sources::Tuple; time_conf = Dict(), blocks_per_launch = :auto, blocks = 1:num_blocks(eq)) -> BlockTimeStepper
+
+The [`BlockTimeStepper`](@ref) of the block equation `context[:Equation]` with the block sources `sources`
+([`BlockSourceTerm`](@ref)s), the scheme, MOOD and tableau of the context and the options of [`build_timestepper`](@ref)
+(the `Time` keys, `context[:VolumeEstimator]`, the storage). No memory reservation: the block stepper is reserved
+together with its [`BlockState`](@ref) (`reserve!(pg, ts, bs, scheme; limit)`). `blocks`: the block range of the part of a
+state split over devices (see [`BlockDevices`](@ref)).
+"""
+function build_block_timestepper(context::Dict, sources::Tuple{Vararg{BlockSourceTerm}}; time_conf::Dict = Dict{Symbol, Any}(),
+                                 blocks_per_launch::Union{Int, Symbol} = :auto, blocks::Union{Nothing, UnitRange{Int}} = nothing)
+    eq = context[:Equation]::HyperbolicPDE
+    return BlockTimeStepper(eq, context[:Scheme], context[:MOOD], sources, context[:Tableau]::IMEXButcherTableau;
+                            blocks_per_launch, blocks = something(blocks, 1:num_blocks(eq)), _stepper_options(context, time_conf)...)
 end

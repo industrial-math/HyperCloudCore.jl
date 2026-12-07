@@ -1515,6 +1515,14 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         # the host reduction of a user's partial: the sum of the components of every interior particle
         tot = host_reduction((Y, N, nb, blocks, p) -> sum(b -> sum(Y[(b - 1) * N + p]), blocks), devs, Float64)
         @test all(i -> tot[i] ≈ sum(b -> sum(bs1.data[(b - 1) * bs1.N[] + i]), 1:4), 1:bs1.N[])
+        # (the two walls are one condition (equal immutable objects): one wall pass over the ghosts of both tags on the
+        # split state too, the ghost rows gathered for the group, bit for bit the single stepper above)
+        @test haskey(devs.ghosts, (1, 2)) && !haskey(devs.ghosts, 1)
+        # the stage buffers of a stepper (`ts.inner` reads them as well), and the builder of a block stepper
+        @test ts1.inner === ts1.stages && ts1.stages isa HyperCloudCore.StageBuffers
+        ctx = Dict{Symbol, Any}(:Equation => eq2, :Scheme => interp(2), :MOOD => MOOD(NoMOOD()), :Tableau => RK3_SSP_Tableau(Float64))
+        tsb = build_block_timestepper(ctx, (); time_conf = Dict{Symbol, Any}(:reset_orders_per_stage => true), blocks_per_launch = 2, blocks = 2:3)
+        @test tsb isa BlockTimeStepper && tsb.blocks == 2:3 && tsb.blocks_per_launch == 2 && tsb.stages.reset_orders_per_stage
 
         # 5. the refusals: parts that do not cover the blocks, a source without the additive form, an equation whose
         #    cross-block admissibility has none, a wall operator without one
