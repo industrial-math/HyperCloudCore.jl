@@ -65,19 +65,23 @@ interior_indices(pg) = findall(i -> !pg.core.is_boundary[i], 1:pg.meta.N)
 #                                  and one per 2.5 GiB of free memory); 1 runs every group in this process, one
 #                                  after the other.
 #   HYPERCLOUDCORE_TEST_GROUP=name runs one group in this process (what the parallel runner starts).
+# The runner starts the groups in this order, the longest first (measured with 3 threads per group: 3.5-5 min for the
+# first four, 2.5-3 min for the last three), so that fewer processes than groups (4 on the CI runners) end together.
 const TEST_GROUPS = [
-    "core"       => ["unit_core.jl"],
+    "schemes"    => ["unit_schemes.jl"],
+    "blocks"     => ["unit_block.jl", "unit_checkpoint.jl"],
     "backends-a" => ["unit_backends.jl"],
     "backends-b" => ["unit_backends.jl"],
-    "schemes"    => ["unit_schemes.jl", "unit_block.jl", "unit_checkpoint.jl", "unit_wallfaces.jl"],
+    "core"       => ["unit_core.jl"],
     "pipeline"   => ["pipeline_tests.jl"],
+    "walls"      => ["unit_wallfaces.jl"],
 ]
 const TEST_GROUP = get(ENV, "HYPERCLOUDCORE_TEST_GROUP", "")
 TEST_GROUP == "" || TEST_GROUP in first.(TEST_GROUPS) ||
     error("HYPERCLOUDCORE_TEST_GROUP=$(TEST_GROUP) is not a test group ($(join(first.(TEST_GROUPS), ", ")))")
 
 # The execution-backend parity cases are split over the two `backends` groups (all of them when run in one process).
-_backend_cases(cases) = TEST_GROUP == "backends-a" ? cases[1:5] : TEST_GROUP == "backends-b" ? cases[6:end] : cases
+_backend_cases(cases) = TEST_GROUP == "backends-a" ? cases[1:6] : TEST_GROUP == "backends-b" ? cases[7:end] : cases
 
 function run_group(name; label = name)
     @testset "$label" begin

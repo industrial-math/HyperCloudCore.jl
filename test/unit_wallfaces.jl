@@ -4,6 +4,8 @@
 # velocities, F* = ½ (v + a) f_L + ½ (v − a) f_R per component: linear in the states, so the faces close the pairs with
 # it (the half fluxes of a state are Σ_k ½ (v_k ± a) f_k).
 
+@isdefined(block_pg_1d) || include("block_helpers.jl")      # (the transport, `advance!`, `block_vs_full` of the block tests)
+
 struct EmitWall
     closing::Bool
     locally::Bool                # the emission made per particle (as for a wall whose face depends on the gas)
