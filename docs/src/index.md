@@ -22,7 +22,7 @@ A 1-D periodic advection problem, with a third-order MUSCL scheme, MOOD, and SSP
 
 ```julia
 using HyperCloudCore, StaticArrays
-import HyperCloudCore: flux, max_eigenvalue, velocity
+import HyperCloudCore: flux, max_eigenvalue, wave_speed
 
 # 1. The PDE: ∂t u + ∂x (c u) = 0
 struct Advection1D{T} <: HyperbolicPDE{1, 1, T}
@@ -30,7 +30,7 @@ struct Advection1D{T} <: HyperbolicPDE{1, 1, T}
 end
 flux(eq::Advection1D{T}, u::State) where {T}       = Flux{1, 1, T}((eq.c * u,))
 max_eigenvalue(eq::Advection1D, u::State, d::Int)  = abs(eq.c)
-velocity(eq::Advection1D{T}, u::State, d::Int) where {T} = SMatrix{1, 1, T}(eq.c)
+wave_speed(eq::Advection1D, u::State, d::Int)     = eq.c
 
 # 2. Geometry and particles
 T    = Float64

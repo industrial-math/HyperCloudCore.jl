@@ -367,9 +367,7 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     inner1 = p1.ts.inner
     s      = inner1.num_stages
     bt     = inner1.tableau
-    N      = p1.pg.meta.N
     moving = _block_moving(p1.pg)
-    max_order = _extract_order(inner1.divergence_interpolator)
     for i in 1:s
         if i == 1
             _devices_form_candidate!(devs, 1, dt, time)
@@ -379,11 +377,6 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
                 _foreach_part(parts) do pt
                     _block_stage_geometry!(pt.ts, pt.pg, i, time, time + bt.c_t[i] * dt)
                 end
-            end
-        end
-        if inner1.reset_orders_per_stage
-            _foreach_part(parts) do pt
-                fill!(view(pt.pg.core.particle_orders, 1:N), max_order)
             end
         end
         _devices_rhs!(devs, i, time + bt.c_t[i] * dt, true)
@@ -536,7 +529,7 @@ function _devices_checkpoint!(devs::BlockDevices{D, W, T}, i::Int, dt::T, time::
     inner1 = first(parts).ts.inner
     N      = first(parts).pg.meta.N
     t_prev = time + inner1.tableau.c_t[i - 1] * dt
-    reach  = _order_reach(inner1.divergence_interpolator, inner1.mood.strategy)
+    reach  = order_reach(inner1.divergence_interpolator, inner1.mood.strategy)
     full = true
     while true
         _devices_form_candidate!(devs, i, dt, time)

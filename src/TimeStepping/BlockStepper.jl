@@ -1,5 +1,5 @@
 export BlockState, BlockTimeStepper, BlockOf, num_blocks, block_flux, block_max_eigenvalue, block_admissible, block_view, set_block_states!,
-       block_velocity, block_is_admissible, block_data
+       block_wave_speed, block_is_admissible, block_data
 export AbstractBlockSource, AbstractExplicitBlockSource, AbstractImplicitBlockSource, BlockSourceTerm
 export reduction_type, block_reduce, block_source, block_implicit_solve
 export reduction_partial_type, block_partial, finalize_reduction
@@ -70,24 +70,28 @@ dissipation of a Lagrangian frame vanishes where it should.
 @inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int, shift::Real) = block_max_eigenvalue(eq, U, d, b) + abs(shift)
 
 """
-    block_velocity(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int) -> SMatrix{W, W, T}
+    block_wave_speed(eq::HyperbolicPDE{D, 1, T}, U::State{1, T}, d::Int, b::Int) -> T
     block_is_admissible(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> Bool
 
 The rest of the equation contract per block, which the schemes, numerical fluxes and MOOD call on the
-[`BlockOf`](@ref) wrapper: the advection matrix (`UpwindFlux`, the upwind divergences, WENO), the physical
-admissibility of the block's candidate (MOOD's PAD per block; [`block_admissible`](@ref) adds the check across the
-blocks). The defaults are the equation's own `velocity(eq, U, d)` and
-`is_admissible(eq, U)`: exact for an ordinary equation run as one block
+[`BlockOf`](@ref) wrapper: the signed speed of a block of one component ([`wave_speed`](@ref); `UpwindFlux`, the
+upwind divergences, WENO), the physical admissibility of the block's candidate (MOOD's PAD per block;
+[`block_admissible`](@ref) adds the check across the blocks). The defaults are the equation's own
+`wave_speed(eq, U, d)` and `is_admissible(eq, U)`: exact for an ordinary equation run as one block
 (the block is the whole state), and `is_admissible` defaults to "every component finite" for any equation. A
 block equation with several blocks implements them per block where its schemes need them.
+
+`block_wave_speed` replaces the deprecated `block_velocity` (the `W × W` advection matrix of the block, of which only
+the entry `[1, 1]` was read): the default is `block_velocity(eq, U, d, b)[1, 1]`, so that an equation that still
+implements it keeps working for now, and that in turn defaults to the equation's own `wave_speed`.
 """
-@inline block_velocity(eq::HyperbolicPDE, U::State, d::Int, b::Int) = velocity(eq, U, d)
+@inline block_wave_speed(eq::HyperbolicPDE, U::State, d::Int, b::Int) = block_velocity(eq, U, d, b)[1, 1]
 
 """
     block_is_admissible(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> Bool
 
-Physical admissibility of the candidate state of block `b` (MOOD PAD per block, see [`block_velocity`](@ref) for the
-family); the default is `is_admissible(eq, U)`.
+Physical admissibility of the candidate state of block `b` (MOOD PAD per block, see [`block_wave_speed`](@ref) for
+the family); the default is `is_admissible(eq, U)`.
 """
 @inline block_is_admissible(eq::HyperbolicPDE, U::State, b::Int) = is_admissible(eq, U)
 
@@ -206,7 +210,7 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int, shift::Real) = block_max_eigenvalue(w.eq, U, d, w.b, shift)
 # (a missing forward silently fell back on the generic defaults: an admissibility of the equation was ignored on the
 # block form, a velocity-based scheme failed)
-@inline velocity(w::BlockOf, U::State, d::Int) = block_velocity(w.eq, U, d, w.b)
+@inline wave_speed(w::BlockOf, U::State, d::Int) = block_wave_speed(w.eq, U, d, w.b)
 @inline is_admissible(w::BlockOf, U::State) = block_is_admissible(w.eq, U, w.b)
 # The quantities of MOODu3's tolerance: the equation's own for a one-block equation (its block is the whole state); a block
 # of several holds a part of the state, which has no rate of its own beyond transport (the defaults)
@@ -567,7 +571,7 @@ block on the views of a [`BlockState`](@ref), with the equation wrapped as [`Blo
 grid, the neighbour search, the MLS weights, the scheme and its pre-pass are shared by all blocks and the
 state length `nb · W` is a run-time number. The stepper owns a `GeneralRKTimeStepper` for `W` components
 (`inner`: the interpolator, MOOD scratch, buffers and options; its stage buffers are sized to `nb · N`), and the
-`kwargs` are its options (`mood_substeps`, `reset_orders_per_stage`, `storage`, …).
+`kwargs` are its options (`mood_substeps`, `full_search_per_stage`, `storage`, …).
 
 Every pass runs in **one launch over all blocks** (`foreach_block`: `nb · N` work-items, the stage kernels of
 the standard stepper on the views of the blocks), except the passes that use per-particle scratch of the scheme (the
@@ -820,7 +824,7 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
     inner     = ts.inner
     bt        = inner.tableau
     s         = inner.num_stages
-    max_order = _extract_order(inner.divergence_interpolator)
+    max_order = scheme_order(inner.divergence_interpolator)
     # (before the sync of moving pieces, which remaps the state: a state of another particle count is refused untouched)
     bs.N[] == pg.meta.N || throw(ArgumentError("BlockTimeStepper: the state was set for $(bs.N[]) particles, the grid has $(pg.meta.N)"))
     # moving pieces: the ghosts and the region at the step's time first (the sweep may change the particle set)
@@ -842,7 +846,6 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
             _block_checkpoint!(ts, eq, pg, i, dt, time)      # uses the geometry of stage i-1
             moving && _block_stage_geometry!(ts, pg, i, time, time + bt.c_t[i] * dt)
         end
-        inner.reset_orders_per_stage && fill!(view(orders, 1:N), max_order)
         _block_rhs!(ts, eq, pg, i, time + bt.c_t[i] * dt, true)
     end
     _block_checkpoint!(ts, eq, pg, s + 1, dt, time)
@@ -1245,7 +1248,7 @@ function _block_checkpoint!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, dt::T
     work   = inner.work
     N      = pg.meta.N
     t_prev = time + inner.tableau.c_t[i - 1] * dt
-    reach  = _order_reach(inner.divergence_interpolator, inner.mood.strategy)
+    reach  = order_reach(inner.divergence_interpolator, inner.mood.strategy)
     full = true
     while true
         _block_form_candidate!(ts, eq, pg, i, dt, time)
@@ -1318,7 +1321,7 @@ function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockStat
     copyto!(parent(inner.rho_n), 1, parent(bs.data), 1, nb * N)
     moving && copyto!(parent(inner.x_n), 1, pg.core.positions, 1, N)
     moving && copyto!(parent(inner.v_n), 1, pg.core.volumes, 1, N)
-    fill!(view(pg.core.particle_orders, 1:N), _extract_order(interp))
+    fill!(view(pg.core.particle_orders, 1:N), scheme_order(interp))
     fill!(view(inner.work.triggered_step, 1:N), false)
     inner.work.inadmissible[] = 0
     inner.work.diagnostics === nothing || (inner.work.diagnostics.block_offset[] = _block_offset(ts))
@@ -1368,7 +1371,7 @@ function get_time_step(pg::ParticleGrid{D, W, T}, eq::HyperbolicPDE{D, W, T}, ma
     sw = cached_weights ? _cfl_slot_weights(main_grad, pg) : nothing
     Y  = parent(bs.data)
     if sw === nothing
-        degree = _divergence_degree(main_grad)
+        degree = divergence_degree(main_grad)
         invL   = one(T) / minimum(pg.meta.dx)
         foreach_block(_cfl_body!, get_backend(), N, 1:nb,
             (PerBlock(buf), pg.core.is_boundary, nbr.ranges, nbr.indices, PerBlock(Y), PerBlockEq(eq), degree, _cfl_degree_of(main_grad),

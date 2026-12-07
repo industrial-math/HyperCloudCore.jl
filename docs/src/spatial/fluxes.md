@@ -31,11 +31,11 @@ For scalar equations ($M = 1$) the dissipation coefficient is the Rankine–Hugo
 s_d = \left| \frac{F_d(U_R) - F_d(U_L)}{U_R - U_L} \right| ,
 ```
 
-falling back to $|{\tt velocity}(eq, U_L, d)|$ when $|U_R - U_L| \le \sqrt{\varepsilon}\,\max(|U_L|, |U_R|)$ with $\varepsilon$ = `eps(T)` (the secant loses its digits as the states approach each other). For systems ($M > 1$) a proper upwind flux would need a characteristic decomposition, so `UpwindFlux` dispatches to `RusanovFlux` instead.
+falling back to $|{\tt wave\_speed}(eq, U_L, d)|$ when $|U_R - U_L| \le \sqrt{\varepsilon}\,\max(|U_L|, |U_R|)$ with $\varepsilon$ = `eps(T)` (the secant loses its digits as the states approach each other). For systems ($M > 1$) a proper upwind flux would need a characteristic decomposition, so `UpwindFlux` dispatches to `RusanovFlux` instead.
 
 ## On moving grids
 
-On a moving grid the stepper passes the PDE wrapped in an `ALEFrame`, whose flux is $F - wU$, whose `max_eigenvalue` is the shifted spectrum and whose `velocity` is the shifted Jacobian. Both fluxes therefore dissipate with the *relative* wave speed without any change to the flux code. For the full reduction in dissipation, the PDE should implement the four-argument `max_eigenvalue(eq, U, d, shift)` (see [Moving Grids (ALE)](@ref)).
+On a moving grid the stepper passes the PDE wrapped in an `ALEFrame`, whose flux is $F - wU$, whose `max_eigenvalue` is the shifted spectrum and whose [`wave_speed`](@ref) is the shifted speed. Both fluxes therefore dissipate with the *relative* wave speed without any change to the flux code. For the full reduction in dissipation, the PDE should implement the four-argument `max_eigenvalue(eq, U, d, shift)` (see [Moving Grids (ALE)](@ref)).
 
 ## Writing your own
 

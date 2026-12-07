@@ -111,7 +111,7 @@ end
 @inline _full_div_idx(::Val{MAX_ORDER}, ::Val{DIV_ORDER}, ::Val{D}) where {MAX_ORDER, DIV_ORDER, D} =
     _div_idx(Val(D), DIV_ORDER == 0 ? MAX_ORDER : DIV_ORDER)
 
-@inline _extract_order(::MUSCL{D, M, T, B_LEN, MAX_ORDER}) where {D, M, T, B_LEN, MAX_ORDER} = MAX_ORDER
+@inline scheme_order(::MUSCL{D, M, T, B_LEN, MAX_ORDER}) where {D, M, T, B_LEN, MAX_ORDER} = MAX_ORDER
 # The scheme's numerical flux, and the scheme with another one (the same caches: the emission pass of `WallFaces`)
 _scheme_flux(m::MUSCL) = m.flux
 _with_flux(m::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, flux) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =

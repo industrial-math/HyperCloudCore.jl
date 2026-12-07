@@ -20,7 +20,7 @@ _reports_components(::MOODCriterion) = false
 _reports_components(::Union{MOODu1, MOODu2, MOODu3, MOODk}) = true
 
 # A particle that has dropped below the order of the scheme in this step: the "second pass" of a cascade
-@inline _has_dropped(interp, pg, p) = @inbounds pg.core.particle_orders[p] < _extract_order(interp)
+@inline _has_dropped(interp, pg, p) = @inbounds pg.core.particle_orders[p] < scheme_order(interp)
 
 """
     MOODNAD(delta0 = 1e-4; epsilon = 1e-3, epsilon2 = epsilon, primitive = false) <: MOODCriterion
@@ -260,8 +260,8 @@ rejected. Nothing bounds the density at a contact or the state where the entropy
 the same entropy), so use it with the admissibility check and compare, do not rely on it alone.
 
 `tolerance` is absolute, in the units of `s` (which is `log(p / ρ^γ)` for HyperCloud's ideal gas); round-off of the
-bound is always accepted. Needs an equation with an entropy ([`has_entropy`](@ref)) and reads the whole state of a
-particle: not available on the block pipeline. For a kinetic model the entropy is that of its moments, and the
+bound is always accepted. Needs an equation with a specific entropy ([`has_specific_entropy`](@ref)) and reads the
+whole state of a particle: not available on the block pipeline. For a kinetic model the entropy is that of its moments, and the
 principle is that of its Euler limit.
 """
 struct MOODsmin{T} <: MOODCriterion
@@ -295,7 +295,8 @@ with `S` = [`entropy_density`](@ref)`(eq, U)`.
 
 In smooth flow the entropy density of a particle changes by transport, so the indicator bounds the change a particle
 sees per step; an isentropic kink (the head of a rarefaction) is invisible to it. Needs an equation with an entropy
-([`has_entropy`](@ref)) and the whole state: not on the block pipeline.
+density ([`has_entropy_density`](@ref); any convex entropy, not only the gas's) and the whole state: not on the block
+pipeline.
 """
 struct MOODsprod{T} <: MOODCriterion
     beta::T
@@ -379,8 +380,10 @@ function _check_criterion(c::Union{MOODsmin, MOODsprod, ShockOnly, MOODNAD}, eq,
         has_shock_sensor(eq) || throw(ArgumentError("ShockOnly needs `shock_sensor` of the equation, which $(typeof(eq)) does not implement"))
         has_cached_gradients(interp) || throw(ArgumentError("ShockOnly needs a scheme with cached gradients (e.g. MUSCL)"))
         _check_criterion(c.criterion, eq, interp)
-    elseif !(c isa MOODNAD)
-        has_entropy(eq) || throw(ArgumentError("$name needs `specific_entropy` and `entropy_density` of the equation, which $(typeof(eq)) does not implement"))
+    elseif c isa MOODsmin
+        has_specific_entropy(eq) || throw(ArgumentError("MOODsmin needs `specific_entropy` of the equation (`has_specific_entropy`), which $(typeof(eq)) does not implement"))
+    elseif c isa MOODsprod
+        has_entropy_density(eq) || throw(ArgumentError("MOODsprod needs `entropy_density` of the equation (`has_entropy_density`), which $(typeof(eq)) does not implement"))
     end
     return nothing
 end

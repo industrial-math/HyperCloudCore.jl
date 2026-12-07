@@ -43,7 +43,6 @@ Keyword options:
 
 | Keyword | Default | Effect |
 |---|---|---|
-| `reset_orders_per_stage` | `false` | Restore the maximum order before every stage's RHS pass. By default, orders lowered by MOOD stay lowered for the rest of the step. |
 | `full_search_per_stage` | `false` | On moving grids, rebuild the neighbour topology at every stage position instead of only refreshing distances and weights. |
 | `volume_estimator` | `ShepardVolumes()` | How `pg.core.volumes` is recomputed after each step of a moving grid; `nothing` disables it. Not run in the content form of the Lagrangian movers with MUSCL, which keeps the scheme's own volumes (see [Moving Grids (ALE)](@ref)). |
 | `storage` | `Array` | Array type of the stepper's buffers, e.g. `ROCArray` for a grid built with `device_grid` (the interpolator needs the same `storage`). |
@@ -90,7 +89,7 @@ while t < tmax
 end
 ```
 
-At the top level of a script the loop has to be inside a function (or write `global t += dt`): a loop there cannot assign to the global `t`. `get_time_step` uses the grid geometry of the current step. On a moving grid, call it every step, since the geometry changes. To keep a Lagrangian cloud well-spaced, call `adapt_particles!(pg, adaptivity, _extract_order(interp))` after each step; see [Particle Volumes and Adaptivity](@ref).
+At the top level of a script the loop has to be inside a function (or write `global t += dt`): a loop there cannot assign to the global `t`. `get_time_step` uses the grid geometry of the current step. On a moving grid, call it every step, since the geometry changes. To keep a Lagrangian cloud well-spaced, call `adapt_particles!(pg, adaptivity, scheme_order(interp))` after each step; see [Particle Volumes and Adaptivity](@ref).
 
 ## Reference
 

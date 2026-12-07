@@ -20,7 +20,7 @@ Velocity
 | `Space{D,T}` | `SVector{D,T}` | Position, distance or velocity vector |
 | `State{M,T}` | `SVector{M,T}` | State of one particle |
 | `Flux{D,M,T}` | `SVector{D, State{M,T}}` | One flux (or one state) per spatial direction |
-| `Velocity{D,M,T,L}` | `SVector{D, SMatrix{M,M,T,L}}` | Flux Jacobian per direction |
+| `Velocity{D,M,T,L}` | `SVector{D, SMatrix{M,M,T,L}}` | Flux Jacobian per direction (the constant matrices of a linear advection system, see `param2vel`) |
 
 ## Extension points
 

@@ -108,7 +108,7 @@ include("GridMovers.jl")
     GeneralRKTimeStepper{D, M, T, PDE, G, MO, EST, IST} <: TimeStepper
     GeneralRKTimeStepper(pde, div_interp, mood, sources::Tuple, tableau; kwargs...)
     GeneralRKTimeStepper(pde, div_interp, mood, tableau; kwargs...)
-    (ts::GeneralRKTimeStepper)(eq, pg, time, dt::T, U = pg.rhos)
+    (ts::GeneralRKTimeStepper)(eq, pg, time, dt::T)
 
 The one time integrator: explicit RK and IMEX share this struct, since an explicit tableau is an
 `IMEXButcherTableau` with a zero implicit part (see `RKButcherTableau`). `sources` may mix explicit
@@ -127,7 +127,7 @@ Orders start at the interpolator's maximum consistency order. For each stage `i`
    when moving, the stage positions `X_i`.
 2. For `i > 1`, run the **stage-wise MOOD fixed point** at geometry `X_{i-1}` (the reference: `Y_{i-1}` for the
    substeps of an SSP tableau, else `Uⁿ`, see below):
-   flagged particles drop an order, only the affected part of `K_E[i-1]` (set `C ⊕ _order_reach`)
+   flagged particles drop an order, only the affected part of `K_E[i-1]` (set `C ⊕ order_reach`)
    is recomputed, `Y_i` is re-formed, until nothing is flagged.
 3. Switch the grid geometry to `X_i`, then compute `K_E[i]` (and `K_X[i] = w`) for all interior
    particles.
@@ -150,7 +150,6 @@ curvature test of `MOODu2` uses the scheme's cached gradients, those of `Y_{i-1}
 false` checks the stage candidates everywhere.
 
 # Keyword options
-- `reset_orders_per_stage = false`: restore the maximum order before each stage's full RHS pass.
 - `full_search_per_stage = false`: rebuild the neighbour topology at every stage position
   (default: freeze topology, refresh distances/weights only).
 - `volume_estimator = ShepardVolumes()`: how `pg.core.volumes` is recomputed after each step of a
@@ -174,9 +173,8 @@ false` checks the stage candidates everywhere.
 - `int_buffer`, `work`: neighbour gather buffer and MOOD scratch.
 All of them are `Growable` buffers, sized by `update_size!` at the start of every step.
 
-The step advances the state array `U` (default: the grid's own `pg.rhos`) in place; the boundary conditions see the
-state of the step start through the stepper's copy, never through `pg.rhos`. A separate array needs a static grid
-(the moving-grid path remaps and sweeps the grid's own state).
+The step advances the grid's own state `pg.rhos` in place; the boundary conditions see the state of the step start
+through the stepper's copy.
 """
 struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterpolator, MO <: MOOD,
                             EST <: Tuple{Vararg{AbstractExplicitSourceTerm}},
@@ -191,7 +189,6 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
     explicit_sources::EST
     implicit_sources::IST
     tableau::BT          # static form (`static_tableau`): a bits kernel argument of concrete type
-    reset_orders_per_stage::Bool
     full_search_per_stage::Bool
     volume_estimator::VE
     substep_ratio::T     # Δt/C per Δt of the Euler substeps MOOD checks; 0: check the stage candidates
@@ -221,7 +218,7 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
     function GeneralRKTimeStepper(
         pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MO,
         explicit_sources::EST, implicit_sources::IST, tableau::IMEXButcherTableau{T};
-        reset_orders_per_stage::Bool = false, full_search_per_stage::Bool = false,
+        full_search_per_stage::Bool = false,
         volume_estimator::VE = ShepardVolumes(), storage::Type{AT} = Array, mood_substeps::Bool = true
     ) where {D, M, T, G, MO <: MOOD, EST <: Tuple{Vararg{AbstractExplicitSourceTerm}}, IST <: Tuple{Vararg{AbstractImplicitSourceTerm}},
              VE <: Union{Nothing, VolumeEstimator}, AT <: AbstractArray}
@@ -244,12 +241,13 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         # (the criterion's parameters in the float type of the state, see `_criterion_precision`; unchanged if they are)
         mood = _mood_precision(mood, T)
         _check_criterion(mood.criterion, pde, div_interp)
+        _warn_deprecated_hooks(pde, div_interp, mood.strategy)
         _check_wall_scheme(div_interp)
         work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
         ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
         new{D, M, T, typeof(pde), G, typeof(mood), EST, IST, VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
             pde, div_interp, mood, explicit_sources, implicit_sources, bt,
-            reset_orders_per_stage, full_search_per_stage, volume_estimator, ratio,
+            full_search_per_stage, volume_estimator, ratio,
             states(), states(), states(),
             ntuple(_ -> states(), s), ntuple(_ -> states(), s), ntuple(_ -> states(), s),
             positions(), positions(),
@@ -642,7 +640,7 @@ function mood_checkpoint!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt:
     N      = pg.meta.N
     Y_prev = ts.Y_stages[i - 1]
     t_prev = time + ts.tableau.c_t[i - 1] * dt
-    reach  = _order_reach(interp, ts.mood.strategy)
+    reach  = order_reach(interp, ts.mood.strategy)
     ref    = _mood_reference(ts, Y_prev)
 
     full = true
@@ -744,11 +742,10 @@ end
 # TIME STEP
 # =========================================================================
 
-function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid, time::Real, dt::T,
-                                             U::AbstractVector{State{M, T}} = pg.rhos) where {D, M, T}
+function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid, time::Real, dt::T) where {D, M, T}
     moving = _is_moving(pg)
-    (U === pg.rhos || !moving) || throw(ArgumentError("a time step of a separate state array needs a static grid"))
-    has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), _extract_order(ts.divergence_interpolator))
+    U      = pg.rhos
+    has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), scheme_order(ts.divergence_interpolator))
     # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step
     # are then a function of time, like those of the pieces with a prescribed motion)
     has_free_bodies(pg.geometry) &&
@@ -765,7 +762,7 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     moving && copyto!(parent(ts.x_n), 1, pg.core.positions, 1, N)
     moving && copyto!(parent(ts.v_n), 1, pg.core.volumes, 1, N)
 
-    max_order = _extract_order(interp)
+    max_order = scheme_order(interp)
     fill!(view(orders, 1:N), max_order)
     fill!(view(ts.work.triggered_step, 1:N), false)
     ts.work.inadmissible[] = 0
@@ -777,7 +774,6 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
             mood_checkpoint!(ts, eq, pg, i, dt, time)      # uses geometry of stage i-1
             moving && _apply_stage_geometry!(ts, pg, ts.X_stages[i], time, time + ts.tableau.c_t[i] * dt)
         end
-        ts.reset_orders_per_stage && fill!(view(orders, 1:N), max_order)
         compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i],
                               time + ts.tableau.c_t[i] * dt, true)
     end

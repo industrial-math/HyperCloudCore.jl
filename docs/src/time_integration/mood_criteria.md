@@ -120,12 +120,13 @@ once: `MOODu1`'s plateau rule has this form.
   increment is off.
 - **`ShockOnly`** needs [`shock_sensor`](@ref)`(eq, U, ∇U) = (div u, Σ_d |∂_d p| / p)` of the equation and a scheme with
   cached gradients.
-- **`MOODsmin`** and **`MOODsprod`** need [`specific_entropy`](@ref) and [`entropy_density`](@ref). For a kinetic model
-  the entropy is that of its moments, a quantity of the whole distribution.
+- **`MOODsmin`** needs [`specific_entropy`](@ref), the quantity of the minimum principle of the Euler equations;
+  **`MOODsprod`** needs [`entropy_density`](@ref), any convex entropy of the equation (`u² / 2` serves for a scalar
+  conservation law). For a kinetic model the entropy is that of its moments, a quantity of the whole distribution.
 
 The criteria that read the whole state of a particle run on the standard form (one state per particle) and are refused
-on the [block pipeline](@ref "Block States"). An equation says that it has the hooks with [`has_entropy`](@ref) and
-[`has_shock_sensor`](@ref); the stepper refuses a criterion whose hook is missing when it is built. The diagnostics
+on the [block pipeline](@ref "Block States"). An equation says that it has the hooks with [`has_specific_entropy`](@ref),
+[`has_entropy_density`](@ref) and [`has_shock_sensor`](@ref); the stepper refuses a criterion whose hook is missing when it is built. The diagnostics
 report the entropy criteria with the reason `entropy` (no component), the others with those of the criterion they wrap
 or `dmp`.
 

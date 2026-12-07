@@ -34,8 +34,8 @@ end
 # Exact shifted wave speed for scalar advection (ALEFrame): |c_d − w_d|
 @inline max_eigenvalue(eq::LinearAdvection{D, 1, T}, U::State, d::Int, shift::Real) where {D, T} = abs(eq.vel[d][1, 1] - T(shift))
 
-# API implementation returning the strict M x M matrix
-@inline velocity(eq::LinearAdvection, U::State, d::Int) = eq.vel[d]
+# The signed speed of scalar advection (the upwind schemes, WENO, UpwindFlux)
+@inline wave_speed(eq::LinearAdvection{D, 1}, U::State, d::Int) where {D} = eq.vel[d][1, 1]
 
 # Transport velocity for Lagrangian grid movers (scalar systems only: the velocity is unambiguous)
 @inline function fluid_velocity(eq::LinearAdvection{D, 1, T}, U::State) where {D, T}

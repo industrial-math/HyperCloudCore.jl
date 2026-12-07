@@ -427,7 +427,7 @@ end
 
 The CFL-restricted time step (CFL number 1) over the active particle grid:
 `Δt = min_i 1 / (D Σ_j Σ_d |c_ij,d| max(λ_d(U_i), λ_d(U_j)))`, with `λ_d` from `max_eigenvalue` and `c_ij` the
-first-derivative weights of the divergence fit at particle `i` (degree `_divergence_degree(main_grad)`).
+first-derivative weights of the divergence fit at particle `i` (degree `divergence_degree(main_grad)`).
 
 # Details
 - Every neighbour enters with the pair speed `max(λ_i, λ_j)`, boundary particles included: a fast inflow state
@@ -438,7 +438,7 @@ first-derivative weights of the divergence fit at particle `i` (degree `_diverge
   matrix is factorised (50–100× cheaper), and they are the weights of the fit each particle uses, also where the
   neighbour-count safeguard lowers its degree (1-D MUSCL3 with `R = 2.5Δx`: degree 2, a 2.3× larger step than the
   degree-3 fit gave before). `cached_weights = false` always assembles and factorises the Taylor fit per particle
-  (`_cfl_body!`), of degree `_divergence_degree(main_grad)`, lowered per particle by `_cfl_degree_of(main_grad)`
+  (`_cfl_body!`), of degree `divergence_degree(main_grad)`, lowered per particle by `_cfl_degree_of(main_grad)`
   (MUSCL: the neighbour-count safeguard) to the degree in use. The two differ where the fits differ (Taylor fit vs
   the fit with intercept): for degree-5 (odd-order) divergence fits the weights in use sum to about 1.8× the Taylor
   fit's, i.e. the cached estimate is that much smaller; for degrees ≤ 3 they agree.
@@ -467,7 +467,7 @@ first-derivative weights of the divergence fit at particle `i` (degree `_diverge
     cached_weights && prepare_geometry!(main_grad, pg)
     sw = cached_weights ? _cfl_slot_weights(main_grad, pg) : nothing
     if sw === nothing
-        degree = _divergence_degree(main_grad)
+        degree = divergence_degree(main_grad)
         invL   = one(T) / minimum(pg.meta.dx)
         foreach_particle(_cfl_body!, get_backend(), pg.meta.N,
             (dt_buffer, pg.core.is_boundary, nb.ranges, nb.indices, U, eq, degree, _cfl_degree_of(main_grad), Val(D),

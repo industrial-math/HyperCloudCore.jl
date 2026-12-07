@@ -7,12 +7,12 @@
 
 # --- MOOD locality: how far (hops) a particle's flux depends on neighbours' orders ---
 # Neighbours read grad_p and (o_i, o_j); EPD2 reads neighbourhood minima.
-@inline _order_reach(::MUSCL, ::MOODStrategy) = 1
-@inline _order_reach(::MUSCL, ::EPD2) = 2
+@inline order_reach(::MUSCL, ::MOODStrategy) = 1
+@inline order_reach(::MUSCL, ::EPD2) = 2
 
 # --- CFL: the degree of the full-order divergence fit (`_div_idx`), and its per-slot weights when they are
 # current, so that `get_time_step` factorises nothing ---
-@inline _divergence_degree(::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
+@inline divergence_degree(::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
     _full_div_idx(Val(MAX_ORDER), Val(DIV_ORDER), Val(D)) - 1
 @inline _cfl_degree_of(::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
     _FullOrderDivDegree{DIV_ORDER, D, MAX_ORDER}()

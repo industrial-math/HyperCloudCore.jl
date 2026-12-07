@@ -22,7 +22,7 @@ The second equation is the original PDE seen from a frame moving with $w_i$. Hyp
 | Method | `ALEFrame(eq, w)` |
 |---|---|
 | `flux(a, U)` | $F_d(U) - w_d\, U$ |
-| `velocity(a, U, d)` | $\partial F_d/\partial U - w_d I$ |
+| `wave_speed(a, U, d)` | $\partial F_d/\partial U - w_d$ (scalar equations) |
 | `max_eigenvalue(a, U, d)` | `max_eigenvalue(eq, U, d, w_d)` = $\max \lvert\lambda_d - w_d\rvert$ |
 | `prim2cons`, `cons2prim` | forwarded to `eq` |
 

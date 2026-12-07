@@ -73,8 +73,8 @@ end
 """
     ALEFrame(eq, w) <: HyperbolicPDE
 
-`eq` seen from a frame moving with the constant velocity `w`: `flux = F(U) − w ⊗ U`, Jacobians
-shifted by `−w_d I`, wave speeds by `|λ − w_d|`. The stepper wraps the PDE with the particle's
+`eq` seen from a frame moving with the constant velocity `w`: `flux = F(U) − w ⊗ U`, signed
+speeds ([`wave_speed`](@ref)) shifted by `−w_d`, wave speeds by `|λ − w_d|`. The stepper wraps the PDE with the particle's
 own grid velocity `w_i` before calling the divergence interpolator, so for a constant `w_i`
 `div(F − w_i ρ) = div F − w_i·∇ρ` holds exactly, the numerical dissipation scales with the
 relative speed, and for `w = u` every interface flux vanishes (exact Lagrangian transport).
@@ -92,8 +92,7 @@ end
     return Flux{D, M, T}(ntuple(d -> F[d] - a.w[d] * U, Val(D)))
 end
 @inline max_eigenvalue(a::ALEFrame, U::State, d::Int) = max_eigenvalue(a.eq, U, d, a.w[d])
-@inline velocity(a::ALEFrame{D, M, T}, U::State, d::Int) where {D, M, T} =
-    velocity(a.eq, U, d) - a.w[d] * SMatrix{M, M, T}(I)
+@inline wave_speed(a::ALEFrame, U::State, d::Int) = wave_speed(a.eq, U, d) - a.w[d]
 @inline prim2cons(a::ALEFrame, U::State) = prim2cons(a.eq, U)
 @inline cons2prim(a::ALEFrame, W::State) = cons2prim(a.eq, W)
 
@@ -105,7 +104,7 @@ end
 
 `eq` seen from the frame moving with `w(U) = α fluid_velocity(eq, U)`, the velocity of a [`LagrangianMover`](@ref)
 (`α = 1`) or a [`ScaledLagrangianMover`](@ref): `flux = F(U) − w(U) ⊗ U`, a function of the state alone, wave speeds
-`|λ − w_d|`, Jacobians shifted by `−w_d I`. The stepper wraps the PDE in it for these movers (with the MUSCL scheme),
+`|λ − w_d|`, signed speeds ([`wave_speed`](@ref)) shifted by `−w_d`. The stepper wraps the PDE in it for these movers (with the MUSCL scheme),
 and the scheme adds to every pair flux difference the term `(w_ij − w_i) ⊗ U_i`, with the interface velocity
 `w_ij = (w(U_ij) + w(U_ji)) / 2` ([`ale_volume_term`](@ref)), so that the particle's update is
 
@@ -138,8 +137,7 @@ LagrangianFrame(eq::HyperbolicPDE{D, M, T}, alpha::Real, K_V, V) where {D, M, T}
     return Flux{D, M, T}(ntuple(d -> F[d] - w[d] * U, Val(D)))
 end
 @inline max_eigenvalue(fr::LagrangianFrame, U::State, d::Int) = max_eigenvalue(fr.eq, U, d, frame_velocity(fr, U)[d])
-@inline velocity(fr::LagrangianFrame{D, M, T}, U::State, d::Int) where {D, M, T} =
-    velocity(fr.eq, U, d) - frame_velocity(fr, U)[d] * SMatrix{M, M, T}(I)
+@inline wave_speed(fr::LagrangianFrame, U::State, d::Int) = wave_speed(fr.eq, U, d) - frame_velocity(fr, U)[d]
 @inline prim2cons(fr::LagrangianFrame, U::State) = prim2cons(fr.eq, U)
 @inline cons2prim(fr::LagrangianFrame, W::State) = cons2prim(fr.eq, W)
 @inline is_admissible(fr::LagrangianFrame, U::State) = is_admissible(fr.eq, U)

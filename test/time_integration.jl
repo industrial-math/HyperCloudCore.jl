@@ -112,7 +112,7 @@ function solve_equation(
 
         if adaptivity !== nothing
             # Between steps: insert/merge particles with the conservative remap, then reorder for locality
-            adapt_particles!(pg, adaptivity, _extract_order(div_interp))
+            adapt_particles!(pg, adaptivity, scheme_order(div_interp))
         end
 
         t += dt_val

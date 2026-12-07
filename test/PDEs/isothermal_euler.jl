@@ -13,10 +13,6 @@ IsothermalEuler(c::Real = 1.0) = IsothermalEuler{float(typeof(c))}(float(c))
 end
 @inline max_eigenvalue(eq::IsothermalEuler, U::State, d::Int) = abs(U[2] / U[1]) + eq.c
 @inline max_eigenvalue(eq::IsothermalEuler{T}, U::State, d::Int, shift::Real) where {T} = abs(U[2] / U[1] - T(shift)) + eq.c
-@inline function velocity(eq::IsothermalEuler{T}, U::State, d::Int) where {T}
-    u = U[2] / U[1]
-    return SMatrix{2, 2, T}(zero(T), eq.c^2 - u^2, one(T), 2u)      # ∂F/∂U, column major
-end
 @inline fluid_velocity(::IsothermalEuler{T}, U::State{2, T}) where {T} = Space{1, T}(U[2] / U[1])
 @inline HyperCloudCore.is_admissible(::IsothermalEuler, U::State) = all(isfinite, U) && U[1] > 0   # (not imported here: qualified)
 # D U / D t = −N along a particle path: N_ρ = ρ u_x, N_m = m u_x + c² ρ_x (the tolerance of MOODu3)
@@ -26,12 +22,13 @@ end
     return State{2, T}(ρ * abs(ux), abs(m * ux) + eq.c^2 * abs(G[1][1]))
 end
 # The hooks of the entropy criteria and of `ShockOnly` (MOODCriteria.jl). An isothermal gas has no specific entropy of
-# its own: `−log ρ` stands in for one (lower where the gas is denser), which is all the tests of the plumbing need. Its
-# mathematical entropy is the energy m² / 2ρ + c² ρ log ρ.
+# its own: `−log ρ` stands in for one (lower where the gas is denser), which is all the tests of the plumbing of
+# `MOODsmin` need. Its mathematical entropy is the energy m² / 2ρ + c² ρ log ρ.
 @inline HyperCloudCore.specific_entropy(::IsothermalEuler{T}, U::State{2, T}) where {T} = U[1] > zero(T) ? -log(U[1]) : T(NaN)
 @inline HyperCloudCore.entropy_density(eq::IsothermalEuler{T}, U::State{2, T}) where {T} =
     U[1] > zero(T) ? U[2]^2 / (2 * U[1]) + eq.c^2 * U[1] * log(U[1]) : T(NaN)
-HyperCloudCore.has_entropy(::IsothermalEuler) = true
+HyperCloudCore.has_specific_entropy(::IsothermalEuler) = true
+HyperCloudCore.has_entropy_density(::IsothermalEuler) = true
 # (u_x, |p_x| / p) with p = c² ρ
 @inline function HyperCloudCore.shock_sensor(eq::IsothermalEuler{T}, U::State{2, T}, G) where {T}
     ρ, m = U[1], U[2]

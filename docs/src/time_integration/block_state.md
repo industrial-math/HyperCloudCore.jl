@@ -219,7 +219,7 @@ num_blocks
 block_flux
 block_max_eigenvalue
 block_admissible
-block_velocity
+block_wave_speed
 block_is_admissible
 block_data
 block_fluid_velocity

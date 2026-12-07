@@ -141,8 +141,7 @@ end
         # The secant loses digits as the states approach each other (`ΔF` is accurate to `ε |F|`): below
         # `√ε max(|u_L|, |u_R|)` the Jacobian at `u_L` is as close to the secant as the secant is to itself
         if abs(du) <= sqrt(eps(T)) * max(abs(f_L[d][1]), abs(f_R[d][1]))
-            # Extract the scalar speed from the 1x1 Jacobian SMatrix
-            s = abs(velocity(eq, f_L[d], d)[1, 1])
+            s = abs(wave_speed(eq, f_L[d], d))
         else
             s = abs((F_R[d][1] - F_L[d][1]) / du)
         end
