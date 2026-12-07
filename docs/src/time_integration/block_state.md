@@ -198,28 +198,9 @@ time):
 An equation that implements `block_admissible` without the additive form is refused, as are moving boundary pieces, free bodies,
 the particle adaptivity and the reordering (host events of the single stepper), the wall faces (their closure sums
 over all blocks of a state) and the MOOD diagnostics (recorded per stepper, with no reading of the parts as one). The result agrees with the single stepper to round-off (the partials are added in a different order).
-Checked with host parts: two and three parts of a four-block transport with the implicit mean relaxation, with
-inflow and outflow, with MOOD u1 and the cross-block admissibility (the same flags and orders on every part), with
-a Lagrangian mover and with reflecting walls whose operator reads the mirror partner's block from another part,
-all within 1e-12 of the single stepper. A device run needs several GPUs; the exchange goes through the host.
+A device run needs several GPUs; the exchange goes through the host.
 
-Scope of this version: host and single-device storage, and a split state over devices of one process. Checked against the standard pipeline: the number of launches
-of a step does not depend on the number of blocks, every chunking of the passes with scratch gives the standard run
-bit for bit, a one-block Burgers run is bit-identical, a discrete transport with four blocks of two velocities reproduces the eight-component run
-to round-off (bit for bit with `MinmodLimiter`; the Venkatakrishnan limiter's tolerance depends on the
-state vector as a whole) and converges to the exact solution at second order, in 1-D and 2-D, with inflow
-and outflow conditions, on the Polyester and the KernelAbstractions CPU backends. With a source that needs
-the reduction (every component relaxing towards the particle's mean, the structure of the BGK collision)
-the block run agrees with the standard stepper and the equivalent `AbstractImplicitSourceTerm` to round-off
-(the stage states and implicit right-hand sides bit for bit, the flux pass to an ulp), with ARS222 (also in the
-stiff limit) and with an explicit tableau and source. With MOOD (`MOODu1` on a box per component with the unlimited
-third-order scheme, the Euler substeps of RK3, the forcing halo, ARS222 with a source, `OnlyMOOD`, and the
-cross-block admissibility of a guarded equation) the same particles drop their orders as in the standard run
-and the states agree to round-off.
-
-Checked: a prescribed mover gives the standard run bit for bit (positions and volumes included); a Lagrangian
-mover with one common velocity transports every state exactly; a reflecting wall operator that reads the mirror
-partner's block reproduces the permutation operator of the standard run to round-off.
+Scope of this version: host and single-device storage, and a split state over devices of one process. How the block pipeline was checked against the standard one (bit for bit or to round-off, with sources, MOOD, movers and walls, split over parts) is listed on the [Verification](@ref "Block pipeline against the standard pipeline") page.
 
 What comes next: the exchange of a split state through device-to-device copies instead of the host, and a
 conservative Lagrangian frame on blocks, which needs the frame velocity of a pair from the particles' velocities (a

@@ -121,11 +121,7 @@ next to full-order particles cost mass.
 HyperCloudCore.conservation_defect
 ```
 
-Measured on periodic Burgers with 20 % jitter (mass drift after the shock, before → after): 1-D MUSCL1
-$6.6\cdot10^{-5} \to 4.7\cdot10^{-6}$, 1-D MUSCL2 with Venkatakrishnan limiter
-$1.0\cdot10^{-3} \to 1.1\cdot10^{-4}$ ($R = 2.5\Delta x$) and $3.4\cdot10^{-4} \to 7.5\cdot10^{-5}$
-($R = 5.5\Delta x$), 2-D MUSCL2 $1.7\cdot10^{-4} \to 7.0\cdot10^{-5}$ ($R = 2.5\Delta x$); smooth accuracy
-unchanged.
+With the constant term the mass drift of shock problems on jittered clouds drops by a factor 2 to 14, with unchanged smooth accuracy ([Verification](@ref "MLS divergence fits")).
 
 ## Dispatch on a runtime order
 

@@ -48,7 +48,7 @@ The scaled emission is the scheme's own divergence of the emitted parts, compute
 
 The walls may move ([Moving Boundaries](@ref), [Free bodies](@ref)); the interior cloud stays where it is. Three things change for a wall that moves with the velocity $w$:
 
-1. **The pair is closed in the frame of the wall.** $a$ and $b$ are the half mass fluxes of the flux of `ALEFrame(eq, w)`, so what the particle sends *relative to the wall* returns. For a discrete-velocity transport that is the impermeability of a diffuse wall in its own frame: the velocities that hit the wall are those with $(v - w)\cdot n > 0$, and the wall emits the others. The pair then carries, in the frame of the cloud, the flux of the wall's motion: the gas in front of an advancing wall is compressed by it. The content $\sum V U$ of the cloud changes by this flux between the sweeps of the region, which take the swept volume away (`sweep_boundaries!`: the volumes follow the region, the states of the particles that stay do not change). A pair that cannot be closed puts its flux relative to the wall, $c\cdot(F(U_i) - w\,n_i)$, into the residual of its particle. (Up to 0.9 the physics package closed the pair with the velocities split at 0 and the flux of the wall's motion subtracted; the two differ only for velocity nodes between 0 and $w_d$. None lie there in the pistons below, which give the same runs; at 0.5 on the same grid of 16 velocities the mass change of the piston becomes $+3.7\cdot10^{-3}$ instead of $+6.7\cdot10^{-3}$, that of the receding one $+4.7\cdot10^{-3}$ instead of $+3.8\cdot10^{-3}$.)
+1. **The pair is closed in the frame of the wall.** $a$ and $b$ are the half mass fluxes of the flux of `ALEFrame(eq, w)`, so what the particle sends *relative to the wall* returns. For a discrete-velocity transport that is the impermeability of a diffuse wall in its own frame: the velocities that hit the wall are those with $(v - w)\cdot n > 0$, and the wall emits the others. The pair then carries, in the frame of the cloud, the flux of the wall's motion: the gas in front of an advancing wall is compressed by it. The content $\sum V U$ of the cloud changes by this flux between the sweeps of the region, which take the swept volume away (`sweep_boundaries!`: the volumes follow the region, the states of the particles that stay do not change). A pair that cannot be closed puts its flux relative to the wall, $c\cdot(F(U_i) - w\,n_i)$, into the residual of its particle. (Up to 0.9 the physics package closed the pair with the velocities split at 0 and the flux of the wall's motion subtracted; the two differ only for velocity nodes between 0 and $w_d$, see [Verification](@ref "Wall faces: mass budgets").)
 2. **The residual of the interior pairs is that of the flux relative to the wall**, $F^* - w\,n^*$ with the mean density $n^* = \tfrac12(n_L + n_R)$ of the two interface states and $w$ the velocity of the wall's piece at the pair. The pair defects next to a wall carry a part of the boundary term (in 1-D about 8 % of the wall's measure, the pairs with the ghosts the rest). At a wall at rest that part meets a flux that vanishes at the wall. At a moving wall it carries its share of the flux of the wall's motion, which has to stay: handed back, a piston lost 2.3 % of the gas it compressed where the mirrored ghosts lose 0.5 %. A gas that moves with the wall has no residual at all in the wall's frame.
 
    *Why two densities.* Both are the density that the flux in the wall's frame implies, $F^*_w = F^* - w\,n^*$. The two states of an interior pair are reconstructions of the gas at the same point, which differ by the reconstruction's jump: there the mean is that density up to $O(w\,|U_R - U_L|)$ (for the upwind flux of a discrete-velocity model the frame splits the velocities at $w$ instead of 0) and costs no second flux evaluation per pair. The two states of a wall pair are a gas and a half-range emission: the mean of their densities is wrong at first order in $w$ (for HyperCloud's diffuse wall moving with 0.2 into a gas at rest the mean is 8 % below the density of the gas at the wall, the velocities that hit the wall from the gas and the others from the wall; 8 % above it for a receding wall), so the wall pair takes the frame's flux itself.
@@ -58,61 +58,9 @@ The stepper runs its moving-grid path for moving pieces, with the frame velocity
 
 What stays first order is the bookkeeping of the region: the sweep's volumes follow the region in steps (a quadrature point is covered at some instant), so $\sum V U$ of a snapshot carries the content of up to a quarter spacing along the moving faces, and the content of what a wall covers or uncovers is interpolated, not transported.
 
-## What was measured
+## Results
 
-With HyperCloud's BGK models and `diffuse_wall(…; conservative = true)`; MLS volumes.
-
-**A tube between a cold and a hot diffuse wall** (1-D, MUSCL2, ARS222, no limiter; the mass by the trapezoid rule, the temperature at the hot wall, which tends to about 1.905):
-
-| particles | 50 | 100 | 200 | 400 |
-|:--|:--|:--|:--|:--|
-| mass change, mirrored ghosts | $+6.97\cdot10^{-3}$ | $+3.60\cdot10^{-3}$ | $+1.89\cdot10^{-3}$ | $+9.8\cdot10^{-4}$ |
-| mass change, wall faces | $-6.9\cdot10^{-5}$ | $-2.1\cdot10^{-5}$ | $-6.4\cdot10^{-6}$ | $-1.9\cdot10^{-6}$ |
-| wall temperature, mirrored ghosts | 1.823 | 1.850 | 1.869 | 1.881 |
-| wall temperature, wall faces | 1.861 | 1.874 | 1.883 | 1.889 |
-
-First order becomes second, in the standard and in the block pipeline alike ($\sum V U$ itself is constant to round-off), and the wall temperature is closer to its limit at every resolution.
-
-**The orifice vessel of the mixture study** (2-D, a chamber emptying through an opening into a chamber at $10^{-4}$ of its density, jittered cloud, $\Delta x = 1/55$; the content of the vessel, and what is left in the chamber, whose reference value from a conservative semi-Lagrangian scheme is 0.979 for helium):
-
-| run | walls | content | chamber | error of the argon velocity |
-|:--|:--|:--|:--|:--|
-| single gas, limiter, 83 × 55 particles | mirrored ghosts | −2.01 % | 0.928 | |
-| | wall faces | −0.013 % | 0.959 | |
-| the same on 82 × 55 | mirrored ghosts | +2.82 % | 0.951 | |
-| | wall faces | +0.016 % | 0.956 | |
-| He–Ar mixture (helium), limiter | mirrored ghosts | −2.07 % | 0.931 | 20.2 % |
-| | wall faces | −0.012 % | 0.961 | 20.3 % |
-| mixture, `MOODk`, `EPD1` | mirrored ghosts | −1.36 % | 0.935 | 31.2 % |
-| | wall faces | −0.005 % | 0.959 | 31.3 % |
-| mixture, admissibility alone (`MOODPAD`) | mirrored ghosts | **+4.18 %** | 0.993 | 7.4 % |
-| | wall faces | +0.10 % | 0.963 | 11.1 % |
-
-- The content of the vessel no longer depends on where the cloud puts its particles relative to the walls (one column of particles changed its sign before), and the chamber drains at nearly the same rate on both clouds.
-- The unlimited scheme gained 4 % of helium at the mirrored ghosts, with densities above the initial one; with the wall faces it gains 0.1 %. What a criterion that leaves the wall layer alone is worth can only be measured on such a wall.
-- Runs without a limiter keep the content to $10^{-3}$ rather than $10^{-4}$, and their temperature still undershoots at trace densities next to a wall that faces the vacuum: that is the scheme's, not the wall's.
-- Cost: the limiter run of the mixture took 35 % longer at this resolution, where a quarter of the particles are layer particles (the wall's Maxwellian is evaluated for every pair with a ghost and block, and the emission pass is a second flux pass over the layer). The share of the layer falls with the resolution.
-
-**A piston closing a tube** (1-D, the wall at the gas temperature moves with 0.2 into a gas at rest until the shock has come back from the end wall, $t = 1$; MUSCL2, ARS222, no limiter; the mass by the trapezoid rule up to the faces):
-
-| particles per unit length | 50 | 100 | 200 | 400 |
-|:--|:--|:--|:--|:--|
-| mass change, mirrored ghosts | $-9.2\cdot10^{-3}$ | $-5.0\cdot10^{-3}$ | $-2.6\cdot10^{-3}$ | |
-| mass change, wall faces | $+1.3\cdot10^{-3}$ | $+4.3\cdot10^{-4}$ | $+1.9\cdot10^{-4}$ | $+8.6\cdot10^{-5}$ |
-
-The rest is first order and bounded: it appears while the wall starts to move and does not grow (the same with half the time step and with a smooth start; an offset of 0.03 spacings in where the wall is for the gas). At 100 particles a receding piston: $+4.3\cdot10^{-3}$ before, $+1.1\cdot10^{-3}$ with the faces; a piston at twice the gas temperature: $-2.6\cdot10^{-3}$ and $+7\cdot10^{-5}$; a piston at the temperature of the gas (`diffuse_wall(:gas; conservative = true)`): $-4.5\cdot10^{-3}$ and $+4.1\cdot10^{-4}$; a nearly collisionless gas: $-3.4\cdot10^{-3}$ and $+8.5\cdot10^{-4}$.
-
-**A free body in a lid-driven cavity** (2-D, the L-shaped body of Tiwari, Klar and Russo's Example 6 with ten times the density of the gas, its wall at the temperature of the gas; diffuse walls, the lid sliding at 1; $\Delta x = 1/40$, jittered cloud, 20² velocities, block pipeline, limiter; the mass of the gas in the closed cavity):
-
-| time | 0.5 | 1 | 2 | 3 | 4 | 5 |
-|:--|:--|:--|:--|:--|:--|:--|
-| mirrored ghosts | +0.16 % | +0.47 % | +1.10 % | +1.81 % | +2.70 % | +3.73 % |
-| wall faces on every wall | −0.018 % | −0.025 % | −0.036 % | −0.19 % | −0.34 % | −0.51 % |
-
-- The gain is gone. Until $t = 2$, while the body moves slowly, the content stays within ±0.04 % (it moves with the sweep's volumes).
-- **A loss of about 0.15 % per unit time is left once the body travels** (it crosses a third of the cavity between $t = 2$ and 5): a seventh of the rate of the gain before, and not zero. A fifth of it is the scheme's pair defects in the bulk of the jittered cloud (the cavity without the body loses 0.03 % per unit time, and nothing on a lattice). The rest is not attributed; the candidate is the sweep, which drops the state of a particle the body covers and gives its remaining volume to neighbours a little less dense.
-- The body's path changes with the walls: it is slower. At $t = 2$ its centre is at (0.406, 0.483) with −0.14 rad, against (0.378, 0.491) and −0.17 rad with the mirrored ghosts; at $t = 5$ at (0.193, 0.728) with −0.53 rad, against (0.208, 0.828) and −0.86 rad: the same path about half a time unit later. The gas below the lid is slower as well (0.53 against 0.56 at $t = 2$).
-- The run takes a third longer (37 % to $t = 2$, 34 % to $t = 5$).
+With the wall faces the vessel of the orifice keeps its content to about $10^{-4}$ ($10^{-3}$ without a limiter) where the mirrored ghosts lose or gain percents, the mass error of a hot-wall tube becomes second order instead of first, and the content no longer depends on where the cloud puts its particles relative to the walls. The tables (a hot-wall tube, the orifice vessel of the mixture study, a piston, a free body in a lid-driven cavity) are on the [Verification](@ref "Wall faces: mass budgets") page, the cost on the [Benchmarks](@ref "Cost of the wall faces") page.
 
 ## Scope
 

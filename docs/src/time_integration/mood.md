@@ -10,7 +10,7 @@ MOOD(strategy, criterion)
 
 ## Orders
 
-Each particle carries a **consistency order** $k_i \in \{1, \dots, k_{\max}\}$ in `pg.core.particle_orders`, where $k_{\max}$ is `scheme_order(interp)`. All schemes read it with the same meaning (Central/WENO: fit degree $k$; MUSCL: reconstruction degree $k - 1$). Orders are reset to $k_{\max}$ at the start of every time step. They can also be lowered outside MOOD: MUSCL sets a particle with too few neighbours for its reconstruction to order 1.
+Each particle carries a **consistency order** $k_i \in \{1, \dots, k_{\max}\}$ in `pg.core.particle_orders`, where $k_{\max}$ is `scheme_order(interp)`. All schemes read it with the same meaning (Central/WENO: fit degree $k$; MUSCL: reconstruction degree $k - 1$). Orders are reset to $k_{\max}$ at the start of every time step. They can also be lowered outside MOOD: MUSCL lowers a particle with too few neighbours for its reconstruction to the highest order its neighbourhood supports (see [The two passes](@ref)).
 
 ## Admissibility criteria (`MOODCriterion`)
 
@@ -39,7 +39,7 @@ Only the components that violate the DMP are tested; a particle is flagged if on
 
 The magnitude test compares the nearest neighbours only. Over a whole meshfree stencil (radius $2.5h$ and more), the curvature of a smooth solution changes by more than a factor 2 wherever it decays on a few spacings. Next to a jump, the curvature collapses from large to zero between neighbours. That collapse is what the magnitude test is for; the sign test does not see it, because the product with zero passes. Without it, a box advected on a 1-D lattice rings by 10 %.
 
-The design comes from the isentropic vortex ($\beta = 5$, jittered clouds, $\kappa = 2.5$, $\delta = 10^{-4}\Delta x^2$, MUSCL3). The former criterion tested the curvature of every component, had no effective flat-region test, compared curvatures with $\delta$ in mismatched units, and applied the magnitude test to the whole stencil. It flagged the vortex's far field and dropped the flow to first order: density error $1.2$ instead of $4.6\cdot 10^{-2}$ at $200^2$. With the defaults the vortex runs as without MOOD from about $200^2$ on; at $100^2$ it takes `plateau = 1e-2`. Discontinuities stay bounded to about $10^{-3}$ of the jump (box advection in 1-D and 2-D, Sod) instead of $10^{-7}$. `plateau = 0` drops the plateau test.
+With the defaults the isentropic vortex runs as without MOOD from about $200^2$ on; at $100^2$ it takes `plateau = 1e-2`. `plateau = 0` drops the plateau test. The design and its measurements are on the [Verification](@ref "The MOODu2 criterion") page.
 
 Next to a wall the neighbours include ghosts, whose gradients and curvatures are gathered like every particle's ([ghost gradients](@ref "Boundary Conditions")). Up to 0.8 the ghosts' curvatures were zero, so the smooth-extremum test always failed on the wall rows and `MOODu2` acted as `MOODu1` there: with a mirrored wall and `MOODu2(1e-4)` a Gaussian on the wall dropped orders 4–6 times per step on the wall rows (N = 40/80), now never.
 
@@ -83,36 +83,15 @@ so an exact solution leaves the range of its neighbourhood by up to $\Delta t\,|
 
 Otherwise the particle is flagged. There is no plateau test: a component that barely varies is covered by the tolerance where the equation acts on it, and is held to the strict principle where it is only transported.
 
-Measured with HyperCloud's Euler equations (Float64, jittered clouds, $R = 2.5\,\Delta x$, `AlignedRusanovFlux`, MLS 2, CFL 0.4; MOOD with `EPD2`), `MOODu2` against `MOODu3` and the scheme without a criterion (admissibility only):
+On HyperCloud's Euler test cases `MOODu3` keeps the Gresho vortex, the isentropic vortex and the Kelvin–Helmholtz mode as the scheme without a criterion does, where `MOODu2` dissipates them at every resolution; at a contact it is stricter than `MOODu2`, whose plateau test lets small overshoots through at every step, and at shocks the two are close (at a strong one both are more dissipative than the admissibility check alone). The comparison is on the [Verification](@ref "MOODu3 against MOODu2") page, together with the sharp slip line, whose velocity excess on a jittered cloud is an acoustic start-up wave in the plateaus, not an overshoot at the layer.
 
-| case | measure | `MOODu2` | `MOODu3` | no criterion | VK limiter |
-|:--|:--|:--|:--|:--|:--|
-| Gresho vortex, $t = 1$, K2, $50^2$ | $L^1(\rho u)$ | 0.153 | 0.054 | 0.054 | 0.075 |
-| Gresho, K2, $100^2$ | $L^1(\rho u)$ | 0.135 | 0.0158 | 0.0160 | 0.0283 |
-| Gresho, K2, $200^2$ | $L^1(\rho u)$ | 0.1075 | 0.0074 | 0.0074 | |
-| Gresho, K4 (MLS 4), $100^2$ | $L^1(\rho u)$ | 0.121 | 0.00262 | 0.00265 | |
-| isentropic vortex, $t = 1$, K2, $50^2$ / $100^2$ | $L^1(\rho)$ | 0.0075 / 0.0043 | 0.0032 / 0.00067 | 0.0030 / 0.00067 | |
-| Kelvin–Helmholtz, $256^2$, $t = 1.5$, K2 | mode amplitude | $9.2\cdot10^{-4}$ | $6.8\cdot10^{-2}$ | $6.8\cdot10^{-2}$ | $5.6\cdot10^{-2}$ |
-| Noh, $200^2$, $t = 0.6$, K2 | $L^1(\rho)$ | 0.164 | 0.156 | 0.086 | |
-| advected density box (1-D, 200 particles, 2 periods), K2 | overshoot | $2.3\cdot10^{-3}$ | $4\cdot10^{-5}$ | 0.105 | $10^{-5}$ |
-| the same after 10 periods, K2 | overshoot | $1.4\cdot10^{-2}$ | $1.3\cdot10^{-4}$ | | |
-| the same, K4, 2 / 10 periods | overshoot | $5\cdot10^{-4}$ / $1.8\cdot10^{-3}$ | $10^{-5}$ / $4\cdot10^{-5}$ | $7\cdot10^{-2}$ | |
-| advected sine, 25 particles per wavelength, K2 | $L^1(\rho)$ | 0.231 | 0.091 | 0.091 | |
-| Sod tube, 400 particles ($R = 5.5\,\Delta x$), K2 | $L^1(\rho)$, overshoot, TV excess | 0.0125, $9\cdot10^{-5}$, 0.45 % | 0.0128, $3\cdot10^{-5}$, 0.36 % | 0.0088, $1.3\cdot10^{-2}$, 13 % | 0.0086, 0, 1.9 % |
-| Sod tube, K4 (MLS 4) | $L^1(\rho)$, overshoot, TV excess | 0.0068, $5\cdot10^{-4}$, 0.5 % | 0.0069, $1.5\cdot10^{-3}$, 0.9 % | 0.0041, $7\cdot10^{-3}$, 18 % | |
-| weak pressure jump (ratio 1.02) in a periodic box, 1-D, K2 | total variation of $\rho$ | 0.0567 | 0.0584 | 0.0708 | |
-| sharp slip line ($u = \pm 0.5$), $64^2$, $t = 0.2$, K2 | velocity excess anywhere / within 2 spacings of the layer | 0 / 0 | 0.027 / 0 | 0.062 / 0 | 0.010 / 0 |
-| the same, K4 (MLS 4) | velocity excess anywhere / within 2 spacings of the layer | 0.006 / ≤ 0.006 | 0.037 / 0 | 0.118 / – | |
-
-The mode of the Kelvin–Helmholtz layer and the Gresho vortex are what `MOODu2` loses (it suppresses the first and dissipates the second at every resolution); at the contact `MOODu3` is stricter than `MOODu2`, whose plateau test lets small overshoots through at every step. At shocks the two are close, and at a strong one both are more dissipative than the admissibility check alone (Noh: 0.156 and 0.164 against 0.086): the drops at the front lower the density plateau behind it (13.5 and 13.4 against 14.7, exact 16).
-
-**The slip line rows measure a start-up wave, not an overshoot at the layer.** On a jittered cloud the sharp initial jump is no discrete steady state: in the first steps it emits acoustic waves (the pressure deviates by about 1 %) that travel into the plateaus at the speed of sound, and their velocity is the excess in the first number. It sits 7 to 16 spacings from the layer (`MOODu3`: 0.007 at 8 spacings at $t = 0.05$, 0.027 at 10 to 12 spacings at $t = 0.2$, 0.055 midway between the two layers at $t = 1$), while at the layer itself neither `MOODu3`, the VK limiter nor the scheme without a criterion overshoots (0 within two spacings; the scheme without a criterion 0.010 within five). The waves are resolved, so `MOODu3` leaves them alone, as it leaves the mode of a Kelvin–Helmholtz layer. What scores lower here is dissipative: at the source (`MOODu2`, which smears the layer, and the VK limiter) or on the waves themselves (`MOODsmin` drops about a third of the particles in this case). Their amplitude does not shrink under refinement (2.4 to 2.7 % at $64^2$, $128^2$ and $256^2$), as for a start-up transient of a sharp jump; a slightly smoothed initial layer is the way to keep it out of a measurement. A slip line that the first-order scheme has smeared is a resolved shear layer to the criterion, which is what lets a shear layer roll up. Positivity does not depend on the criterion (see PAD below). With a gradient limiter the cached gradients are the limited ones, so the cancellation of the rate at a weak contact (one below `jump`) is lost; MOOD schemes run without a limiter.
+A slip line that the first-order scheme has smeared is a resolved shear layer to the criterion, which is what lets a shear layer roll up. Positivity does not depend on the criterion (see PAD below). With a gradient limiter the cached gradients are the limited ones, so the cancellation of the rate at a weak contact (one below `jump`) is lost; MOOD schemes run without a limiter.
 
 **`MOODk(δ; relative = 0.02, relax = 1, flat = 1e-5, ratio = 1/2, smooth = 0.05, rough = 4, relative_wall = 0)`: the DMP for kinetic models.** The state of a kinetic model (a discrete-velocity BGK model, a relaxation system) is one distribution sampled at discrete velocities: every component obeys a transport equation of its own, and the components are coupled only through a relaxation term. Three things make the criteria above strict on it wherever a component varies, also in smooth flow:
 
 - there are no non-advective terms to take a tolerance from ([`nonadvective_rate`](@ref) is zero), so `MOODu3` is the strict principle with its smooth-extremum test;
 - the scale of a component is not its own magnitude. The tails of a distribution are orders of magnitude below its bulk, and what is noise in one component is set by the whole distribution. A jump test relative to $|f_k|$ (`MOODu3`) calls the smooth variation of a tail across a vortex a jump;
-- one rejected particle is expensive: the first-order kinetic scheme dissipates with the particle speeds (the thermal speed), not with the flow speed, so drops that an Euler scheme absorbs cost a kinetic scheme its smooth flow (below: the Gresho vortex and the Kelvin–Helmholtz mode of a BGK model in the Euler limit).
+- one rejected particle is expensive: the first-order kinetic scheme dissipates with the particle speeds (the thermal speed), not with the flow speed, so drops that an Euler scheme absorbs cost a kinetic scheme its smooth flow (the Gresho vortex and the Kelvin–Helmholtz mode of a BGK model in the Euler limit, see [Verification](@ref "The MOODk criterion")).
 
 `MOODk` judges every component against itself. With $r_m = \max_j U_{j,m} - \min_j U_{j,m}$ the range of component $m$ over the stencil, $S_i = \max_m |U_{i,m}|$ the scale of the particle's distribution (over all components; in the [block pipeline](@ref "Block States") over all blocks) and $v$ the violation as for `MOODu1`, a violating component is accepted if $v \le \tau$ with
 
@@ -125,51 +104,17 @@ The mode of the Kelvin–Helmholtz layer and the Gresho vortex are what `MOODu2`
 
 or if it is a smooth extremum (the second-difference test of `MOODu3`, `ratio`).
 
-- **A share of the range.** A high-order update of a resolved profile leaves the range of its stencil by a small share of that range (on the vortex and the shear layer below: 0.2 to 2 %), where a first-order update does not. It needs no scale: the same test for the bulk and for a tail $10^{-3}$ below it.
-- **The implicit part** $\Delta I = \sum_j c_j K_j$ of the candidate (the implicit sources of the stages with their coefficients times the step) is no transport: the relaxation moves a component towards its equilibrium whatever its neighbours are. The stepper hands it to the criterion; it is zero for an explicit tableau. On the vortex it only saves rejections; on the shear layer with `EPD2` it is half of the mode and more (second table below).
+- **A share of the range.** A high-order update of a resolved profile leaves the range of its stencil by a small share of that range (on the vortex and the shear layer of the measurements: 0.2 to 2 %), where a first-order update does not. It needs no scale: the same test for the bulk and for a tail $10^{-3}$ below it.
+- **The implicit part** $\Delta I = \sum_j c_j K_j$ of the candidate (the implicit sources of the stages with their coefficients times the step) is no transport: the relaxation moves a component towards its equilibrium whatever its neighbours are. The stepper hands it to the criterion; it is zero for an explicit tableau. On the vortex it only saves rejections; on the shear layer with `EPD2` it is half of the mode and more.
 - **Flat components.** Where $r_m \le \texttt{flat}\; S_i$ the component is constant up to the noise of the distribution and may leave its range by that range (a gas at rest, the far tails). A larger level is not safe: with $10^{-4}$ a transported jump overshoots by 1.4 % on a jittered cloud.
 - **A component is rough** where the largest second difference over the stencil exceeds both $\texttt{smooth}\; r_m$ and the level $\max(\texttt{rough}\,(h/\ell)^{3/2}, \texttt{flat})\; S_i$, with $h$ the particle spacing and $\ell$ the largest extent of the domain. A violation sits where the range of the component is small, so in practice the level decides. It shrinks like $h^{3/2}$: the second differences of a kink shrink like $h$, those of a smooth profile like $h^2$, so a kink that is rough stays rough under refinement and a resolved profile ends up smooth. With a level fixed relative to $S_i$ the head of a rarefaction stops being rough at some resolution, and with the particle count for $h/\ell$ an elongated domain is ten times too tolerant.
 - **No tolerance where rough.** At a jump or a kink the high-order scheme produces its over- and undershoots systematically, and the bounds of the next check include what the last one let through: any tolerance there accumulates over the steps. Measured on the Sod tube (330 particles, K2, `EPD1`): the share of the range alone, applied to rough components as well, lets 0.2 % of density through at the head of the rarefaction.
 
 The components are judged one by one: a rough component does not make the others strict. The result therefore does not depend on how the distribution is cut into blocks (the standard stepper, the block pipeline at every width and a state split over devices give the same run to round-off).
 
-Measured with HyperCloud's BGK model in the Euler limit ($\tau = 10^{-5}$, IMEX ARS, `AlignedRusanovFlux`; 2-D: $8^2$ velocities, jittered clouds, $R = 2.5\,\Delta x$; K2 = `MUSCL` 2 with ARS(2,2,2), K3 = `MUSCL` 3 with ARS(2,3,3); $\delta = 10^{-4}\,\Delta x^D$), against `MOODu3` and the scheme without a criterion (admissibility only):
+On HyperCloud's BGK model in the Euler limit `MOODk` runs the Gresho vortex as the scheme without a criterion at every resolution and order, with `EPD1` and with `EPD2`, keeps the seeded mode of a Kelvin–Helmholtz layer with `EPD1`, and keeps the density of the shock tubes within $5\cdot10^{-4}$ of its bounds, with a lower error than `MOODu3` (fewer drops in the smooth fan). The measurements are on the [Verification](@ref "The MOODk criterion") page.
 
-| case | measure | `MOODu3` | `MOODk` | no criterion |
-|:--|:--|:--|:--|:--|
-| Gresho vortex, $t = 1$, K2, `EPD2`, $50^2$ | $L^1(\rho u)$, kinetic energy left | 0.0468, 67.7 % | 0.0511, 71.5 % | 0.0511, 71.7 % |
-| the same, $100^2$ | | 0.0368, 72.2 % | 0.0159, 92.4 % | 0.0159, 92.5 % |
-| the same, $200^2$ | | 0.0291, 78.7 % | 0.0073, 97.5 % | 0.0073, 97.5 % |
-| the same, $400^2$ | | | 0.0030, 98.5 % | 0.0030, 98.5 % |
-| Gresho, K2, `EPD1`, $100^2$ | | 0.0154, 88.0 % | 0.0159, 92.4 % | 0.0159, 92.5 % |
-| Gresho, K3, `EPD1`, $70^2$ | | 0.0284, 74.6 % | 0.0144, 93.5 % | 0.0144, 93.5 % |
-| the same, $100^2$ | | 0.0352, 70.4 % | 0.0097, 96.8 % | 0.0098, 96.8 % |
-| the same, $200^2$ | | | 0.0042, 98.5 % | 0.0042, 98.5 % |
-| Kelvin–Helmholtz, $256^2$, $t = 2$, K2, `EPD1` | amplitude of the seeded mode | 0.0086 | 0.145 | 0.1395 |
-| the same, `EPD2` | | | 0.068 (`rough = 16`: 0.145) | 0.1395 |
-| Sod tube, 330 particles ($R = 5.5\,\Delta x$, 24 velocities), K2, `EPD1` | $L^1(\rho)$, overshoot of $\rho$ | 0.0111, $2.8\cdot10^{-5}$ | 0.0108, $1.4\cdot10^{-5}$ | 0.0084, $1.2\cdot10^{-2}$ |
-| the same, K3 | | 0.0108, $5\cdot10^{-6}$ | 0.0101, $8\cdot10^{-6}$ | 0.0084, $1.9\cdot10^{-3}$ |
-| the same, 2640 particles, K2 / K3, `EPD1` | overshoot of $\rho$ | $4.8\cdot10^{-5}$ / $1.5\cdot10^{-5}$ | $1.5\cdot10^{-4}$ / $2.6\cdot10^{-5}$ | |
-| planar Sod tube in 2-D ($200 \times 10$, $R = 3.5\,\Delta x$), K2 / K3, `EPD1` | overshoot of $\rho$ | $6\cdot10^{-6}$ / $2\cdot10^{-6}$ | $3\cdot10^{-5}$ / $5\cdot10^{-4}$ | $1.6\cdot10^{-2}$ / $3.8\cdot10^{-3}$ |
-| the same, K2, `EPD2` | | $1\cdot10^{-6}$ | $5\cdot10^{-4}$ | |
-| transported box (8 velocities, no collisions, 1-D, jitter 0.05), third order, `EPD1` | over- / undershoot, relative to the jump | $2\cdot10^{-7}$ / $9\cdot10^{-4}$ | $7\cdot10^{-4}$ / $2\cdot10^{-5}$ | diverges |
-
-On the vortex `MOODk` is the scheme without a criterion at every resolution and order, with `EPD1` and with `EPD2`; at the shock tubes the density stays within $5\cdot10^{-4}$ of its bounds in every case (second order with `EPD1`: within $3\cdot10^{-5}$ up to 1320 particles, as with `MOODu3`), with a lower error (fewer drops in the smooth fan).
-
-**The level of roughness is a trade-off.** At a given resolution a layer a few spacings thick and a weak kink have the same second differences (the Kelvin–Helmholtz layer below: 6 spacings at $256^2$, with extrema of most components inside); only refinement separates them. `rough` decides which side is favoured:
-
-| `rough` | 1 | 4 (default) | 8 | 16 |
-|:--|:--|:--|:--|:--|
-| Kelvin–Helmholtz $256^2$, K2, `EPD1`: mode at $t = 2$ (no criterion: 0.1395) | 0.105 | 0.145 | 0.137 | 0.140 |
-| the same, `EPD2` | 0.016 | 0.068 | 0.098 | 0.145 |
-| the same, `EPD2`, without the implicit increment (`relax = 0`) | | | 0.055 | 0.053 |
-| Sod tube, 330 particles, K2, `EPD1`: overshoot of $\rho$ | $2.0\cdot10^{-5}$ | $1.4\cdot10^{-5}$ | $1.3\cdot10^{-5}$ | $1.6\cdot10^{-5}$ |
-| the same, K3 | $1\cdot10^{-6}$ | $8\cdot10^{-6}$ | $2.5\cdot10^{-4}$ | $4.2\cdot10^{-4}$ |
-| planar Sod tube in 2-D, K2, `EPD1` | $1.3\cdot10^{-5}$ | $3.2\cdot10^{-5}$ | $5.2\cdot10^{-5}$ | $3.2\cdot10^{-3}$ |
-| the same, K3, `EPD1` | $1.9\cdot10^{-5}$ | $4.9\cdot10^{-4}$ | $1.0\cdot10^{-3}$ | |
-| the same, K2, `EPD2` | $1.1\cdot10^{-5}$ | $4.6\cdot10^{-4}$ | $3.7\cdot10^{-3}$ | |
-
-The default keeps the shock tubes bounded and the shear layer at full order with `EPD1`. With `EPD2` every drop lowers the edges two hops away, and the layer needs `rough = 16` at this resolution, which costs the bound at the head of a rarefaction. For kinetic models `EPD1` is the better strategy: the two-hop reach of `EPD2` buys nothing at the shock tubes above and is what turns a few drops into a first-order layer.
+**The level of roughness is a trade-off.** At a given resolution a layer a few spacings thick and a weak kink have the same second differences (the Kelvin–Helmholtz layer of the measurements: 6 spacings at $256^2$, with extrema of most components inside); only refinement separates them. `rough` decides which side is favoured: a larger value keeps a marginally resolved layer at full order, a smaller one keeps the head of a rarefaction bounded. The default keeps the shock tubes bounded and the shear layer at full order with `EPD1`. With `EPD2` every drop lowers the edges two hops away, and the layer needs `rough = 16` at this resolution, which costs the bound at the head of a rarefaction. For kinetic models `EPD1` is the better strategy: the two-hop reach of `EPD2` buys nothing at the shock tubes and is what turns a few drops into a first-order layer.
 
 **What `MOODk` does not do.** Where the stencil is smooth it gives up the maximum principle as a stabiliser: a tolerance proportional to the range of the stencil cannot hold a scheme that is unstable on smooth data, which the strict principle does by dropping to first order. On a 1-D cloud with a support of 4 to 5 neighbours the unlimited third-order transport diverges on a jittered cloud; `MOODk` with the default share of 2 % bounds a transported box to 0.1 % of its jump there (as `MOODu1` and `MOODu3`), with `relative = 0.05` to 1.4 %. Keep `relative` at a few percent, and use the strict form (`relative = 0`, `flat = 0`: `MOODu3` without a rate, bit for bit) where the scheme needs MOOD for its stability. The criterion is made for states whose components are one quantity at different velocities: for a system of conservation laws the largest component is no scale of the others, use `MOODu3` there. Positivity does not depend on the criterion (see PAD below).
 

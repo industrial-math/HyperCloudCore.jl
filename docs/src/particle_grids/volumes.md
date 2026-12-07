@@ -15,20 +15,11 @@ No Voronoi tessellation is built or stored. $V_i = \int_\Omega \phi_i\,\mathrm d
 | `ShepardVolumes(; sweeps = 1)` | $\phi_i(x) = w(\lvert x - x_i\rvert) / \sum_k w(\lvert x - x_k\rvert)$ | particle-based, no lattice | exact ($\Delta x^D$) on a uniform periodic lattice; not convergent on jittered or stretched clouds; 1 on bounded boxes | one neighbour sweep per `sweep` (kernel) |
 | `MLSVolumes(P; samples_per_dx = 2)` | MLS reproducing-kernel functions of degree $P$ | background lattice over $\Omega$ | about $P + 1$ on periodic clouds for $P \ge 1$ (also jittered); on bounded boxes 2 for every $P$ in 1-D and 2-D (the lattice's midpoint rule) | lattice points × neighbours (serial, host) |
 
-The orders are those of $\sum_i V_i f(x_i) \to \int_\Omega f$ over the interior particles, measured with $R = 2.5\Delta x$ and a smooth, non-harmonic $f$ (1-D: $N = 40 \dots 320$; 2-D: $N = 20 \dots 160$; for a harmonic $f$ such as $e^x \cos y$ the leading term of the midpoint rule, proportional to $\int \Delta f$, vanishes and the errors look one to two orders smaller). On a periodic cloud there are no ghosts. On a bounded region only the interior particles carry volume: the final renormalisation makes them sum to $\lvert\Omega\rvert$ exactly, the ghosts get $V = 0$, and MLS forms its partition of unity from the interior particles only, so its reproduction holds up to the wall; what is left is the lattice's midpoint rule, second order for every $P$. Shepard's particle-based density gives a particle on the wall a whole cell, hence its first order there (relative errors of about $0.1$–$1\,h$, depending on $f$ and the domain: $1.1\,h$ for $x^2$ on $[-1, 1]$).
-
-Relative errors on the unit interval / square ($R = 2.5\Delta x$, $N = 40$ in 1-D, $N = 20 \to 40 \to 80$ in 2-D):
-
-| | Shepard | MLS0 | MLS1 | MLS2 |
-|---|---|---|---|---|
-| 1-D, $x^2$ / $e^x$ | $1.4\cdot 10^{-2}$ / $2.2\cdot 10^{-3}$ | – | – | $3.9\cdot 10^{-5}$ / $6.5\cdot 10^{-6}$ |
-| 2-D, $e^{x + y}$ | $8.7 \to 4.4 \to 2.2 \cdot 10^{-3}$ | $6.3 \to 1.6 \to 0.38 \cdot 10^{-4}$ | $3.0 \to 0.79 \to 0.20 \cdot 10^{-3}$ | $5.1 \to 1.3 \to 0.33 \cdot 10^{-5}$ |
-
-(1-D MLS0/MLS1 not measured.) (Up to 0.8 the ghosts got volumes too and the renormalisation ran over all particles, so the interior volumes summed to less than $\lvert\Omega\rvert$ by the ghosts' share: 4 % in 1-D at $h = 1/160$, 30–40 % on a 2-D box at $N = 20$, and the discrete mass included the ghost content.) Shepard on a jittered periodic cloud: error about $2\cdot 10^{-3}$ at 30 % jitter for every $N$; MLS$(P \ge 1)$ converges there at order 2–4.
+The orders are those of $\sum_i V_i f(x_i) \to \int_\Omega f$ over the interior particles (measured errors on the [Verification](@ref "Particle volumes") page). On a periodic cloud there are no ghosts. On a bounded region only the interior particles carry volume: the final renormalisation makes them sum to $\lvert\Omega\rvert$ exactly, the ghosts get $V = 0$, and MLS forms its partition of unity from the interior particles only, so its reproduction holds up to the wall; what is left is the lattice's midpoint rule, second order for every $P$. Shepard's particle-based density gives a particle on the wall a whole cell, hence its first order there.
 
 **Shepard** starts from the kernel-density volume $V_i \propto 1/S_i$, $S_i = w(0) + \sum_j w_{ij}$, applies `sweeps` partition-of-unity sweeps $V_i \leftarrow \sum_j (w_{ij}/S_j)\,V_j$ (which preserve $\sum V$), zeroes the ghosts and renormalises the interior to $|\Omega|$. On a uniform periodic cloud it reproduces $V_i = \Delta x^D$ exactly. It needs a kernel that is bounded at zero distance; with `InverseWeightFunction` the volumes fall back to $|\Omega|/N$ with a warning.
 
-$S_i$ is a lattice sum over a fixed number of neighbours, which is not proportional to the local particle density when the spacing varies. On a moving (stretched) cloud the Shepard quadrature therefore has a bias that depends on the local stretch and does **not** shrink with the resolution: for a smooth profile on a 1-D grid moved by a sinusoidal velocity of amplitude 0.5, $\sum_i V_i u(x_i)$ of the *exact* solution is off by $-2\cdot 10^{-3}$ at every $N$ from 200 to 1600, while MLS volumes of degree 2 converge ($-2\cdot 10^{-5} \to 5\cdot 10^{-9}$). Mass errors measured with Shepard volumes on a moving grid contain that bias.
+$S_i$ is a lattice sum over a fixed number of neighbours, which is not proportional to the local particle density when the spacing varies. On a moving (stretched) cloud the Shepard quadrature therefore has a bias that depends on the local stretch and does **not** shrink with the resolution, while MLS volumes of degree 2 converge ([Verification](@ref "Particle volumes")). Mass errors measured with Shepard volumes on a moving grid contain that bias.
 
 **MLS** evaluates, at every lattice point $y$, the shape functions $\phi_i(y) = w_i\, p_i^{\mathsf T} a$ with $\big(\sum_k w_k p_k p_k^{\mathsf T}\big) a = e_1$ and the full basis $p_k = (1, \text{monomials}(x_k - y))$. Because $\sum_i \phi_i(y)\, q(x_i) = q(y)$ for polynomials $q$ of degree $\le P$, the volumes integrate such polynomials exactly (up to the lattice's midpoint error). `P = 0` is the lattice-integrated Shepard partition. Shape functions of degree $\ge 1$ can be negative; a volume that comes out negative (rare without ghosts in the partition) is clamped before the final renormalisation. The lattice sweep is a serial host loop: as the per-step re-estimation of a moving grid it costs about 3 (1-D, 1600 particles) to 21 (2-D, $141^2$) explicit MUSCL2/RK2 steps on 8 threads, so it is not the default. On a device grid it runs on a host copy (only the volumes are copied back).
 
@@ -109,34 +100,9 @@ The remap's volumes $V_i + \delta V_i$ are integrals of the Shepard partition. A
 
 ### Cost
 
-A call on a well-spaced cloud inside its region costs two kernels (the interior particles next to the boundary, the pairs that violate the rules). Otherwise the serial passes visit the flagged particles only, the candidates of later rounds follow from those of the first (the particles left, the neighbours of what was removed, the new particles and their neighbours), the remap's scratch is one neighbour list, and with `own_volumes` no estimator runs over the cloud. The clearance tests use the stored distance vectors of the neighbour lists, and the lists are repaired between the rounds. Measured with $R = 2.5\,\Delta x$, 8 threads, as the cost of a call in time steps of the scheme (`RK2MUSCL2` with the VK limiter unless stated), with a full search per round (0.9.10) and with the repair:
+A call on a well-spaced cloud inside its region costs two kernels (the interior particles next to the boundary, the pairs that violate the rules). Otherwise the serial passes visit the flagged particles only, the candidates of later rounds follow from those of the first (the particles left, the neighbours of what was removed, the new particles and their neighbours), the remap's scratch is one neighbour list, and with `own_volumes` no estimator runs over the cloud. The clearance tests use the stored distance vectors of the neighbour lists, and the lists are repaired between the rounds. In the cases measured the management is 16 to 32 % of the run time ([Benchmarks](@ref "Cost of the particle adaptivity")).
 
-| case | particles | full search per round | repair |
-|:--|:--|:--|:--|
-| 3-D blast, 48³ | 114 k | 0.91 | 0.37 |
-| 3-D blast, 64³ | 268 k | 0.89 | 0.32 |
-| 3-D blast, 100³ | 1.02 M | 0.82 | 0.29 |
-| 3-D vortex, 64³ | 273 k | 0.49 | 0.29 |
-| 3-D vortex, 100³ | 1.03 M | 0.33 | 0.20 |
-| 2-D Riemann C6, 800², `RK2MUSCL1` | 703 k | 0.71 | 0.39 |
-| 2-D Riemann C6, 800² | 702 k | 0.48 | 0.27 |
-| 2-D Kelvin–Helmholtz, 512² | 298 k | 0.27 | 0.20 |
-| 2-D Sedov, 400², `RK2MUSCL1` | 179 k | 0.74 | 0.47 |
-
-The management is then 16 to 32 % of the run time (21 to 48 % before). One full neighbour search costs about a tenth of a time step; where the active region is smaller than the event spacing (the blast) a round serves one or two events, and a call ran to the limit of eight rounds, each with a search. (Before the measures of 0.9.10 a call cost about 10 time steps on C6 at 100²: 42 % the estimator's sweep over the region, 20 % the allocation of a scratch over all neighbour slots of the grid, 20 % detection over all particles.)
-
-On a device grid the events still run on the host, on a copy of the particle arrays (positions, states, volumes, wall geometry) that is kept between the calls. The neighbour slots stay on the device: the host searches the lists the events read, those of the candidates the device pre-check flagged, of the escaped particles and of the local sets of the remaps (a few hundred to a few thousand particles of a million), and repairs them between the rounds as on the host. The particle arrays are copied back and the device searches once. Up to 0.9.10 a call copied the whole grid with its neighbour slots to the host (in the slot-major layout of the device, converted in a serial loop), allocated that copy anew every time and searched all lists on the host. Measured in single precision (`RK2MUSCL2` with the VK limiter unless stated, $R = 2.5\,\Delta x$, 16 host threads), per call of the management:
-
-| case | GPU | particles | time step | call, 0.9.10 | call | in time steps |
-|:--|:--|:--|:--|:--|:--|:--|
-| 2-D Riemann C6, 800² | V100 | 702 k | 64 ms | 1950 ms | 227 ms | 30 → 3.5 |
-| 2-D Kelvin–Helmholtz, 512² | V100 | 290 k | 32 ms | 656 ms | 42 ms | 18 → 1.3 |
-| 2-D Sedov, 400², `RK2MUSCL1` | V100 | 179 k | 16 ms | 484 ms | 63 ms | 35 → 3.9 |
-| 3-D blast, 64³ | V100 | 266 k | 194 ms | 1705 ms | 212 ms | 8.8 → 1.1 |
-| 3-D blast, 100³ | A40 | 1.01 M | 610 ms | 4277 ms | 557 ms | 7.0 → 0.91 |
-| 3-D vortex, 100³ | A40 | 1.02 M | 592 ms | 3215 ms | 470 ms | 5.4 → 0.79 |
-
-The copies between the device and the host are then 10 to 30 ms of a call. The quadrature of a remap and the limited reconstruction of its local set run in fixed chunks on the threads of the host (slabs of the quadrature lattice, added in their order, so the result does not depend on the number of threads); serial, they were about 200 ms of a call at 100³, now 50 to 65 ms (a call of the 3-D vortex: 342 ms, 0.58 time steps; of the blast: 408 ms, 0.67). What is left in 3-D is the device search at the end (96 ms), the pre-check (43 ms) and the host passes of the rounds; in 2-D the passes over the whole cloud that every round makes on the host (the compaction, the list repair, the index maps), five rounds per call on C6. `HyperCloudCore._ADAPT_TIMING[] = true` collects the wall time of the sections of the calls in `HyperCloudCore._ADAPT_TIMES`.
+On a device grid the events still run on the host, on a copy of the particle arrays (positions, states, volumes, wall geometry) that is kept between the calls. The neighbour slots stay on the device: the host searches the lists the events read, those of the candidates the device pre-check flagged, of the escaped particles and of the local sets of the remaps (a few hundred to a few thousand particles of a million), and repairs them between the rounds as on the host. The particle arrays are copied back and the device searches once. The quadrature of a remap and the limited reconstruction of its local set run in fixed chunks on the threads of the host (slabs of the quadrature lattice, added in their order, so the result does not depend on the number of threads). `HyperCloudCore._ADAPT_TIMING[] = true` collects the wall time of the sections of the calls in `HyperCloudCore._ADAPT_TIMES`.
 
 ### What the remap does not do
 

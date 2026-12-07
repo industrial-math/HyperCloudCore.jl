@@ -95,8 +95,8 @@ domain = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); bc_map=bc_map)
 # =========================================================================
 nominal_dx = (0.025, 0.025)
 
-# The grid now strictly requires a fully instantiated weight function 
-# containing the exact physical cutoff radius
+# The weight function carries the absolute cutoff radius (here 2.5 spacings),
+# which is also the neighbour radius of the grid
 interp_range_factor = 2.5
 cutoff_radius = interp_range_factor * maximum(nominal_dx)
 weight_func = ExponentialWeightFunction(1.0, cutoff_radius) # alpha = 1.0
@@ -121,11 +121,11 @@ rho_initial = [pg.rhos[i][1] for i in 1:pg.meta.N]
 # =========================================================================
 # 4. CONFIGURE NUMERICS
 # =========================================================================
-# Upwind strictly requires (T, D, M, order, algType, flux)
+# UpwindDivergence(T, D, M, order, algorithm, flux)
 main_grad = UpwindDivergence(Float64, 2, 1, 1, :Classic, UpwindFlux())
 
-# The TimeStepper now universally orchestrates MOOD (NoMOOD by default)
-mood = MOOD() 
+# MOOD() switches the a posteriori order reduction off
+mood = MOOD()
 
 # Utilizing a simple Forward Euler explicit tableau
 tableau = RK1_Euler_Tableau(Float64)
@@ -187,6 +187,9 @@ fig = plot(p1, p2, layout=(1, 2), size=(900, 400))
 savefig(fig, "advection_comparison.png")
 display(fig)
 ```
+
+The [documentation](https://www.industrial-mathematics.org/HyperCloudCore.jl/dev/) describes every part of the engine; its home page has a shorter quick start without plotting, and [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) runs whole simulations from parameter dictionaries.
+
 ## License
 The code is licensed under the MIT License (see `LICENSE`).
 The logos in `logos/` are licensed under CC BY 4.0 (see `logos/LICENSE`).
