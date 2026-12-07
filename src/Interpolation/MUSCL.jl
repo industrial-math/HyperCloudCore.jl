@@ -187,6 +187,7 @@ function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, p
     if v0 != wd.version[] || length(muscl.dweights) < length(pg.neighbor.indices)
         update_divergence_weights!(muscl, pg)
         _moment_active(muscl) && update_moment_weights!(muscl, pg)
+        _warn_unwrapped_walls(muscl.flux, pg)
     end
     # (walls that close their pairs, see `WallFaces`: the roles of the particles next to them and the partners' face vectors)
     _prepare_wall_faces!(muscl.flux, pg, muscl.dweights)
