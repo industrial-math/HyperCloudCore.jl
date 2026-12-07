@@ -4,7 +4,7 @@ Riemann-based schemes (Upwind Classic and MUSCL) treat the midpoint between part
 
 ## Interface fluxes and the factor 2
 
-For each neighbour, the scheme stores the difference $F_{\text{num},ij} - F(U_i)$ plus a non-conservative jump, and the MLS kernel differentiates it with respect to the neighbour offset. The interface sits at $x_i + x_{ij}/2$, so to first order
+For each neighbour, the scheme stores the difference $F_{\text{num},ij} - F(U_i)$, and the MLS kernel differentiates it with respect to the neighbour offset. The interface sits at $x_i + x_{ij}/2$, so to first order
 
 ```math
 F_{\text{num},ij} - F(U_i) \approx \tfrac12\, x_{ij} \cdot \nabla F ,

@@ -57,7 +57,7 @@ All buffers (per-stage states $Y_k$ and right-hand sides $K_{E,k}$, $K_{I,k}$, p
 
 1. Copy $U^n$ (and the positions $x^n$ on a moving grid). Reset every particle's order to the scheme's maximum.
 2. For each stage $k = 1, \dots, s$:
-   1. **Form $Y_k$:** explicit predictor, `pre_solve_update!` for each implicit source, the diagonal implicit solve if $a_{kk} \ne 0$, then $K_{I,k}$, then boundary conditions. With a single implicit source $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$ follows from the solve itself (no second evaluation of $S_I$); with several sources, or when $a_{kk} = 0$, $S_I(Y_k)$ is evaluated. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
+   1. **Form $Y_k$:** explicit predictor, the diagonal implicit solve if $a_{kk} \ne 0$, then $K_{I,k}$, then boundary conditions. With a single implicit source $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$ follows from the solve itself (no second evaluation of $S_I$); with several sources, or when $a_{kk} = 0$, $S_I(Y_k)$ is evaluated. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
    2. **MOOD checkpoint** ($k \ge 2$): with an explicit SSP tableau, test the forward Euler substep $W_{k-1} = Y_{k-1} + (\Delta t / C)\,K_{E,k-1}$ against the neighbourhood of $Y_{k-1}$; with any other tableau (or with `mood_substeps = false`), test $Y_k$ against the neighbourhood of $U^n$. Wherever it fails, lower orders, recompute $K_{E,k-1}$ only where it changed, re-form $Y_k$, and repeat until nothing fails. Details are on the [MOOD page](@ref "Multi-Dimensional Optimal Order Detection (MOOD)").
    3. **Move** the grid to $X_k$ (moving grids only).
    4. **Explicit RHS:** pre-gather pass (`update_content!`, every particle, boundary particles included so that both sides of a wall pair carry a reconstruction; up to about 20 % of a step in 3-D, where the ghost band is half the cloud), then flux pass (interior particles; on a domain with [moving pieces](@ref "Moving Boundaries") the moving-grid path runs with grid velocity zero, the pieces' ghosts are placed at every stage time and the cloud is swept after the step), giving $K_{E,k}$ and, on a moving grid, the grid velocities $K_{X,k}$.
@@ -74,7 +74,6 @@ The element type of `dt` must be the grid's `T`.
 |---|---|---|
 | `evaluate_source(st, U, i, pg, t)` | explicit and implicit | $S(U)$ at particle `i` |
 | `implicit_solve(st, U_in, γ, i, pg, t)` | implicit | Solve $U - \gamma\, S(U) = U_{\text{in}}$, with $\gamma = \Delta t\, a_{kk}$ |
-| `pre_solve_update!(st, Y, pg, t)` | implicit, optional | Global precomputation on the predicted stage (e.g. non-local potentials) before the per-particle solves |
 
 Several implicit sources are applied one after another in `implicit_solve` (a splitting within the stage). If they interact strongly, combine them into one source term.
 

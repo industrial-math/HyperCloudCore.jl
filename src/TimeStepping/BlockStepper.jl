@@ -1,5 +1,5 @@
 export BlockState, BlockTimeStepper, BlockOf, num_blocks, block_flux, block_max_eigenvalue, block_admissible, block_view, set_block_states!,
-       block_velocity, block_is_admissible, block_nc_jump, block_data
+       block_velocity, block_is_admissible, block_data
 export AbstractBlockSource, AbstractExplicitBlockSource, AbstractImplicitBlockSource, BlockSourceTerm
 export reduction_type, block_reduce, block_source, block_implicit_solve
 export reduction_partial_type, block_partial, finalize_reduction
@@ -72,13 +72,12 @@ dissipation of a Lagrangian frame vanishes where it should.
 """
     block_velocity(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int) -> SMatrix{W, W, T}
     block_is_admissible(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> Bool
-    block_nc_jump(eq::HyperbolicPDE{D, W, T}, f_L::Flux, f_R::Flux, dist::Space, b::Int) -> Flux{D, W, T}
 
 The rest of the equation contract per block, which the schemes, numerical fluxes and MOOD call on the
 [`BlockOf`](@ref) wrapper: the advection matrix (`UpwindFlux`, the upwind divergences, WENO), the physical
 admissibility of the block's candidate (MOOD's PAD per block; [`block_admissible`](@ref) adds the check across the
-blocks) and the non-conservative jump. The defaults are the equation's own `velocity(eq, U, d)`,
-`is_admissible(eq, U)` and `evaluate_nc_jump(eq, f_L, f_R, dist)`: exact for an ordinary equation run as one block
+blocks). The defaults are the equation's own `velocity(eq, U, d)` and
+`is_admissible(eq, U)`: exact for an ordinary equation run as one block
 (the block is the whole state), and `is_admissible` defaults to "every component finite" for any equation. A
 block equation with several blocks implements them per block where its schemes need them.
 """
@@ -91,13 +90,6 @@ Physical admissibility of the candidate state of block `b` (MOOD PAD per block, 
 family); the default is `is_admissible(eq, U)`.
 """
 @inline block_is_admissible(eq::HyperbolicPDE, U::State, b::Int) = is_admissible(eq, U)
-
-"""
-    block_nc_jump(eq::HyperbolicPDE{D, W, T}, f_L::Flux, f_R::Flux, dist::Space, b::Int) -> Flux{D, W, T}
-
-Non-conservative jump of block `b` (see [`block_velocity`](@ref)); the default is `evaluate_nc_jump(eq, f_L, f_R, dist)`.
-"""
-@inline block_nc_jump(eq::HyperbolicPDE, f_L, f_R, dist, b::Int) = evaluate_nc_jump(eq, f_L, f_R, dist)
 
 """
     block_admissible(eq::HyperbolicPDE, Y, N, nb, p) -> Bool
@@ -212,12 +204,10 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 @inline flux(w::BlockOf, U::State) = block_flux(w.eq, U, w.b, w.data)
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int) = block_max_eigenvalue(w.eq, U, d, w.b)
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int, shift::Real) = block_max_eigenvalue(w.eq, U, d, w.b, shift)
-# (a missing forward silently fell back on the generic defaults: an admissibility or a non-conservative jump of the
-# equation was ignored on the block form, a velocity-based scheme failed)
+# (a missing forward silently fell back on the generic defaults: an admissibility of the equation was ignored on the
+# block form, a velocity-based scheme failed)
 @inline velocity(w::BlockOf, U::State, d::Int) = block_velocity(w.eq, U, d, w.b)
 @inline is_admissible(w::BlockOf, U::State) = block_is_admissible(w.eq, U, w.b)
-@inline evaluate_nc_jump(w::BlockOf{D, W, T}, f_L::Flux{D, W, T}, f_R::Flux{D, W, T}, dist::Space{D, T}) where {D, W, T} =
-    block_nc_jump(w.eq, f_L, f_R, dist, w.b)
 
 # =========================================================================
 # BLOCK SOURCE TERMS: a reduction over the blocks, then the update per block
