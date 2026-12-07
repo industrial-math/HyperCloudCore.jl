@@ -229,13 +229,11 @@ function ComputationalDomain(
     # `interp_range_factor` is R / max(dx): an axis with a smaller spacing needs more layers to be R thick
     # (it used to get the same number, i.e. a band thinner than R on the finer axis of an anisotropic grid).
     # The product is formed in `T` and pulled down by a few ulps of `T`, so an exact ratio (e.g. 2.5 · 2 = 5)
-    # does not get an extra layer from round-off.
+    # does not get an extra layer from round-off. The coarsest axis as well: `R = 3 · 0.1` gives
+    # `R / dx = 3.0000000000000004` and got four layers, the outermost beyond the reach of every interior particle.
     max_dx  = maximum(dxs_f)
     range_f = T(interp_range_factor)
-    N_ghost = ntuple(Val(D)) do d
-        dxs_f[d] == max_dx ? ceil(Int, interp_range_factor) :
-                             ceil(Int, range_f * (max_dx / dxs_f[d]) * (1 - 4 * eps(T)))
-    end
+    N_ghost = ntuple(d -> ceil(Int, range_f * (max_dx / dxs_f[d]) * (1 - 4 * eps(T))), Val(D))
 
     canvas_mins = Space{D, T}(ntuple(d -> is_per_svec[d] ? geom.mins[d] : geom.mins[d] - N_ghost[d] * dxs_f[d], Val(D)))
     canvas_maxs = Space{D, T}(ntuple(d -> is_per_svec[d] ? geom.maxs[d] : geom.maxs[d] + N_ghost[d] * dxs_f[d], Val(D)))
