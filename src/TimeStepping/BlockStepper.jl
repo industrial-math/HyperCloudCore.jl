@@ -1,5 +1,5 @@
 export BlockState, BlockTimeStepper, BlockOf, num_blocks, block_flux, block_max_eigenvalue, block_admissible, block_view, set_block_states!,
-       block_wave_speed, block_is_admissible, block_data
+       block_wave_speed, block_is_admissible, block_transport_speeds
 export AbstractBlockSource, AbstractExplicitBlockSource, AbstractImplicitBlockSource, BlockSourceTerm
 export reduction_type, block_reduce, block_source, block_implicit_solve
 export reduction_partial_type, block_partial, finalize_reduction
@@ -26,7 +26,8 @@ package on every block with the same grid, stencils and weights.
 
 Every `HyperbolicPDE` is a block equation with one block: the defaults are `num_blocks = 1`,
 `block_flux = flux` and `block_max_eigenvalue = max_eigenvalue`, so the block pipeline reproduces the standard
-one for any equation.
+one for any equation. A block equation whose blocks are linear diagonal transports (a discrete-velocity model) gives
+their speeds too ([`block_transport_speeds`](@ref)): the per-component upwind dissipation of the numerical fluxes.
 """
 num_blocks(::HyperbolicPDE) = 1
 
@@ -46,18 +47,22 @@ Largest absolute wave speed of block `b` along axis `d` (see [`num_blocks`](@ref
 @inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int) = max_eigenvalue(eq, U, d)
 
 """
-    block_data(eq::HyperbolicPDE, b::Int) -> bits value or nothing
+    block_transport_speeds(eq::HyperbolicPDE{D, W, T}, d::Int, b::Int) -> State{W, T} or nothing
 
-Constants of block `b` that its flux needs (e.g. the node velocities of a block of a discrete-velocity model). The
-[`BlockTimeStepper`](@ref) tabulates them once for every block (an array on its storage); the flux pass gets them as
-`BlockOf(eq, b, data)` and calls `block_flux(eq, U, b, data)`, so the kernel reads them from that table instead of
-computing them from the equation. On a GPU a run-time index into tables inside the equation copied the whole equation (a
-kernel argument) to local memory in every thread. The default `nothing` tabulates nothing; the other passes get
-`BlockOf(eq, b)` (`data === nothing`), so an equation that uses the data must also work without it.
+The [`transport_speeds`](@ref) of block `b` of a block equation (see [`num_blocks`](@ref)): the per-component speeds
+along axis `d` of a block whose flux is the linear diagonal transport `block_flux(eq, U, b)[d] = a_{b,d} .* U` (a
+discrete-velocity model: the velocities of the block's components); the default is `transport_speeds(eq, d)`, the
+speeds of an ordinary equation run as one block, `nothing` for an equation without them. The schemes see them as
+`transport_speeds(BlockOf(eq, b), d)`, so the numerical fluxes dissipate every component of the block with its own
+speed, in the moving frames with the relative one.
+
+The [`BlockTimeStepper`](@ref) tabulates them once for every block (an array of `SVector{D, State{W, T}}` on its
+storage); the flux pass gets `BlockOf(eq, b, speeds)` with the row of the table and reads the speeds, and the flux
+`speeds[d] .* U`, from it instead of computing them from the equation: on a GPU a run-time index into tables inside the
+equation copied the whole equation (a kernel argument) to local memory in every thread. The other passes get
+`BlockOf(eq, b)` and call this function (inside kernels).
 """
-block_data(eq::HyperbolicPDE, b::Int) = nothing
-# The flux of a block with its tabulated constants (see `block_data`); the default ignores them
-@inline block_flux(eq::HyperbolicPDE, U::State, b::Int, data) = block_flux(eq, U, b)
+@inline block_transport_speeds(eq::HyperbolicPDE, d::Int, b::Int) = transport_speeds(eq, d)
 
 """
     block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int, shift::Real) -> T
@@ -192,20 +197,29 @@ Base.length(x::_OffsetBlocks) = x.shift + length(x.a)
 Adapt.adapt_structure(to, x::_OffsetBlocks) = _OffsetBlocks(adapt(to, x.a), x.shift)
 
 """
-    BlockOf(eq, b) <: HyperbolicPDE{D, W, T}
+    BlockOf(eq, b[, speeds]) <: HyperbolicPDE{D, W, T}
 
-Block `b` of a block equation as an ordinary PDE of `W` components: `flux` is `block_flux(eq, ·, b)` and
-`max_eigenvalue` is `block_max_eigenvalue(eq, ·, d, b)`, so the schemes and numerical fluxes run on the block
-unchanged. The block index is a field (a run-time value): one compiled kernel serves every block.
+Block `b` of a block equation as an ordinary PDE of `W` components: `flux` is `block_flux(eq, ·, b)`,
+`max_eigenvalue` is `block_max_eigenvalue(eq, ·, d, b)` and `transport_speeds` is
+`block_transport_speeds(eq, d, b)`, so the schemes and numerical fluxes run on the block unchanged. The block index
+is a field (a run-time value): one compiled kernel serves every block. `speeds`: the block's transport speeds along
+every axis (an `SVector{D, State{W, T}}`, the row of the stepper's table, see [`block_transport_speeds`](@ref)), from
+which `transport_speeds` and `flux` read; `nothing` (the default): computed from the equation.
 """
 struct BlockOf{D, W, T, EQ <: HyperbolicPDE{D, W, T}, C} <: HyperbolicPDE{D, W, T}
     eq::EQ
     b::Int
-    data::C                         # the block's constants (`block_data`), tabulated by the stepper; `nothing`: not given
+    speeds::C                       # the block's transport speeds, tabulated by the stepper; `nothing`: not given
 end
 BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 
-@inline flux(w::BlockOf, U::State) = block_flux(w.eq, U, w.b, w.data)
+@inline flux(w::BlockOf, U::State) = _block_flux(w.speeds, w, U)
+@inline _block_flux(::Nothing, w::BlockOf, U::State) = block_flux(w.eq, U, w.b)
+@inline _block_flux(a::SVector{D}, w::BlockOf{D, W, T}, U::State{W, T}) where {D, W, T} =
+    Flux{D, W, T}(ntuple(@inline(d -> (@inbounds a[d]) .* U), Val(D)))
+@inline transport_speeds(w::BlockOf, d::Int) = _block_speeds(w.speeds, w, d)
+@inline _block_speeds(::Nothing, w::BlockOf, d::Int) = block_transport_speeds(w.eq, d, w.b)
+@inline _block_speeds(a::SVector, w::BlockOf, d::Int) = @inbounds a[d]
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int) = block_max_eigenvalue(w.eq, U, d, w.b)
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int, shift::Real) = block_max_eigenvalue(w.eq, U, d, w.b, shift)
 # (a missing forward silently fell back on the generic defaults: an admissibility of the equation was ignored on the
@@ -405,7 +419,7 @@ end
 # LAUNCHES OVER THE PAIRS (see `foreach_block`, Backend.jl): the block equation and the scratch of a launch slot
 # =========================================================================
 @inline _block_arg(x::PerBlockEq{<:Any, Nothing}, b, c, N, off) = BlockOf(x.eq, b + off)
-@inline _block_arg(x::PerBlockEq, b, c, N, off) = BlockOf(x.eq, b + off, (@inbounds x.table[b + off]))
+@inline _block_arg(x::PerBlockEq, b, c, N, off) = BlockOf(x.eq, b + off, (@inbounds x.table[b + off]))   # (the block's transport speeds)
 # `foreach_block` once per pass of a split, with the pass in place of the scheme of the launch slot
 # `args[K] = PerSlot((interp, scratch), stride)` (see `_foreach_particle_paths`)
 function _foreach_block_paths(body::F, backend, N::Int, blocks::UnitRange{Int}, args::Tuple, ::Val{K}; kw...) where {F, K}
@@ -634,7 +648,7 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, TS <: GeneralRKTi
     ghost_geom::Dict{Int, Any}      # the per-ghost geometry of the ghost fits per basis size (a `GhostFitScratch`)
     blocks::UnitRange{Int}          # the blocks the stepper runs (all of the equation, or the range of a part)
     ghost_lists::Dict{Any, Any}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
-    block_table::BT                 # `block_data` of every block on the stepper's storage (`nothing`: the equation has none)
+    block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
 end
 
 """
@@ -683,13 +697,16 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, inner::GeneralRKTimeSteppe
         Dict{Any, Any}(), bt)
 end
 
-# `block_data` of every block of the equation as an array on the storage `AT` (indexed by the global block index), or
-# `nothing` when the equation has none
-function _block_table(eq::HyperbolicPDE, ::Type{AT}) where {AT}
-    data = [block_data(eq, b) for b in 1:num_blocks(eq)]
-    eltype(data) === Nothing && return nothing
-    isbitstype(eltype(data)) ||
-        throw(ArgumentError("block_data($(nameof(typeof(eq))), b) must give a bits value of one type for every block (or nothing), got $(eltype(data))"))
+# The transport speeds of every block along every axis (`block_transport_speeds`) as an array of `SVector{D, State{W, T}}` on
+# the storage `AT` (indexed by the global block index), or `nothing` when the equation has none
+function _block_table(eq::HyperbolicPDE{D, W, T}, ::Type{AT}) where {D, W, T, AT}
+    block_transport_speeds(eq, 1, 1) === nothing && return nothing
+    data = map(1:num_blocks(eq)) do b
+        a = ntuple(d -> block_transport_speeds(eq, d, b), Val(D))
+        all(x -> x isa StaticVector{W}, a) ||
+            throw(ArgumentError("block_transport_speeds($(nameof(typeof(eq))), d, b) must give a static vector of $W speeds for every axis and block (or nothing), got $(typeof(a))"))
+        SVector{D, State{W, T}}(a)
+    end
     return adapt(AT, data)
 end
 

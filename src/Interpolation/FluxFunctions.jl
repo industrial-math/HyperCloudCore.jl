@@ -34,6 +34,8 @@ An upwind numerical interface flux evaluator.
 # Details
 - **Scalar Systems (`M = 1`)**: the Murman–Roe flux `½ (F_L + F_R) - ½ s (u_R - u_L)` with the Rankine-Hugoniot (secant) speed `s = |ΔF / Δu|`, i.e. dissipation `|s|` from the secant, not an exact Riemann solution (it admits expansion shocks at sonic points). If the states nearly coincide (`|Δu| ≤ √ε max(|u_L|, |u_R|)`, relative to the states), it takes the wave speed from the scalar flux Jacobian at `u_L`.
 - **Vector Systems (`M > 1`)**: Automatically falls back to dispatching `RusanovFlux`
+- **Linear diagonal transport** ([`transport_speeds`](@ref)): the speed `|a_d|` (the relative one in a moving frame) for
+  `M = 1`, the per-component Rusanov flux for `M > 1`; both are the exact upwind flux.
 """
 struct UpwindFlux <: NumericalFluxFunction end
 
@@ -47,7 +49,10 @@ Evaluates the interface flux with localized numerical dissipation scaled by the 
 
     F_num = 0.5 * (F_L + F_R - s_max * (u_R - u_L))
 
-where `s_max = max(|λ_L|, |λ_R|)` is evaluated along each spatial dimension via `max_eigenvalues`
+where `s_max = max(|λ_L|, |λ_R|)` is evaluated along each spatial dimension via `max_eigenvalues`. For an equation
+with linear diagonal transport ([`transport_speeds`](@ref) `a_d`) the dissipation is per component instead,
+`s_max = |a_d|` (elementwise; in an `ALEFrame` or `LagrangianFrame` the relative speeds `|a_d − w_d|`): the exact upwind
+flux of every component.
 """
 struct RusanovFlux <: NumericalFluxFunction end
 
@@ -66,13 +71,27 @@ Evaluates the Rusanov (local Lax-Friedrichs) interface flux across all spatial d
 @inline function (rusanov::RusanovFlux)(
     f_L::Flux{D, M, T}, f_R::Flux{D, M, T}, F_L::Flux{D, M, T}, F_R::Flux{D, M, T}, eq::HyperbolicPDE{D, M, T}
 ) where {D, M, T}
-    
-    s_vec = max_eigenvalues(eq, f_L, f_R)
-    
     return Flux{D, M, T}(ntuple(Val(D)) do d
-        dissipation = s_vec[d] * (f_R[d] - f_L[d])
+        @inline
+        dissipation = _dissipation_speed(eq, f_L, f_R, d) .* (f_R[d] - f_L[d])
         T(0.5) * (F_L[d] + F_R[d] - dissipation)
     end)
+end
+
+# The dissipation speed of the pair along `d`: per component, `|a_d|`, for an equation with linear diagonal transport
+# (`transport_speeds`), the largest wave speed of the two states otherwise (the scalar `s_d` of `max_eigenvalues`).
+# (The closures in the flux are `@inline`: on a GPU a closure kept as a call was built in local memory at every call,
+# a copy of the equation per pair and axis.)
+@inline _dissipation_speed(eq::HyperbolicPDE, f_L, f_R, d::Int) = _dissipation_speed(transport_speeds(eq, d), eq, f_L, f_R, d)
+@inline _dissipation_speed(::Nothing, eq, f_L, f_R, d::Int) = max(max_eigenvalue(eq, f_L[d], d), max_eigenvalue(eq, f_R[d], d))
+@inline _dissipation_speed(a::StaticVector, eq, f_L, f_R, d::Int) = abs.(a)
+# The Lagrangian frame moves with `w(U)`, a function of the state: the relative speeds `|a_d − w_d|` with the frame
+# velocity of the mean interface state of the pair
+@inline _dissipation_speed(fr::LagrangianFrame, f_L, f_R, d::Int) = _lagrangian_speed(transport_speeds(fr.eq, d), fr, f_L, f_R, d)
+@inline _lagrangian_speed(::Nothing, fr, f_L, f_R, d::Int) = _dissipation_speed(nothing, fr, f_L, f_R, d)
+@inline function _lagrangian_speed(a::StaticVector, fr::LagrangianFrame{D, M, T}, f_L, f_R, d::Int) where {D, M, T}
+    w_d = frame_velocity(fr, T(0.5) * (f_L[d] + f_R[d]))[d]
+    return abs.(a .- w_d)
 end
 
 """
@@ -136,16 +155,27 @@ end
 ) where {D, T}
     
     return Flux{D, 1, T}(ntuple(Val(D)) do d
-        du = f_R[d][1] - f_L[d][1]
-
-        # The secant loses digits as the states approach each other (`ΔF` is accurate to `ε |F|`): below
-        # `√ε max(|u_L|, |u_R|)` the Jacobian at `u_L` is as close to the secant as the secant is to itself
-        if abs(du) <= sqrt(eps(T)) * max(abs(f_L[d][1]), abs(f_R[d][1]))
-            s = abs(wave_speed(eq, f_L[d], d))
-        else
-            s = abs((F_R[d][1] - F_L[d][1]) / du)
-        end
-        
-        T(0.5) * (F_L[d] + F_R[d] - s * (f_R[d] - f_L[d]))
+        @inline
+        _upwind_scalar(_transport_dissipation(eq, f_L, f_R, d), f_L, f_R, F_L, F_R, eq, d)
     end)
+end
+# The per-component speed of a linear diagonal transport (`transport_speeds`, in the frames the relative one), or nothing
+@inline _transport_dissipation(eq::HyperbolicPDE, f_L, f_R, d::Int) = _speed_or_nothing(transport_speeds(eq, d), eq, f_L, f_R, d)
+@inline _transport_dissipation(fr::LagrangianFrame, f_L, f_R, d::Int) = _speed_or_nothing(transport_speeds(fr.eq, d), fr, f_L, f_R, d)
+@inline _speed_or_nothing(::Nothing, eq, f_L, f_R, d::Int) = nothing
+@inline _speed_or_nothing(::StaticVector, eq, f_L, f_R, d::Int) = _dissipation_speed(eq, f_L, f_R, d)
+# The scalar upwind flux along `d`: the transport speed where the equation gives it (the exact upwind flux), else Murman–Roe
+@inline _upwind_scalar(s::StaticVector, f_L, f_R, F_L, F_R, eq, d::Int) = (T = eltype(s); T(0.5) * (F_L[d] + F_R[d] - s .* (f_R[d] - f_L[d])))
+@inline function _upwind_scalar(::Nothing, f_L::Flux{D, 1, T}, f_R::Flux{D, 1, T}, F_L::Flux{D, 1, T}, F_R::Flux{D, 1, T}, eq, d::Int) where {D, T}
+    du = f_R[d][1] - f_L[d][1]
+
+    # The secant loses digits as the states approach each other (`ΔF` is accurate to `ε |F|`): below
+    # `√ε max(|u_L|, |u_R|)` the Jacobian at `u_L` is as close to the secant as the secant is to itself
+    if abs(du) <= sqrt(eps(T)) * max(abs(f_L[d][1]), abs(f_R[d][1]))
+        s = abs(wave_speed(eq, f_L[d], d))
+    else
+        s = abs((F_R[d][1] - F_L[d][1]) / du)
+    end
+    
+    return T(0.5) * (F_L[d] + F_R[d] - s * (f_R[d] - f_L[d]))
 end

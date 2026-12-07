@@ -1,4 +1,4 @@
-export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, wave_speed, fluid_velocity
+export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, wave_speed, fluid_velocity, transport_speeds
 export nonadvective_rate, state_scale, specific_entropy, entropy_density, has_specific_entropy, has_entropy_density
 export shock_sensor, has_shock_sensor
 export stress_moments_type, stress_moments, block_stress_moments, wall_traction
@@ -53,11 +53,38 @@ the Euler equations) add a method. Runs inside kernels.
     max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, shift::Real)
 
 Maximum absolute eigenvalue of the flux Jacobian along `d` after shifting the spectrum by
-`-shift` (used by `ALEFrame` on moving grids). The default `max_eigenvalue(eq, U, d) + |shift|`
-is a safe bound; PDEs whose spectrum is known can override it with the exact `max |λ - shift|`
+`-shift` (used by `ALEFrame` on moving grids). The default is the exact `maximum(|a_d − shift|)` of the
+[`transport_speeds`](@ref) `a_d` of an equation that gives them, else `max_eigenvalue(eq, U, d) + |shift|`,
+a safe bound; PDEs whose spectrum is known can override it with the exact `max |λ - shift|`
 to recover the full dissipation reduction of a Lagrangian frame.
 """
-@inline max_eigenvalue(eq::HyperbolicPDE, u::State, dim::Int, shift::Real) = max_eigenvalue(eq, u, dim) + abs(shift)
+@inline max_eigenvalue(eq::HyperbolicPDE, u::State, dim::Int, shift::Real) = _shifted_max_eigenvalue(transport_speeds(eq, dim), eq, u, dim, shift)
+@inline _shifted_max_eigenvalue(::Nothing, eq, u, dim::Int, shift::Real) = max_eigenvalue(eq, u, dim) + abs(shift)
+@inline _shifted_max_eigenvalue(a::StaticVector{M, T}, eq, u, dim::Int, shift::Real) where {M, T} = maximum(abs.(a .- T(shift)))
+
+"""
+    transport_speeds(eq::HyperbolicPDE{D, M, T}, d::Int) -> State{M, T} or nothing
+
+The speeds of a **linear diagonal transport** along axis `d`: an equation whose flux is `F_d(U) = a_d .* U` with
+per-component speeds `a_d` that do not depend on the state (a discrete-velocity model: component `k` is the
+distribution at the velocity `v_k`, `a_{k,d} = v_{k,d}`) returns `a_d`. The default `nothing` declares no such
+structure. With the speeds the package uses the structure where the generic code would bound every component by the
+largest wave speed:
+
+- [`RusanovFlux`](@ref) (and [`UpwindFlux`](@ref), [`AlignedRusanovFlux`](@ref), which fall back to it) dissipates
+  component `k` with its own speed `|a_{k,d}|`, the exact upwind flux of that component, instead of
+  `max_eigenvalue` for all of them; in the moving frames with the relative speed `|a_{k,d} − w_d|` (`ALEFrame`: the
+  particle's velocity, `transport_speeds(ALEFrame(eq, w), d) = a_d .- w_d`; `LagrangianFrame`: the frame velocity of the
+  mean interface state of the pair, so the frame itself has no state-independent speeds);
+- `UpwindFlux` with `M = 1` takes `|a_{1,d}|` instead of the secant speed;
+- the default of the shifted bound [`max_eigenvalue`](@ref)`(eq, U, d, shift)` is the exact `maximum(|a_d − shift|)`;
+- the block pipeline tabulates the speeds of every block once ([`block_transport_speeds`](@ref)) and its flux pass
+  reads them from that table.
+
+The rest of the contract stays the equation's own: `flux` (it must be `a_d .* U`), `max_eigenvalue(eq, U, d)` (the CFL
+step), `velocity`. Called inside kernels (with a constant `d` after inlining: unroll over the axes with `ntuple(…, Val(D))`).
+"""
+@inline transport_speeds(eq::HyperbolicPDE, d::Int) = nothing
 
 """
     prim2cons(eq::HyperbolicPDE, U::State)
