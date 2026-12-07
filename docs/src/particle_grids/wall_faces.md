@@ -110,6 +110,11 @@ The rest is first order and bounded: it appears while the wall starts to move an
 
 A static interior cloud (a grid mover is refused); the walls may be at rest or move, as prescribed pieces or free bodies. MUSCL schemes, the standard and the block pipeline on one device (not yet on a state split over devices). The physics package decides which conditions close their pairs and what a wall emits.
 
+Two assumptions of the closure, met by the kinetic models it was written for:
+
+- **A flux linear in the state.** The emission pass evaluates the scheme's numerical flux with the particle's own state set to zero and the scaled emission on the ghost side, `F*(0, μ λ E)`, and applies it on top of the right-hand side of the flux pass. That splits a pair's flux exactly only for a flux that is linear in the states (the upwind transport of a discrete-velocity model). For a nonlinear equation (Euler, Burgers) the split is wrong, and `F*(0, ·)` may not be defined (the wave speed of a zero density); use the ordinary ghost conditions there.
+- **Symmetric neighbour lists.** The residual of an interior particle is handed to the layer particles in its stencil, and each layer particle collects what is handed to it over its own stencil. The sums agree only if every particle in a stencil also has the other in its own: the case for one interaction radius for all particles, not for per-particle radii.
+
 ## For a physics package
 
 A condition (the operator of a `MirrorBC`) that closes its pairs defines `closes_wall_pairs(op) = true` and [`wall_face`](@ref)`(op, eq)`, a bits value with what the kernels need of the wall. The equation defines the conserved quantities and how a pair is closed; the functions are called in the flux pass, so they must not allocate:
