@@ -27,57 +27,32 @@ end
 
 build_scheme(name::Val, conf::Dict, context::Dict) = error("Unknown Scheme: $(typeof(name))")
 
+# What every scheme builder reads: the float type, `D`, `M`, the consistency order `:order` (required) and the
+# divergence order `:MLS_order` (default 0)
+_scheme_basics(conf::Dict, context::Dict) =
+    (real_type(context), context[:D]::Int, context[:M]::Int, conf[:order]::Int, get(conf, :MLS_order, 0)::Int)
+
 function build_scheme(::Val{:MUSCL}, conf::Dict, context::Dict)
-    T = real_type(context)
-    D = context[:D]::Int
-    M = context[:M]::Int
-    
-    flux = context[:Flux]
-    limiter = context[:Limiter]
-    
-    order = conf[:order]::Int
-    div_order = get(conf,:MLS_order,0)::Int
+    T, D, M, order, div_order = _scheme_basics(conf, context)
     streamed = get(conf, :streamed, false)::Bool
     moment_correction = get(conf, :moment_correction, false)::Bool
-
-    return MUSCL(T, D, M, order, limiter, flux; div_order = div_order, storage = storage_type(context), streamed = streamed,
-                 moment_correction = moment_correction)
+    return MUSCL(T, D, M, order, context[:Limiter], context[:Flux]; div_order = div_order, storage = storage_type(context),
+                 streamed = streamed, moment_correction = moment_correction)
 end
 
 function build_scheme(::Val{:Upwind}, conf::Dict, context::Dict)
-    T = real_type(context)
-    D = context[:D]::Int
-    M = context[:M]::Int
-    
-    flux = context[:Flux]
-    algType = conf[:upwind_alg_nd]::Symbol 
-
-    order = conf[:order]::Int
-    div_order = get(conf,:MLS_order,0)::Int 
-    
-    return UpwindDivergence(T, D, M, order, algType, flux; div_order=div_order)
+    T, D, M, order, div_order = _scheme_basics(conf, context)
+    return UpwindDivergence(T, D, M, order, conf[:upwind_alg_nd]::Symbol, context[:Flux]; div_order = div_order)
 end
 
 function build_scheme(::Val{:Central}, conf::Dict, context::Dict)
-    T = real_type(context)
-    D = context[:D]::Int
-    M = context[:M]::Int
-    
-    order = conf[:order]::Int
-    div_order = get(conf,:MLS_order,0)::Int 
-    
-    return CentralDivergence(T, D, M, order; div_order=div_order)
+    T, D, M, order, div_order = _scheme_basics(conf, context)
+    return CentralDivergence(T, D, M, order; div_order = div_order)
 end
 
 function build_scheme(::Val{:WENO}, conf::Dict, context::Dict)
-    T = real_type(context)
-    D = context[:D]::Int
-    M = context[:M]::Int
-    
-    order = conf[:order]::Int
-    div_order = get(conf,:MLS_order,0)::Int 
-    
-    return WENO(T, D, M, order; div_order=div_order)
+    T, D, M, order, div_order = _scheme_basics(conf, context)
+    return WENO(T, D, M, order; div_order = div_order)
 end
 
 # --- Flux Builder ---

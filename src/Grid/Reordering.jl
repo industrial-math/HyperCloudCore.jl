@@ -97,8 +97,7 @@ function (rd::ReorderData{D})(pg::ParticleGrid{D}; extra = ()) where {D}
     # 4. Permute the active range of every per-particle array. The buffers may be longer than N (grown by the
     #    adaptivity, or the permutation longer than the grid after `reserve!`), so only `1:N` takes part.
     perm = view(p, 1:N)
-    for x in (pg.core.positions, pg.core.is_boundary, pg.core.tags, pg.core.particle_orders, pg.rhos, pg.curvatures,
-              pg.core.volumes, pg.core.normals, pg.core.wall_distances, pg.core.wall_curvatures)
+    for x in _particle_arrays(pg)
         @assert length(x) >= N "per-particle buffer shorter than the particle count"
         v = view(parent(x), 1:N)
         v .= v[perm]

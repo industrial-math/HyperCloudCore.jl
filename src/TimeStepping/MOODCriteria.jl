@@ -334,17 +334,26 @@ end
     return flagged, (flagged ? _note_reason(ev, MOOD_ENTROPY) : ev)
 end
 
-# What the flag pass hands a criterion (`aux` of `_criterion_check`): the scales and the implicit terms of `MOODk`,
-# the host data of `_mood_aux`, and for `BeforeImplicit` its criterion's with the implicit terms of the candidate
-# (`parts`: `_mood_implicit_parts`)
-_check_aux(c::MOODCriterion, work, U, pg::ParticleGrid, dt, parts) =
-    _needs_scale(c) ? _kinetic_aux(work, parts, pg) : _mood_aux(c, U, pg, dt)
-_check_aux(c::Union{OnComponents, ShockOnly}, work, U, pg::ParticleGrid, dt, parts) =
-    _check_aux(c.criterion, work, U, pg, dt, parts)
-_check_aux(c::BeforeImplicit, work, U, pg::ParticleGrid, dt, parts) =
-    (_check_aux(c.criterion, work, U, pg, dt, nothing), _implicit_parts(parts)...)
-_implicit_parts(::Nothing) = (nothing, nothing)
-_implicit_parts(parts::Tuple) = (map(parent, parts[1]), parts[2])
+# What the flag pass hands a criterion (`aux` of `_criterion_check`), for both pipelines: the scales and the implicit
+# terms of `MOODk`, the host data of `_mood_aux`, and for `BeforeImplicit` its criterion's with the implicit terms of the
+# candidate (`parts`: `_mood_implicit_parts`). `blk`: `nothing` for the standard stepper (one state), or `(ts, blocks, N)`
+# for a launch of the block pipeline over the blocks `blocks` (the implicit terms per block, `PerBlock`; the plateau
+# ranges of `MOODu2` per launch slot, `_block_global_ranges!`; the reference `U` holds all blocks)
+_check_aux(c::MOODCriterion, work, U, pg::ParticleGrid, dt, parts, blk = nothing) =
+    _needs_scale(c) ? _kinetic_aux(work, parts, pg, blk) : _mood_aux(c, U, pg, dt, blk)
+_check_aux(c::Union{OnComponents, ShockOnly}, work, U, pg::ParticleGrid, dt, parts, blk = nothing) =
+    _check_aux(c.criterion, work, U, pg, dt, parts, blk)
+_check_aux(c::BeforeImplicit, work, U, pg::ParticleGrid, dt, parts, blk = nothing) =
+    (_check_aux(c.criterion, work, U, pg, dt, nothing, blk), _implicit_terms(parts, blk)...)
+# `(Ks, cs)` of `parts` as kernel arguments: the raw arrays of the implicit terms (per block on the block pipeline) and
+# their coefficients; `(nothing, nothing)` without them
+_implicit_terms(::Nothing, blk) = (nothing, nothing)
+_implicit_terms(parts::Tuple, blk) = (map(K -> _per_block(blk, parent(K)), parts[1]), parts[2])
+@inline _per_block(::Nothing, a) = a
+@inline _per_block(blk, a) = PerBlock(a)
+# The host data of a criterion: as for one state (`_mood_aux`), except the per-slot plateau ranges of `MOODu2` on blocks
+_mood_aux(c::MOODCriterion, U, pg::ParticleGrid, dt, blk) = _mood_aux(c, U, pg, dt)
+_mood_aux(c::MOODu2, U, pg::ParticleGrid, dt, (ts, blocks, N)::Tuple) = _block_global_ranges!(ts, c, U, blocks, N)
 
 # The criterion with its parameters in the float type `T` of the state, which the stepper converts to when it is built:
 # the checks take the parameters and the states in one float type, so a criterion in another one (`MOODu1(1e-3)` or

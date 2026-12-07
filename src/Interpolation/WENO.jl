@@ -45,9 +45,7 @@ function WENO(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0) w
     @assert M == 1 "WENO is implemented for scalar equations only (directional stencils need a single wave speed)."
     if div_order > order; div_order = order; end
     
-    interps = ntuple(Val(order)) do k
-        Interpolator{dimension, k, 1}()
-    end
+    interps = _divergence_interpolators(dimension, order)
     
     return WENO{dimension, M, T, order, div_order, typeof(interps)}(interps)
 end

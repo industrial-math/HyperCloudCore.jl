@@ -29,26 +29,14 @@ build_mood_criterion(::Val{:none}, conf::Dict, context::Dict) = NoMOOD()
 build_mood_criterion(::Val{:only}, conf::Dict, context::Dict) = OnlyMOOD()
 build_mood_criterion(::Val{:PAD}, conf::Dict, context::Dict)  = MOODPAD()
 
-function build_mood_criterion(::Val{:U1}, conf::Dict, context::Dict)
-    T = real_type(context)
-    pg = context[:Grid]
-    
-    vol_dx = prod(pg.meta.dx)
-    
-    # Strictly require the delta relax coefficient if U1/U2 is requested
-    delta_relax = vol_dx * T(conf[:delta_relax]) 
-    
-    return MOODu1(delta_relax)
-end
+# The `d` of the maximum-principle criteria: `:delta_relax` (required) times the cell volume of the grid
+_delta_relax(conf::Dict, context::Dict) = prod(context[:Grid].meta.dx) * real_type(context)(conf[:delta_relax])
+
+build_mood_criterion(::Val{:U1}, conf::Dict, context::Dict) = MOODu1(_delta_relax(conf, context))
 
 function build_mood_criterion(::Val{:U2}, conf::Dict, context::Dict)
     T = real_type(context)
-    pg = context[:Grid]
-    
-    vol_dx = prod(pg.meta.dx)
-    delta_relax = vol_dx * T(conf[:delta_relax]) 
-    
-    return MOODu2(delta_relax; plateau = T(get(conf, :plateau, U2_PLATEAU_DEFAULT)),
+    return MOODu2(_delta_relax(conf, context); plateau = T(get(conf, :plateau, U2_PLATEAU_DEFAULT)),
                   ratio = T(get(conf, :curvature_ratio, 0.5)))
 end
 
@@ -68,19 +56,14 @@ build_mood_strategy(::Val{:EPD2}, conf::Dict, context::Dict)   = EPD2()
 
 function build_mood_criterion(::Val{:U3}, conf::Dict, context::Dict)
     T  = real_type(context)
-    pg = context[:Grid]
-    delta_relax = prod(pg.meta.dx) * T(conf[:delta_relax])
-    return MOODu3(delta_relax; tolerance = T(get(conf, :tolerance, U3_TOLERANCE_DEFAULT)), gate = T(get(conf, :gate, U3_GATE_DEFAULT)),
+    return MOODu3(_delta_relax(conf, context); tolerance = T(get(conf, :tolerance, U3_TOLERANCE_DEFAULT)), gate = T(get(conf, :gate, U3_GATE_DEFAULT)),
                   ratio = T(get(conf, :curvature_ratio, 0.5)), smooth = T(get(conf, :smooth, U3_SMOOTH_DEFAULT)),
                   jump = T(get(conf, :jump, U3_JUMP_DEFAULT)), noise = T(get(conf, :noise, U3_NOISE_DEFAULT)))
 end
 
 function build_mood_criterion(::Val{:K}, conf::Dict, context::Dict)
     T  = real_type(context)
-    pg = context[:Grid]
-    delta_relax = prod(pg.meta.dx) * T(conf[:delta_relax])
-    relative = T(get(conf, :relative, K_RELATIVE_DEFAULT))
-    return MOODk(delta_relax; relative = relative, relax = T(get(conf, :relax, K_RELAX_DEFAULT)),
+    return MOODk(_delta_relax(conf, context); relative = T(get(conf, :relative, K_RELATIVE_DEFAULT)), relax = T(get(conf, :relax, K_RELAX_DEFAULT)),
                  flat = T(get(conf, :flat, K_FLAT_DEFAULT)), ratio = T(get(conf, :curvature_ratio, 0.5)),
                  smooth = T(get(conf, :smooth, K_SMOOTH_DEFAULT)), rough = T(get(conf, :rough, K_ROUGH_DEFAULT)),
                  relative_wall = T(get(conf, :relative_wall, 0)))

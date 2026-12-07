@@ -111,9 +111,7 @@ function UpwindDivergence(
     B_LEN_VAL = basis_length(Val(dimension), Val(order))
     B_LEN = typeof(B_LEN_VAL).parameters[1] 
 
-    interps = ntuple(Val(order)) do k
-        Interpolator{dimension, k, 1}()
-    end
+    interps = _divergence_interpolators(dimension, order)
 
     return UpwindDivergence{dimension, M, T, order, div_order, B_LEN, typeof(interps), alg_type, typeof(flux)}(
         interps, flux

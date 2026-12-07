@@ -193,9 +193,12 @@ function _new_event_grid(pg::ParticleGrid{D, M, T}) where {D, M, T}
                         vec(State{M, T}), vec(State{M, T}))
 end
 
-# The arrays of a particle (what the events read and write, and what moves between the device and the host)
-_particle_arrays(g::ParticleGrid) = (g.core.positions, g.core.is_boundary, g.core.tags, g.core.particle_orders, g.core.volumes,
-                                     g.core.normals, g.core.wall_distances, g.core.wall_curvatures, g.rhos, g.curvatures)
+# The arrays of a particle: what the events read and write, what moves between the device and the host, what the
+# reordering permutes (`_particle_arrays`), and without the state what the compaction of the particle set moves along with
+# the state arrays it is given (`_geometry_arrays`). A new per-particle array of the grid belongs here.
+_geometry_arrays(g::ParticleGrid) = (g.core.positions, g.core.is_boundary, g.core.tags, g.core.particle_orders, g.core.volumes,
+                                     g.core.normals, g.core.wall_distances, g.core.wall_curvatures, g.curvatures)
+_particle_arrays(g::ParticleGrid) = (_geometry_arrays(g)..., g.rhos)
 
 function _fill_event_grid!(hg::ParticleGrid, pg::ParticleGrid)
     m, N = pg.meta, pg.meta.N
@@ -1575,8 +1578,7 @@ function _apply_topology!(pg::ParticleGrid{D, M, T}, remove_mask::AbstractVector
     # tenth of a call on a large cloud
     removed = findall(view(remove_mask, 1:N))
     if !isempty(removed)
-        for a in (core.positions, core.is_boundary, core.tags, core.particle_orders, core.volumes, core.normals,
-                  core.wall_distances, core.wall_curvatures, pg.curvatures)
+        for a in _geometry_arrays(pg)
             _compact!(a, removed, N)
         end
         for st in states

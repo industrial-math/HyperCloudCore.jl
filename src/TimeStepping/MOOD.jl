@@ -435,6 +435,39 @@ end
 end
 @inline _u3_gradients(g) = has_cached_gradients(g) ? cached_gradients(g) : nothing
 
+# What `MOODu3` and `MOODk` read of the second differences of the previous stage over the stencil of particle `p_idx`
+# (`nbs` the neighbour states, `_second_difference`): their extrema `Lmin`, `Lmax` over the particle and its neighbours,
+# the extrema of their magnitudes `minAbs`, `maxAbs` over the particle and its nearest neighbours (within
+# `_U2_RATIO_RADIUS` spacings), and `near`, the largest range of `U` over the stencils of the particle and its neighbours
+@inline function _second_differences(p_idx::Int, U_prev::AbstractVector{State{M, T}}, nbs, nb_slice, pg::ParticleGrid, g) where {M, T}
+    ranges, indices, weights = pg.neighbor.ranges, pg.neighbor.indices, get_weights(pg)
+    dists   = get_distances(pg)
+    near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
+    grads = _u3_gradients(g)
+    L_i, near = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
+    Lmin, Lmax = L_i, L_i
+    minAbs = abs.(L_i); maxAbs = minAbs
+    @inbounds for k in nb_slice
+        L_j, r_j = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
+        near = math_max.(near, r_j)
+        Lmin = math_min.(Lmin, L_j); Lmax = math_max.(Lmax, L_j)
+        if sum(abs2, dists[k]) <= near_sq
+            minAbs = math_min.(minAbs, abs.(L_j)); maxAbs = math_max.(maxAbs, abs.(L_j))
+        end
+    end
+    return Lmin, Lmax, minAbs, maxAbs, near
+end
+# The components that are a smooth extremum to `MOODu3` and `MOODk` (the second differences have one sign over the
+# stencil and comparable magnitudes among the nearest neighbours; a negative `ratio` switches the test off), and the
+# reason bits of a component that is none
+@inline _smooth_extrema(ratio::T, Lmin, Lmax, minAbs, maxAbs) where {T} =
+    (ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= ratio .* maxAbs)
+@inline _extremum_bits(ratio, Lmin_m, Lmax_m) =
+    ratio < zero(ratio) ? MOOD_EXTREMUM_OFF : Lmin_m * Lmax_m > zero(Lmin_m) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN
+# The violation of every component of the candidate `newRho` against the extrema of the stencil, `max(U* − max, min − U*, 0)`
+@inline _violations(newRho::State{M, T}, minU, maxU) where {M, T} =
+    ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
+
 # The two parts of the tolerance of `MOODu3` for the reference state `rho_i` (see its docstring): gate · Δt · |N| and
 # the cap relative to the scale of the state; zero without a step or cached gradients
 @inline _u3_tolerance(c::MOODu3, g, p_idx, rho_i::State, scale::State, pg, aux::Nothing, eq) = (zero(rho_i), zero(rho_i))
@@ -454,27 +487,13 @@ end
     minU, maxU = findLocalExtrema(rho_i, nb_slice, nbs)
     scale  = state_scale(eq, rho_i)
     floor_ = (8 * eps(T)) * scale                           # round-off of the state is not a violation
-    v = ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
+    v = _violations(newRho, minU, maxU)
     violating = ntuple(mm -> abs(maxU[mm] - minU[mm]) >= δ^3 && v[mm] > max(δ, floor_[mm]), Val(M))
     any(violating) || return false, ev
 
     # The second differences of the previous stage over the stencil: their size tells a smooth stencil from a jump or
     # a kink (where the tolerance is capped or dropped), their signs and ratios a smooth extremum
-    ranges, indices, weights = pg.neighbor.ranges, pg.neighbor.indices, get_weights(pg)
-    dists   = get_distances(pg)
-    near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
-    grads = _u3_gradients(g)
-    L_i, near = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
-    Lmin, Lmax = L_i, L_i
-    minAbs = abs.(L_i); maxAbs = minAbs
-    @inbounds for k in nb_slice
-        L_j, r_j = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
-        near = math_max.(near, r_j)                         # the largest range among the stencils of the neighbours
-        Lmin = math_min.(Lmin, L_j); Lmax = math_max.(Lmax, L_j)
-        if sum(abs2, dists[k]) <= near_sq
-            minAbs = math_min.(minAbs, abs.(L_j)); maxAbs = math_max.(maxAbs, abs.(L_j))
-        end
-    end
+    Lmin, Lmax, minAbs, maxAbs, near = _second_differences(p_idx, U_prev, nbs, nb_slice, pg, g)
     rate, cap = _u3_tolerance(c, g, p_idx, rho_i, scale, pg, aux, eq)
     # A component is rough where its second differences are neither small against its range over the stencil nor against
     # its scale, and a smooth extremum where they have one sign and comparable magnitudes (rough as well: both the second
@@ -484,7 +503,7 @@ end
     # (broadcasts, no closures: the variables of the loop above are reassigned, a closure would box them)
     Labs     = math_max.(abs.(Lmin), abs.(Lmax))
     rough    = (Labs .> c.smooth .* (maxU .- minU)) .& (Labs .> c.noise .* scale)
-    extremum = (c.ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= c.ratio .* maxAbs)
+    extremum = _smooth_extrema(c.ratio, Lmin, Lmax, minAbs, maxAbs)
     jump     = any(rough .& (.!extremum) .& (near .> c.jump .* scale))
     flagged  = false
     for mm in 1:M
@@ -497,8 +516,7 @@ end
         extremum[mm] && continue
         # rejected (the reasons: how the stencil was classed, whether there was a tolerance, why it is no smooth extremum)
         bits = MOOD_DMP | (jump ? MOOD_NEAR_JUMP : rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) |
-               ((!jump && τ <= zero(T)) ? MOOD_NO_TOLERANCE : 0x0000) |
-               (c.ratio < zero(T) ? MOOD_EXTREMUM_OFF : Lmin[mm] * Lmax[mm] > zero(T) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN)
+               ((!jump && τ <= zero(T)) ? MOOD_NO_TOLERANCE : 0x0000) | _extremum_bits(c.ratio, Lmin[mm], Lmax[mm])
         ev = _note(ev, mm, bits, v[mm], minU[mm], maxU[mm], scale[mm], τ, max(δ, floor_[mm]))
         ev === nothing && return true, nothing
         flagged = true
@@ -634,31 +652,18 @@ end
     S   = _k_scale(aux, p_idx, rho_i)
     thr = max(δ, (8 * eps(T)) * S)                          # round-off of the distribution is not a violation
     rng = maxU - minU
-    v = ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
+    v = _violations(newRho, minU, maxU)
     violating = ntuple(mm -> rng[mm] >= δ^3 && v[mm] > thr, Val(M))
     any(violating) || return false, ev
 
     # The second differences of the previous stage over the stencil (as `MOODu3`): their size against the range tells a
     # smooth stencil from a kink or a jump, their signs and ratios a smooth extremum
-    ranges, indices, weights = pg.neighbor.ranges, pg.neighbor.indices, get_weights(pg)
-    dists   = get_distances(pg)
-    near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
-    grads = _u3_gradients(g)
-    L_i, _ = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
-    Lmin, Lmax = L_i, L_i
-    minAbs = abs.(L_i); maxAbs = minAbs
-    @inbounds for k in nb_slice
-        L_j, _ = _second_difference(indices[k], U_prev, nbs, ranges, weights, dists, grads)
-        Lmin = math_min.(Lmin, L_j); Lmax = math_max.(Lmax, L_j)
-        if sum(abs2, dists[k]) <= near_sq
-            minAbs = math_min.(minAbs, abs.(L_j)); maxAbs = math_max.(maxAbs, abs.(L_j))
-        end
-    end
+    Lmin, Lmax, minAbs, maxAbs, _ = _second_differences(p_idx, U_prev, nbs, nb_slice, pg, g)
     # (broadcasts, no closures: the variables of the loop above are reassigned, a closure would box them)
     Labs     = math_max.(abs.(Lmin), abs.(Lmax))
     level    = max(c.rough * _k_level(aux, pg), c.flat) * S
     rough    = (Labs .> c.smooth .* rng) .& (Labs .> level)
-    extremum = (c.ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= c.ratio .* maxAbs)
+    extremum = _smooth_extrema(c.ratio, Lmin, Lmax, minAbs, maxAbs)
     incr     = _k_increment(aux, p_idx, rho_i)
     # the share of the range a rough component may leave it by next to a boundary (a boundary particle in the stencil,
     # looked up only if there is a share)
@@ -675,8 +680,7 @@ end
         # 2. a smooth extremum
         extremum[mm] && continue
         bits = MOOD_DMP | (rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) | (τ <= zero(T) ? MOOD_NO_TOLERANCE : 0x0000) |
-               (at_wall ? MOOD_AT_BOUNDARY : 0x0000) |
-               (c.ratio < zero(T) ? MOOD_EXTREMUM_OFF : Lmin[mm] * Lmax[mm] > zero(T) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN)
+               (at_wall ? MOOD_AT_BOUNDARY : 0x0000) | _extremum_bits(c.ratio, Lmin[mm], Lmax[mm])
         ev = _note(ev, mm, bits, v[mm], minU[mm], maxU[mm], S, τ, thr)
         ev === nothing && return true, nothing
         flagged = true
@@ -712,11 +716,10 @@ function _state_scales!(work, Y, N::Int, nb::Int)
     return nothing
 end
 # `(scales, Ks, cs, (h/ℓ)^(3/2))` from the scales in `work.scale` (`_state_scales!`) and the implicit terms of the
-# candidate (`_mood_implicit_parts`)
-function _kinetic_aux(work, parts, pg::ParticleGrid)
-    scales = parent(work.scale)
-    return parts === nothing ? (scales, nothing, nothing, _level_factor(pg)) :
-                               (scales, map(parent, parts[1]), parts[2], _level_factor(pg))
+# candidate (`_mood_implicit_parts`; per block on the block pipeline, `blk`, see `_check_aux`)
+function _kinetic_aux(work, parts, pg::ParticleGrid, blk = nothing)
+    Ks, cs = _implicit_terms(parts, blk)
+    return (parent(work.scale), Ks, cs, _level_factor(pg))
 end
 
 # Radius (in particle spacings) of the neighbours whose curvature magnitudes `MOODu2` compares: the face neighbours of a
