@@ -570,17 +570,22 @@ end
 # The closure after a flux pass
 # -------------------------------------------------------------------------
 # Z_q of a layer particle (its own e and that of the layer particles of its stencil) and the handing-over sum of a band
-# particle outside the layer (the layer particles of its stencil), with e = 2 V Σ_g a
-@inline function _wall_zz_body!(q, zz, out, role, V, indices, ranges)
+# particle outside the layer (the layer particles of its stencil), with e = 2 V Σ_g a.
+# The layer particles in the stencil of a band particle may all send nothing (their pairs with the ghosts cannot be closed:
+# the far ghost of a fit of degree 3 has a weight against its offset, and the outermost layer particle sees no other
+# ghost). The band particle then hands its residual to them in equal parts, marked by the negative count; they pass it
+# on with their own. Dropped, it was the whole defect of the closed tube at divergence degree 3 (1e-4 of the content).
+@inline function _wall_zz_body!(q, zz::AbstractVector{SVector{L, T}}, out, role, V, indices, ranges) where {L, T}
     @inbounds begin
         rq = role[q]
         rq == 0x00 && return nothing
         z = rq == 0x02 ? (2 * V[q]) * out[q] : zero(eltype(zz))
+        n = 0
         for k in ranges[q]
             p = indices[k]
-            role[p] == 0x02 && (z += (2 * V[p]) * out[p])
+            role[p] == 0x02 && (z += (2 * V[p]) * out[p]; n += 1)
         end
-        zz[q] = z
+        zz[q] = rq == 0x01 ? _mark_unclosed(z, -T(n)) : z
     end
     return nothing
 end
@@ -593,13 +598,19 @@ end
         for k in ranges[p]
             q = indices[k]
             role[q] == 0x01 || continue
-            r += _safe_ratio.(resid[q], zz[q]) .* e
+            r += _hand_over.(resid[q], zz[q], e)
         end
         r2[p] = r
     end
     return nothing
 end
 @inline _safe_ratio(a::T, b::T) where {T} = b > zero(T) ? a / b : zero(T)
+# The share of the residual `a` of a band particle for a layer particle with the weight `e` (`z`: the sum of the weights
+# of the band particle's layer neighbours, or minus their number where none of them has a weight)
+# (not a closure over the counter `n` of the body: a captured variable that is assigned more than once is boxed, which
+# no device kernel compiles)
+@inline _mark_unclosed(z::SVector{L, T}, m::T) where {L, T} = map(x -> ifelse(x > zero(x), x, m), z)
+@inline _hand_over(a::T, z::T, e::T) where {T} = z > zero(T) ? (a / z) * e : z < zero(T) ? a / -z : zero(T)
 # The factor of a layer particle; `mu` gets what the emission pass has to apply now (the factor minus what the
 # right-hand side holds already: all of it after a full pass and for a particle whose fluxes were recomputed)
 @inline function _wall_mu_body!(p, mu, applied, r2, zz, role, indices, ranges, cap, dirty, full)
