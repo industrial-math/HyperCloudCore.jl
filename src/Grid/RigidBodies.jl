@@ -97,13 +97,15 @@ mutable struct RigidBody{D, T, L, A, IN, C}
     fit_degree::Int
     V0::Space{D, T}
     W0::SVector{A, T}
-    # the knots: time, centre of mass, rotation, accumulated angle, the velocities of the step that starts there, and
+    # the knots: time, centre of mass, rotation, accumulated angle, the velocities of the step that starts there, the
+    # velocity the body keeps when the step ends (`Vc`: that of the step without what the clearance changed in it), and
     # the load of the fluid, the contact force and the accelerations at the knot
     times::Vector{T}
     X::Vector{Space{D, T}}
     R::Vector{SMatrix{D, D, T, L}}
     angle::Vector{SVector{A, T}}
     V::Vector{Space{D, T}}
+    Vc::Vector{Space{D, T}}
     W::Vector{SVector{A, T}}
     F::Vector{Space{D, T}}
     torque::Vector{SVector{A, T}}
@@ -133,8 +135,9 @@ tags.
 - **Freedom.** `translate` (a `Bool`, or one per axis) and `rotate` switch degrees of freedom off; `gravity` is an
   acceleration.
 - **Walls.** `contact` is a contact model ([`PointRepulsion`](@ref)); `clearance` is the distance the body keeps from
-  the other boundaries: a step that would bring it closer is shortened along the wall normal (the velocity into the
-  wall is taken out).
+  the other boundaries: a step that would bring it closer is shortened along the wall normal. The body keeps its
+  velocity without what it had into that wall; the correction itself moves the body for the step only (a corner that
+  turns into the clearance pushes the centre away, a body that starts inside it is moved out in its first step).
 - **Load.** The equation provides it (`stress_moments`, `wall_traction`); `fit_degree` (0 or 1) is the degree of
   the fit of the moments at the surface points. With an equation without them the body moves under gravity and
   contact alone.
@@ -165,7 +168,7 @@ function free_body(shape::AbstractShape{D, T}; density = nothing, mass = nothing
     rotate || (W0 = zero(W0))
     body = RigidBody{D, T, D * D, A, typeof(I_b), typeof(contact)}(
         m, I_b, com, tr, rotate, g, contact, T(clearance), fit_degree, V0, W0,
-        T[zero(T)], [com], [SMatrix{D, D, T, D * D}(I)], [zero(SVector{A, T})], [V0], [W0], [zero(Space{D, T})], [zero(SVector{A, T})],
+        T[zero(T)], [com], [SMatrix{D, D, T, D * D}(I)], [zero(SVector{A, T})], [V0], [V0], [W0], [zero(Space{D, T})], [zero(SVector{A, T})],
         [zero(Space{D, T})], [zero(Space{D, T})], [zero(SVector{A, T})], nothing, nothing)
     return Moving(shape, body)
 end
@@ -282,17 +285,23 @@ end
 
 # The record of a body as plain data (checkpoints), and its restore into the body of a run rebuilt from its
 # configuration
-_body_record(b::RigidBody) = (times = copy(b.times), X = copy(b.X), R = copy(b.R), angle = copy(b.angle), V = copy(b.V), W = copy(b.W),
-                              F = copy(b.F), torque = copy(b.torque), Fc = copy(b.Fc), acc = copy(b.acc), wdot = copy(b.wdot))
+_body_record(b::RigidBody) = (times = copy(b.times), X = copy(b.X), R = copy(b.R), angle = copy(b.angle), V = copy(b.V), Vc = copy(b.Vc),
+                              W = copy(b.W), F = copy(b.F), torque = copy(b.torque), Fc = copy(b.Fc), acc = copy(b.acc), wdot = copy(b.wdot))
 function _restore_body!(b::RigidBody{D, T}, rec) where {D, T}
     (eltype(rec.times) === T && eltype(rec.X) === Space{D, T}) ||
         throw(ArgumentError("restore_checkpoint!: the record of a free body is $(eltype(rec.X)), the run's body is Space{$D, $T}"))
-    for (dst, src) in ((b.times, rec.times), (b.X, rec.X), (b.R, rec.R), (b.angle, rec.angle), (b.V, rec.V), (b.W, rec.W), (b.F, rec.F),
+    # (a record of before 0.9.18 has no `Vc`: the body kept the velocity of the step)
+    for (dst, src) in ((b.times, rec.times), (b.X, rec.X), (b.R, rec.R), (b.angle, rec.angle), (b.V, rec.V),
+                       (b.Vc, hasproperty(rec, :Vc) ? rec.Vc : rec.V), (b.W, rec.W), (b.F, rec.F),
                        (b.torque, rec.torque), (b.Fc, rec.Fc), (b.acc, rec.acc), (b.wdot, rec.wdot))
         resize!(dst, length(src)); copyto!(dst, src)
     end
     return b
 end
+
+# What a `limit` of `advance_body!` gives: the velocity of the step and the velocity the body keeps (the same if it gives one)
+_limited(V::SVector) = (V, V)
+_limited(V::Tuple{SVector, SVector}) = V
 
 # The angular velocity of the step after a torque about the centre of mass. 3-D: Euler's equations through the angular
 # momentum, L = R I Rᵀ ω at the knots (`R0`, `W` at the last one, `R` now): a torque-free body keeps it exactly
@@ -308,9 +317,12 @@ end
 
 Starts the step from `t` to `t + dt` of a free body: the velocities of the step from the load at `t` (`force` and
 `torque` about the centre of mass; the semi-implicit Euler method), recorded as the knot at `t`. A step that is taken
-again (the same `t`, or an earlier one) replaces what was recorded from `t` on. `limit(X, R, V, W) -> V` may change
-the velocity of the step (the clearance to the walls). The time stepper calls it; call it yourself to move a body
-without a fluid.
+again (the same `t`, or an earlier one) replaces what was recorded from `t` on. `limit(X, R, V, W)` may change the
+velocity of the step (the clearance to the walls): it returns the velocity the body moves with in this step, or that
+and the velocity the body keeps for the next one, `(V_step, V_kept)`. The two differ where the step's velocity holds a
+correction of the position, which is no momentum: kept, it launched a body whose corner had turned into the clearance.
+The acceleration the boundary conditions see is that of the kept velocity. The time stepper calls this function; call
+it yourself to move a body without a fluid.
 """
 function advance_body!(b::RigidBody{D, T, L, A}, t::Real, dt::Real, force::Space{D, T}, torque::SVector{A, T};
                        contact_force::Space{D, T} = zero(Space{D, T}), contact_torque::SVector{A, T} = zero(SVector{A, T}),
@@ -332,9 +344,9 @@ function advance_body!(b::RigidBody{D, T, L, A}, t::Real, dt::Real, force::Space
         τ = t - b.times[n]
         R0 = b.R[n]
         Xc, R, ang = b.X[n] + τ * b.V[n], _rotation(τ * b.W[n], Val(D)) * R0, b.angle[n] + τ * b.W[n]
-        V, W = b.V[n], b.W[n]
+        V, W = b.Vc[n], b.W[n]
     end
-    for v in (b.times, b.X, b.R, b.angle, b.V, b.W, b.F, b.torque, b.Fc, b.acc, b.wdot)
+    for v in (b.times, b.X, b.R, b.angle, b.V, b.Vc, b.W, b.F, b.torque, b.Fc, b.acc, b.wdot)
         resize!(v, n)
     end
     Ftot = force + contact_force
@@ -342,10 +354,10 @@ function advance_body!(b::RigidBody{D, T, L, A}, t::Real, dt::Real, force::Space
     a  = Space{D, T}(ntuple(d -> b.translate[d] ? Ftot[d] / b.mass + b.gravity[d] : zero(T), Val(D)))
     Vn = V + dt * a
     Wn = b.rotate ? _angular_rate(b, R0, R, W, τtot, dt) : W
-    limit === nothing || (Vn = limit(Xc, R, Vn, Wn))
-    push!(b.times, t); push!(b.X, Xc); push!(b.R, R); push!(b.angle, ang); push!(b.V, Vn); push!(b.W, Wn)
+    Vn, Vk = _limited(limit === nothing ? Vn : limit(Xc, R, Vn, Wn))
+    push!(b.times, t); push!(b.X, Xc); push!(b.R, R); push!(b.angle, ang); push!(b.V, Vn); push!(b.Vc, Vk); push!(b.W, Wn)
     push!(b.F, force); push!(b.torque, torque); push!(b.Fc, contact_force)
-    push!(b.acc, dt > zero(T) ? (Vn - V) / dt : zero(Vn)); push!(b.wdot, dt > zero(T) ? (Wn - W) / dt : zero(Wn))
+    push!(b.acc, dt > zero(T) ? (Vk - V) / dt : zero(Vn)); push!(b.wdot, dt > zero(T) ? (Wn - W) / dt : zero(Wn))
     return b
 end
 
@@ -629,9 +641,14 @@ end
 
 # The velocity of the step with the clearance to the other boundaries kept: where a surface point of the body would
 # end the step closer than `clearance` to the surroundings, the body's velocity along that wall's normal is reduced
-# by what is missing (at most a few walls: repeated for the worst point)
+# by what is missing (at most a few walls: repeated for the worst point). Returns that velocity and the one the body
+# keeps for the next step: its own without what it had into such a wall (the contact takes that), and without the
+# correction itself. The correction is one of the position: a corner that turns into the clearance moves the centre
+# away for the step, and a body that starts inside it is moved out once. Kept as the body's velocity (up to 0.9.17) it
+# launched a spinning body off the wall for good, and gave a body at rest inside the clearance the same kick in every step.
 function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, R, V, W, dt::T) where {D, T}
-    (b.clearance > zero(T) && rest !== nothing && dt > zero(T)) || return V
+    (b.clearance > zero(T) && rest !== nothing && dt > zero(T)) || return V, V
+    Vk = V
     for _ in 1:(2 * D)
         Re = _rotation(dt * W, Val(D)) * R
         Xe = Xc + dt * V
@@ -646,8 +663,11 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
         worst >= b.clearance && break
         V -= ((b.clearance - worst) / dt) * nw
         V = Space{D, T}(ntuple(d -> b.translate[d] ? V[d] : zero(T), Val(D)))
+        into = sum(Vk .* nw)
+        into > zero(T) && (Vk -= into * nw)
+        Vk = Space{D, T}(ntuple(d -> b.translate[d] ? Vk[d] : zero(T), Val(D)))
     end
-    return V
+    return V, Vk
 end
 
 # The contact force and torque of a model on the body at the pose (X_c, R)

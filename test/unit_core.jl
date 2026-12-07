@@ -863,9 +863,38 @@ HyperCloudCore.wall_traction(::_PressureFluid, m::SVector{1, Float64}, wall) = m
         # the clearance: a step that would end closer than 0.05 to the lid is shortened along the lid's normal
         b = body.motion
         surf = body_surface(body.shape, 0.01)
-        V = HyperCloudCore._keep_clearance(b, surf, rest, b.com, SMatrix{2, 2}(1.0I), SVector(0.3, 1.0), SVector(0.0), 0.1)
+        V, Vk = HyperCloudCore._keep_clearance(b, surf, rest, b.com, SMatrix{2, 2}(1.0I), SVector(0.3, 1.0), SVector(0.0), 0.1)
         @test V[1] ≈ 0.3 && isapprox(V[2], 0.5; atol = 0.02)                                # 0.1 to the lid, 0.05 kept: 0.05 in 0.1
-        @test HyperCloudCore._keep_clearance(b, surf, rest, b.com, SMatrix{2, 2}(1.0I), SVector(0.3, 0.2), SVector(0.0), 0.1) == SVector(0.3, 0.2)
+        @test Vk[1] ≈ 0.3 && abs(Vk[2]) < 1e-3                                              # the body keeps what it had along the lid
+        @test HyperCloudCore._keep_clearance(b, surf, rest, b.com, SMatrix{2, 2}(1.0I), SVector(0.3, 0.2), SVector(0.0), 0.1) ==
+              (SVector(0.3, 0.2), SVector(0.3, 0.2))
+        # The correction is one of the position, not a velocity the body keeps (up to 0.9.17 it was the knot's velocity
+        # and carried into the next step)
+        function held(shape; steps, dt, kw...)
+            piece = free_body(Tagged(shape, 5); density = 1.0, clearance = 0.08, kw...)
+            g  = GeometricDomain(box - piece; mins = (0.0, 0.0), maxs = (1.0, 1.0),
+                                 bc_map = Dict{Int, AbstractBoundaryCondition}(t => MirrorBC(; degree = 1) for t in 1:5))
+            bb = piece.motion
+            sf = body_surface(piece.shape, 0.01)
+            for k in 0:(steps - 1)
+                t  = k * dt
+                advance_body!(bb, t, dt, SVector(0.0, 0.0), SVector(0.0);
+                              limit = (X, R, V, W) -> HyperCloudCore._keep_clearance(bb, sf, HyperCloudCore._surroundings(g, piece, t), X, R, V, W, dt))
+            end
+            return bb
+        end
+        # a ball at rest inside the clearance (0.03 under the lid, 0.08 to keep): moved out in its first step, then at rest
+        # (it got the kick of the first step in every step)
+        bb = held(Ball((0.5, 0.92), 0.05); steps = 5, dt = 1e-3)
+        @test isapprox(bb.V[1][2], -0.05 / 1e-3; rtol = 0.03) && all(v -> iszero(v), bb.Vc)
+        @test all(k -> abs(bb.V[k][2]) < 1e-9, 2:5) && isapprox(body_state(bb, 5e-3).center[2], 0.87; atol = 2e-3)
+        @test all(a -> iszero(a), bb.acc)                                                    # (no acceleration for the boundary conditions)
+        # a square spinning next to the floor: its corners turn into the clearance and push the centre up by what is
+        # missing (0.2 → 0.2214); it was launched upward for good (v = 0.34, the centre at 0.32 by t = 0.4)
+        bs = held(Cuboid((0.4, 0.1), (0.6, 0.3)); steps = 400, dt = 1e-3, angular_velocity = 5.0)
+        yc = body_state(bs, 0.4).center[2]
+        @test 0.2 < yc < 0.2 + (0.1 * sqrt(2) - 0.12) + 3e-3 && all(v -> iszero(v), bs.Vc)
+        @test maximum(v -> v[2], bs.V) > 0.05 && abs(bs.V[end][2]) < 1e-9 && abs(body_state(bs, 0.4).angle - 2.0) < 1e-9
         # the repulsion: nothing out of range, away from the wall within it, stronger when closer
         rep = PointRepulsion(2e-4, 0.1; range = 0.08, spacing = 0.025)
         @test_throws ArgumentError PointRepulsion(1.0, 0.0; range = 1.0)
