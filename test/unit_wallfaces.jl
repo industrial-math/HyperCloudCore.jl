@@ -177,6 +177,22 @@ end
         # the factors are small corrections
         μ = maximum(abs(x[1]) for x in Array(w.host.applied[1])[1:pg.meta.N])
         @test 0 < μ < 0.5
+        # A divergence fit of degree 3 (MUSCL3, MUSCL4): the far ghost of a stencil has a weight against its offset, so its
+        # pair cannot be closed and what it carries goes to the residual; the outermost layer particle sees no other ghost
+        # and sends nothing, and the band particles behind it hand their residuals on through it in equal parts. (The
+        # review of 0.9.16 measured 9e-4 and 1.4e-3 lost here; with the unclosed pairs in the residual 1e-4 was left.)
+        for (order, Rf) in ((3, 3.5), (4, 3.5), (4, 2.5))
+            pg3 = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bc(true)), (dx,), ExponentialWeightFunction(1.0, Rf * dx), 8;
+                               volume_estimator = MLSVolumes(2))
+            for i in 1:pg3.meta.N
+                pg3.rhos[i] = State{8, Float64}(ntuple(k -> ic(pg3.core.positions[i][1], k), 8))
+            end
+            ts3 = GeneralRKTimeStepper(eq_f, MUSCL(Float64, 1, 8, order, MinmodLimiter(:hard), wall_faces(RusanovFlux(), eq_f, pg3)), MOOD(NoMOOD()),
+                                       RK3_SSP_Tableau(Float64))
+            m3 = content(pg3)
+            advance!((t, d) -> ts3(eq_f, pg3, t, d), 1.0, dt)
+            @test abs(content(pg3) / m3 - 1) < 1e-12
+        end
         # Shepard volumes: their content is conserved as well (it is not the mass: a particle on the wall gets a whole cell)
         pgs = full_grid(true; volumes = ShepardVolumes())
         tss = GeneralRKTimeStepper(eq_f, scheme(8, wall_faces(RusanovFlux(), eq_f, pgs)), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
