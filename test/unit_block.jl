@@ -639,7 +639,8 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         pg_f, pg_b, bs, t = moving_runs(eq_f, eq_b, PrescribedMover((x, t) -> SVector(0.3 * sinpi(x[1]))))
         @test view(pg_b.core.positions, 1:60) == view(pg_f.core.positions, 1:60)      # the particles moved the same way
         @test maximum(abs(pg_b.core.positions[i][1] - pg_f.core.positions[i][1]) for i in 1:60) == 0.0
-        @test any(i -> pg_f.core.positions[i][1] != -1 + (i - 0.5) * 2 / 60, 1:60) || true     # (they did move: checked below)
+        x0 = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (2 / 60,), ExponentialWeightFunction(1.0, 2.5 * 2 / 60), 2).core.positions
+        @test maximum(abs(pg_f.core.positions[i][1] - x0[i][1]) for i in 1:60) > 1e-2              # (they did move)
         @test block_vs_full(bs, view(pg_f.rhos, 1:60)) < 1e-13
         @test view(pg_b.core.volumes, 1:60) == view(pg_f.core.volumes, 1:60)          # re-estimated the same way
         # a Lagrangian mover with one common speed: exact transport, every state constant, the cloud moves with the speed
@@ -1044,6 +1045,7 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test mood_diagnostics(ts_f0) === nothing && mood_diagnostics(ts_b0) === nothing
         @test states(bs0) == states(bs) && pg_f0.rhos[1:N] == pg_f.rhos[1:N]
         # a reset, and a change of the particle count (the entries belong to particle indices)
+        crb = copy(mood_component_rejections(db))                                      # (compared with the device kernels below)
         reset_mood_diagnostics!(ts_b)
         @test db.steps[] == 0 && db.checks[] == 0 && all(iszero, mood_diagnostic_fields(db).rejections) && all(iszero, mood_component_rejections(db))
         @test all(isnan, mood_diagnostic_fields(db).transport)
@@ -1056,7 +1058,7 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
             devk, _, ts_k, bsk, _, _ = mood_runs(eq_f, eq_b, mood, IMEX_ARS222_Tableau(Float64); imex...)
             fk = mood_diagnostic_fields(mood_diagnostics(ts_k))
             @test devk < 1e-12 && all(k -> same(fk[k], fb[k]), keys(fb))
-            @test mood_component_rejections(mood_diagnostics(ts_k)) == mood_component_rejections(df) || true   # (df was resized above)
+            @test mood_component_rejections(mood_diagnostics(ts_k)) == crb                # (the per-component counts as on Polyester)
         finally
             set_backend!(PolyesterBackend())
         end
