@@ -120,22 +120,26 @@ Base.show(io::IO, b::RigidBody{D, T}) where {D, T} =
     print(io, "RigidBody{$D, $T}(mass = $(b.mass), $(length(b.times)) knot(s), t = $(b.times[end]))")
 
 """
-    free_body(shape; density = nothing, mass = nothing, inertia = nothing, center = nothing, velocity = 0,
-              angular_velocity = 0, translate = true, rotate = true, gravity = 0, contact = nothing, clearance = 0,
-              fit_degree = 1, samples = 2_000_000) -> Moving
+    free_body(shape; density = nothing, mass = nothing, inertia = nothing, center = nothing, velocity = nothing,
+              angular_velocity = nothing, translate = true, rotate = true, gravity = nothing, contact = nothing,
+              clearance = 0, fit_degree = 1, samples = 2_000_000) -> Moving
 
 `shape` as a free rigid body: a [`Moving`](@ref) piece whose motion is integrated by the time stepper from the load
 the fluid exerts on it (two-way coupling). Use it where a `Moving(shape, motion)` would stand, with its own boundary
 tags.
 
 - **Mass.** `density` times the volume of the shape, with the centre of mass and the inertia of a homogeneous body
-  (the moment of inertia about the centre of mass in 2-D, the tensor in 3-D; a lattice integration of the shape with
-  `samples` points), or `mass`, `center` and `inertia` given.
-- **Start.** `velocity` and `angular_velocity` at `t = 0` (a scalar in 2-D, a vector in 3-D).
+  (the moment of inertia about the centre of mass in 2-D, the tensor in 3-D; integrals over the surface of the shape,
+  the facets of [`body_surface`](@ref) at the spacing of a lattice of about `samples` points over its bounding box), or
+  `mass`, `center` and `inertia` given (`inertia` about `center`). Without rotation (`rotate = false`, and always in
+  1-D) no inertia is needed: `mass` and `center` suffice, also for an unbounded piece (the half space of a piston face).
+  The mass and a given or computed inertia must be positive (positive definite in 3-D), else an `ArgumentError`.
+- **Start.** `velocity` (a vector) and `angular_velocity` (a scalar in 2-D, a 3-vector in 3-D, none in 1-D) at
+  `t = 0`; `nothing`: at rest.
 - **Freedom.** `translate` (a `Bool`, or one per axis) and `rotate` switch degrees of freedom off; `gravity` is an
-  acceleration.
-- **Walls.** `contact` is a contact model ([`PointRepulsion`](@ref)); `clearance` is the distance the body keeps from
-  the other boundaries: a step that would bring it closer is shortened along the wall normal. The body keeps its
+  acceleration (a vector; `nothing`: none).
+- **Walls.** `contact` is a contact model ([`PointRepulsion`](@ref)); `clearance ≥ 0` is the distance the body keeps
+  from the other boundaries: a step that would bring it closer is shortened along the wall normal. The body keeps its
   velocity without what it had into that wall; the correction itself moves the body for the step only (a corner that
   turns into the clearance pushes the centre away, a body that starts inside it is moved out in its first step).
 - **Load.** The equation provides it (`stress_moments`, `wall_traction`); `fit_degree` (0 or 1) is the degree of
@@ -148,8 +152,11 @@ function free_body(shape::AbstractShape{D, T}; density = nothing, mass = nothing
     isempty(moving_pieces(shape)) || throw(ArgumentError("free_body: the shape of a body must not contain a moving piece"))
     (density === nothing) != (mass === nothing) || throw(ArgumentError("free_body: give either `density` or `mass`"))
     fit_degree in (0, 1) || throw(ArgumentError("free_body: `fit_degree` is 0 or 1"))
+    clearance >= 0 || throw(ArgumentError("free_body: the clearance must be ≥ 0 (got $clearance)"))
     A = _nang(Val(D))
-    vol, c, S = (mass === nothing || center === nothing || (inertia === nothing && D > 1)) ? _mass_moments(shape, samples) :
+    # the inertia is needed only for a body that rotates (none without rotation: a piston given mass and centre)
+    needs_inertia = inertia === nothing && D > 1 && rotate
+    vol, c, S = (mass === nothing || center === nothing || needs_inertia) ? _mass_moments(shape, samples) :
                 (T(NaN), zero(Space{D, T}), zero(SMatrix{D, D, T, D * D}))
     m   = mass === nothing ? T(density) * vol : T(mass)
     m > zero(T) || throw(ArgumentError("free_body: the mass must be positive (got $m)"))
@@ -160,6 +167,9 @@ function free_body(shape::AbstractShape{D, T}; density = nothing, mass = nothing
     I_b = D == 1 ? nothing :
           D == 2 ? T(inertia === nothing ? S[1, 1] + S[2, 2] : inertia) :
           (inertia === nothing ? (S[1, 1] + S[2, 2] + S[3, 3]) * SMatrix{3, 3, T, 9}(I) - S : SMatrix{3, 3, T, 9}(inertia))
+    # (NaN without rotation and without a given inertia: never read, `_angular_rate` runs only for a rotating body)
+    (D == 1 || (inertia === nothing && !rotate) || _positive_inertia(I_b)) ||
+        throw(ArgumentError("free_body: the inertia must be positive$(D == 3 ? " definite" : "") (got $I_b)"))
     V0  = velocity === nothing ? zero(Space{D, T}) : _space(T, Val(D), velocity)
     W0  = angular_velocity === nothing ? zero(SVector{A, T}) : SVector{A, T}(angular_velocity...)
     tr  = translate isa Bool ? ntuple(_ -> translate, Val(D)) : NTuple{D, Bool}(translate)
@@ -172,6 +182,9 @@ function free_body(shape::AbstractShape{D, T}; density = nothing, mass = nothing
         [zero(Space{D, T})], [zero(Space{D, T})], [zero(SVector{A, T})], nothing, nothing)
     return Moving(shape, body)
 end
+
+_positive_inertia(I_b::Real) = I_b > 0 && isfinite(I_b)
+_positive_inertia(I_b::SMatrix{3, 3}) = all(isfinite, I_b) && I_b ≈ I_b' && all(>(0), eigvals(Symmetric(I_b)))
 
 # Volume, centroid and second moments about the centroid of a shape, as integrals over its surface (the divergence
 # theorem on the facets of `body_surface` at a fine spacing: ∫ dV = ∮ x⋅n / D, ∫ x_a dV = ∮ x_a² n_a / 2,
@@ -208,13 +221,24 @@ end
 # -------------------------------------------------------------------------
 # The motion: a function of time
 # -------------------------------------------------------------------------
+# The tolerance of "the same time" for the knots: the round-off of `t` (64 ulps), but at most a quarter of the spacing
+# of the knots concerned. Small steps at a late time in Float32 (dt below 64 eps t, i.e. dt < 7.6e-6 t) are shorter
+# than the round-off bound alone: a new step's start was taken for the previous knot and replaced it (a body under
+# gravity, t0 = 10, dt = 5e-5, 100 steps: 1 knot, v = -5e-5 instead of -5e-3).
 @inline _time_tol(t::T) where {T} = 64 * eps(T) * max(one(T), abs(t))
+@inline _time_tol(t::T, spacing::T) where {T} = spacing > zero(T) ? min(_time_tol(t), spacing / 4) : _time_tol(t)
 
 # The knot whose step contains `t` (the last one for later times: its velocities are extrapolated; the first one before
-# the record starts)
+# the record starts); a time within the tolerance below a knot belongs to that knot
 @inline function _knot(b::RigidBody{D, T}, t) where {D, T}
-    k = searchsortedlast(b.times, T(t) + _time_tol(T(t)))
-    return clamp(k, 1, length(b.times))
+    t = T(t)
+    times = b.times
+    k = searchsortedlast(times, t)
+    if k < length(times)
+        h = k >= 1 ? times[k + 1] - times[k] : zero(T)
+        times[k + 1] - t <= _time_tol(t, h) && (k += 1)
+    end
+    return clamp(k, 1, length(times))
 end
 
 function (b::RigidBody{D, T, L, A})(t) where {D, T, L, A}
@@ -313,22 +337,30 @@ _limited(V::Tuple{SVector, SVector}) = V
 end
 
 """
-    advance_body!(body::RigidBody, t, dt, force, torque; contact_force = 0, limit = nothing)
+    advance_body!(body::RigidBody, t, dt, force, torque; contact_force = 0, contact_torque = 0, limit = nothing)
 
 Starts the step from `t` to `t + dt` of a free body: the velocities of the step from the load at `t` (`force` and
-`torque` about the centre of mass; the semi-implicit Euler method), recorded as the knot at `t`. A step that is taken
-again (the same `t`, or an earlier one) replaces what was recorded from `t` on. `limit(X, R, V, W)` may change the
-velocity of the step (the clearance to the walls): it returns the velocity the body moves with in this step, or that
-and the velocity the body keeps for the next one, `(V_step, V_kept)`. The two differ where the step's velocity holds a
-correction of the position, which is no momentum: kept, it launched a body whose corner had turned into the clearance.
-The acceleration the boundary conditions see is that of the kept velocity. The time stepper calls this function; call
-it yourself to move a body without a fluid.
+`torque` about the centre of mass; the semi-implicit Euler method), recorded as the knot at `t`. `contact_force` and
+`contact_torque` (about the centre of mass) are the load of a contact model, added to the fluid's and recorded
+apart (the contact force). A step that is taken again (the same `t` up to round-off, or an earlier one) replaces what
+was recorded from `t` on; "the same" is within 64 ulps of `t`, but at most a quarter of `dt` and of the last knot
+spacing, so small steps at late times stay apart. `limit(X, R, V, W)` may change the velocity of the step (the
+clearance to the walls): it returns the velocity the body moves with in this step, or that and the velocity the body
+keeps for the next one, `(V_step, V_kept)`. The two differ where the step's velocity holds a correction of the
+position, which is no momentum: kept, it launched a body whose corner had turned into the clearance. The acceleration
+the boundary conditions see is that of the kept velocity. The time stepper calls this function; call it yourself to
+move a body without a fluid.
 """
 function advance_body!(b::RigidBody{D, T, L, A}, t::Real, dt::Real, force::Space{D, T}, torque::SVector{A, T};
                        contact_force::Space{D, T} = zero(Space{D, T}), contact_torque::SVector{A, T} = zero(SVector{A, T}),
                        limit = nothing) where {D, T, L, A}
     t, dt = T(t), T(dt)
-    tol = _time_tol(t)
+    tol = _time_tol(t, dt)
+    if length(b.times) >= 2
+        h = b.times[end] - b.times[end - 1]
+        h > zero(T) && (tol = min(tol, h / 4))
+    end
+    tol = max(tol, eps(T) * max(one(T), abs(t)))          # (at least an ulp: a knot at `t` itself is always replaced)
     # the record from `t` on is replaced
     n = searchsortedlast(b.times, t - tol)
     n >= 1 || (n = 0)
@@ -646,9 +678,19 @@ end
 # correction itself. The correction is one of the position: a corner that turns into the clearance moves the centre
 # away for the step, and a body that starts inside it is moved out once. Kept as the body's velocity (up to 0.9.17) it
 # launched a spinning body off the wall for good, and gave a body at rest inside the clearance the same kick in every step.
+#
+# The distance to the walls is `-signed_distance(rest, x)` with the normal of the active piece, exact where the nearest
+# point of that piece is a wall. Inside a union it need not be: where two pieces meet (a channel of two touching or
+# overlapping boxes) the active piece's nearest point can lie on a face the other piece covers, a seam inside the
+# region, and the bound dropped to 0 there (a ball moving along such a channel stopped `clearance` before the seam).
+# A nearest point beyond which the region continues is such a seam: for that surface point the distance is taken from
+# the real walls instead, the facets of the zero set of `rest` near the body (`_clearance_walls`, only those with the
+# outside beyond them): the plane distance to the facet with the nearest centroid.
 function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, R, V, W, dt::T) where {D, T}
     (b.clearance > zero(T) && rest !== nothing && dt > zero(T)) || return V, V
-    Vk = V
+    Vk    = V
+    h     = surf.spacing
+    walls = nothing                                    # the real walls near the body, made at the first seam
     for _ in 1:(2 * D)
         Re = _rotation(dt * W, Val(D)) * R
         Xe = Xc + dt * V
@@ -656,8 +698,14 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
         for y in surf.points
             x = Xe + Re * (y - b.com)
             d = -signed_distance(rest, x)                 # the distance to the walls (the region is inside `rest`)
+            n = boundary_normal(rest, x)                  # out of the region, into the wall
+            if d < b.clearance && signed_distance(rest, x + (d + h / 64) * n) < zero(T)
+                # the nearest point of the active piece is a seam: the region continues beyond it
+                walls === nothing && (walls = _clearance_walls(b, surf, rest, Xc, R, Xe, Re, h))
+                d, n = _nearest_wall(walls, x)
+            end
             if d < worst
-                worst, nw = d, boundary_normal(rest, x)   # out of the region, into the wall
+                worst, nw = d, n
             end
         end
         worst >= b.clearance && break
@@ -668,6 +716,32 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
         Vk = Space{D, T}(ntuple(d -> b.translate[d] ? Vk[d] : zero(T), Val(D)))
     end
     return V, Vk
+end
+
+# The real walls near the body for `_keep_clearance`: the facets of the zero set of `rest` within the clearance (twice,
+# and two facet spacings) of the body at its poses at the start and the end of the step, without those beyond which the
+# region continues (a seam of two pieces on a lattice plane, the faces of the cutting box)
+function _clearance_walls(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, R, Xe, Re, h::T) where {D, T}
+    pts = vcat([Xc + R * (y - b.com) for y in surf.points], [Xe + Re * (y - b.com) for y in surf.points])
+    m   = 2 * b.clearance + 2h
+    lo  = Space{D, T}(ntuple(d -> minimum(x -> x[d], pts) - m, Val(D)))
+    hi  = Space{D, T}(ntuple(d -> maximum(x -> x[d], pts) + m, Val(D)))
+    s   = body_surface(intersect(rest, Cuboid{D, T}(Tuple(lo .- 2h), Tuple(hi .+ 2h))), h)
+    keep = [k for k in eachindex(s.points) if signed_distance(rest, s.points[k] + (h / 4) * s.normals[k]) > zero(T)]
+    return (points = s.points[keep], normals = s.normals[keep])
+end
+
+# The distance from `x` to the wall facet with the nearest centroid, along that facet's normal, and the normal (no
+# facet: no wall within reach)
+function _nearest_wall(walls, x::Space{D, T}) where {D, T}
+    best, k = T(Inf), 0
+    for j in eachindex(walls.points)
+        d2 = sum(abs2, walls.points[j] - x)
+        d2 < best && ((best, k) = (d2, j))
+    end
+    k == 0 && return (T(Inf), zero(Space{D, T}))
+    n = walls.normals[k]
+    return (sum((walls.points[k] - x) .* n), n)
 end
 
 # The contact force and torque of a model on the body at the pose (X_c, R)

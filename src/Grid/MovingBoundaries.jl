@@ -149,7 +149,7 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
 end
 
 """
-    sweep_boundaries!(pg, t_old, t_new, max_order; clearance = 0.25, min_gap = 0.5, samples_per_dx = 2)
+    sweep_boundaries!(pg, t_old, t_new, max_order; clearance = 0.25, min_gap = 0.5, samples_per_dx = 2, states = ())
         -> (; inserted, removed, mass_residual)
 
 Makes the interior cloud follow the moving pieces of the domain from their poses at the last sweep
@@ -181,11 +181,19 @@ same tag). `mass_residual` is the change of `interior_mass` over the call: the c
 uncovered. Nothing is renormalised to `domain_volume`, which is the volume at `t = 0`. A piece with points on
 a periodic end is refused (pieces have no periodic images).
 
+`clearance` must be ≥ 0, `min_gap` > 0 and `samples_per_dx` ≥ 1 (an `ArgumentError` otherwise). `states` are further
+state arrays over the cloud (the blocks of a block state: host arrays of the grid's state type that can grow), compacted
+and extended exactly like `pg.rhos` (the removed particles' entries dropped, the inserted ones reconstructed the same
+way); `mass_residual` is that of `pg.rhos`.
+
 Requires valid neighbour lists. Returns the counts and the content change of the call; `(0, 0, 0)` on a domain
 without moving pieces.
 """
 function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::Int;
                            clearance::Real = 0.25, min_gap::Real = 0.5, samples_per_dx::Int = 2, states = ()) where {D, M, T}
+    clearance >= 0 || throw(ArgumentError("sweep_boundaries!: clearance must be ≥ 0 (in spacings), got $clearance"))
+    min_gap > 0 || throw(ArgumentError("sweep_boundaries!: min_gap must be > 0 (in spacings), got $min_gap"))
+    samples_per_dx >= 1 || throw(ArgumentError("sweep_boundaries!: samples_per_dx must be at least 1, got $samples_per_dx"))
     nothing_done = (inserted = 0, removed = 0, mass_residual = zero(State{M, T}))
     geom = pg.geometry
     (has_moving_pieces(geom) && pg.meta.N > 0) || return nothing_done

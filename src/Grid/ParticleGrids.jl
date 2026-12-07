@@ -197,6 +197,20 @@ function ParticleGrid(meta, geometry, domain::ComputationalDomain{D, T}, core::P
         meta, geometry, domain, core, shared, neighbor, reorder, bins, mover, rhos, curvatures)
 end
 
+# The neighbour search lists one periodic image of every particle, the nearest (`get_distance`): with a period below
+# 2R a particle within R of both images of another one sees only the nearer, and its stencil is one-sided along the
+# axis. Warned once per period and radius.
+function _check_period_range(cd::ComputationalDomain{D, T}, R) where {D, T}
+    for d in 1:D
+        (cd.is_periodic[d] && cd.L[d] < 2 * R) || continue
+        _first_warning((:period_range, d, cd.L[d], T(R))) || continue
+        @warn "The period $(cd.L[d]) of axis $d is shorter than twice the stencil radius R = $R: the neighbour lists hold " *
+              "only the nearest periodic image of a particle, so stencils along the axis are one-sided. Use a period of " *
+              "at least 2R (or a smaller radius). Reported once."
+    end
+    return nothing
+end
+
 include("MLSWeightFunctions.jl")
 include("NeighborLogic.jl")
 include("BoundaryConditions.jl")
@@ -284,6 +298,7 @@ function ParticleGrid(
     interp_range_factor = R / max_dx
     
     comp_domain = ComputationalDomain(geom, nominal_dx, interp_range_factor)
+    _check_period_range(comp_domain, R)
     
     positions, is_boundary, tags, volumes, _, normals, wall_distances, wall_curvatures = get_points(
         comp_domain, geom;

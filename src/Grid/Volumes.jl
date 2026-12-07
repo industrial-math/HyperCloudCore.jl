@@ -241,7 +241,7 @@ function update_volumes!(pg::ParticleGrid{D, M, T}, est::ShepardVolumes) where {
     w0  = wf(zero(T))
     if !isfinite(w0) || w0 > T(1e8) * wf(pg.meta.dx[1]^2)
         # Singular kernel (e.g. InverseWeightFunction): the Shepard partition degenerates to a delta.
-        @warn "ShepardVolumes needs a kernel that is bounded at zero distance; using uniform volumes |Ω|/N." maxlog = 1
+        @warn "ShepardVolumes needs a kernel that is bounded at zero distance; using uniform volumes |Ω|/N_interior on the interior particles." maxlog = 1
         fill!(view(V, 1:N), one(T))
         _renormalise_volumes!(pg)                       # |Ω| / N_interior inside, zero for the ghosts
         return nothing

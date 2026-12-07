@@ -22,12 +22,16 @@ use. The bounding box is that of the shape; along an axis where it is unbounded 
 axes, or shapes cut from half spaces) `mins`/`maxs` must be given; on bounded axes they may enlarge the box (the
 lattice is anchored at it), but a box that would crop the shape is an error (intersect the shape with a
 [`Cuboid`](@ref) instead; the bounding boxes of rotated and combined shapes are conservative). A shape used on a
-periodic axis must be open along it (its ends are no boundary; `Cuboid(...; open = ...)`). The volume of the
+periodic axis must be open along it (its ends are no boundary; `Cuboid(...; open = ...)`): a shape whose bounding box
+is finite along a periodic axis is refused. Conversely, on a non-periodic axis the region must end inside the box (a
+box open along the axis, or a half space the box cuts, would continue into the ghost band): refused here where points
+just outside the box faces are interior, and when the particles are generated. The volume of the
 region (the shape within the box; [`domain_volume`](@ref)) is computed once here, analytically where the shape
 allows it and by [`shape_volume`](@ref) otherwise; pass `volume` if it is known.
 
 The second constructor takes the interior test `is_interior(x)` and tag function `get_tag(x)` directly (no
-shape; `shape === nothing`). Such a domain has no wall normals (`NaN`), so conditions that need them refuse it
+shape; `shape === nothing`). `get_tag` must return `0` exactly where `is_interior` holds (checked for every particle
+when the particles are generated). Such a domain has no wall normals (`NaN`), so conditions that need them refuse it
 at grid construction.
 
 # Fields
@@ -96,6 +100,17 @@ function GeometricDomain(shape::AbstractShape{D, T};
                          mins = nothing, maxs = nothing, label = Val(:shape), volume = nothing) where {D, T}
     is_per_svec = _periodic_flags(is_periodic, Val(D))
     bb_lo, bb_hi = bounding_box(shape)
+    all(bb_lo .<= bb_hi) ||
+        throw(ArgumentError("GeometricDomain: the shape is empty (its bounding box $bb_lo .. $bb_hi is empty, e.g. an " *
+                            "intersection of disjoint pieces)"))
+    # A periodic axis wraps the region onto itself: the shape must be open along it (unbounded, its ends no boundary).
+    # A bounded one (a ball, a closed box) had its far sides coupled through the minimum image.
+    for d in 1:D
+        (is_per_svec[d] && isfinite(bb_lo[d]) && isfinite(bb_hi[d])) &&
+            throw(ArgumentError("GeometricDomain: axis $d is periodic, but the shape is bounded along it (bounding box " *
+                                "$(bb_lo[d]) .. $(bb_hi[d])): a shape on a periodic axis must be open along it, e.g. " *
+                                "Cuboid(mins, maxs; open = ...) or a combination with such a box"))
+    end
     # mins/maxs close the unbounded axes; on bounded ones they may enlarge the box (the lattice is anchored at it),
     # but a box that would crop the shape is refused (the cut would carry no boundary condition)
     for d in 1:D, (lim, bb, below) in ((mins, bb_lo[d], true), (maxs, bb_hi[d], false))
@@ -111,11 +126,33 @@ function GeometricDomain(shape::AbstractShape{D, T};
         throw(ArgumentError("GeometricDomain: the shape is unbounded along some axis (bounding box $bb_lo .. $bb_hi); " *
                             "give mins/maxs, or intersect the shape with a Cuboid"))
     all(lo .<= hi) || throw(ArgumentError("GeometricDomain: mins must not exceed maxs"))
+    _check_closed_box(shape, lo, hi, is_per_svec, bb_lo, bb_hi)
     vol = volume === nothing ? _clipped_volume(shape, lo, hi) : T(volume)
     pieces = moving_pieces(shape)
     _check_moving_frames(shape)
     return GeometricDomain(label, lo, hi, is_per_svec, _ShapeInside(shape), _ShapeTag(shape), bc_map, shape, vol, pieces, Int[])
 end
+
+# On a non-periodic axis the region must end inside the box: the canvas adds the ghost band beyond it, and a region
+# that continues there (a box open along the axis, a half space the box cuts) filled the band with interior particles
+# without a boundary condition. Checked where the shape is unbounded, at points just outside the box faces (a grid of
+# 3^(D-1) points per face; `get_points` checks the particles themselves). A region inside the box never contains them.
+function _check_closed_box(shape::AbstractShape{D, T}, lo, hi, is_per, bb_lo, bb_hi) where {D, T}
+    (all(isfinite, bb_lo) && all(isfinite, bb_hi)) && return nothing
+    δ = sqrt(eps(T)) * max(one(T), maximum(abs, hi - lo))
+    for d in 1:D, upper in (false, true)
+        is_per[d] && continue
+        for I in CartesianIndices(ntuple(k -> k == d ? (1:1) : (1:3), Val(D)))
+            x = Space{D, T}(ntuple(k -> k == d ? (upper ? hi[k] + δ : lo[k] - δ) : lo[k] + I[k] * (hi[k] - lo[k]) / 4, Val(D)))
+            _inside(shape, x) && _throw_open_axis(d, x)
+        end
+    end
+    return nothing
+end
+_throw_open_axis(d, x) =
+    throw(ArgumentError("GeometricDomain: the region continues beyond the box along the non-periodic axis $d (e.g. at $x): " *
+                        "the ghost band there would hold interior particles without a boundary condition; make the axis " *
+                        "periodic, or close the region (intersect the shape with a Cuboid closed along the axis)"))
 
 # The ghosts of a moving piece and its wall velocity use the piece's pose in world coordinates: under `Translated` or
 # `Rotated` the pose is in the wrapper's frame (the ghosts rotated about the world origin, 6 spacings off the body).
@@ -169,10 +206,12 @@ function get_rectangular_domain(
 end
 
 """
-    get_spherical_domain(::Type{T}, center, radius; bc_map)
+    get_spherical_domain(::Type{T}, center, radius; bc_map, is_periodic = false)
 
 Generates a spherical (or circular) `GeometricDomain` instance (the [`Ball`](@ref) of `center` and `radius`).
 - Assigns a uniform boundary tag of 1 to all exterior points.
+- `is_periodic` must stay `false` on every axis: a ball is bounded, and a shape on a periodic axis must be open along
+  it, so a periodic axis is refused (it used to couple opposite sides of the ball through the minimum image).
 """
 function get_spherical_domain(
     ::Type{T}, 
@@ -229,13 +268,11 @@ function ComputationalDomain(
     # `interp_range_factor` is R / max(dx): an axis with a smaller spacing needs more layers to be R thick
     # (it used to get the same number, i.e. a band thinner than R on the finer axis of an anisotropic grid).
     # The product is formed in `T` and pulled down by a few ulps of `T`, so an exact ratio (e.g. 2.5 · 2 = 5)
-    # does not get an extra layer from round-off.
+    # does not get an extra layer from round-off. The coarsest axis as well: `R = 3 · 0.1` gives
+    # `R / dx = 3.0000000000000004` and got four layers, the outermost beyond the reach of every interior particle.
     max_dx  = maximum(dxs_f)
     range_f = T(interp_range_factor)
-    N_ghost = ntuple(Val(D)) do d
-        dxs_f[d] == max_dx ? ceil(Int, interp_range_factor) :
-                             ceil(Int, range_f * (max_dx / dxs_f[d]) * (1 - 4 * eps(T)))
-    end
+    N_ghost = ntuple(d -> ceil(Int, range_f * (max_dx / dxs_f[d]) * (1 - 4 * eps(T))), Val(D))
 
     canvas_mins = Space{D, T}(ntuple(d -> is_per_svec[d] ? geom.mins[d] : geom.mins[d] - N_ghost[d] * dxs_f[d], Val(D)))
     canvas_maxs = Space{D, T}(ntuple(d -> is_per_svec[d] ? geom.maxs[d] : geom.maxs[d] + N_ghost[d] * dxs_f[d], Val(D)))
@@ -297,6 +334,7 @@ function get_points(
         n = max(1, round(Int, (cd.canvas_maxs[d] - cd.canvas_mins[d]) / dxs_f[d]))
         cd.is_periodic[d] ? n : n + 1
     end
+    _check_period_spacing(cd, dxs_f, Ns_total)
     
     inner_points = Space{D, T}[]
     ghost_candidates = Space{D, T}[]
@@ -357,6 +395,11 @@ function get_points(
     end
     
     _snap_near_wall!(inner_points, ghost_candidates, near_wall, geom, h_snap, wrap)
+    # (the region must end inside the box on the non-periodic axes, see `_check_closed_box`)
+    for p in inner_points, d in 1:D
+        cd.is_periodic[d] && continue
+        (p[d] < geom.mins[d] - dxs_f[d] / 2 || p[d] > geom.maxs[d] + dxs_f[d] / 2) && _throw_open_axis(d, p)
+    end
 
     max_dx = maximum(dxs_f)
     cutoff_dist_sq = (T(interp_range_factor) * max_dx + max_dx)^2
@@ -372,11 +415,17 @@ function get_points(
     wall_distances = Vector{T}(undef, N)
     wall_curvatures = Vector{Space{D, T}}(undef, N)
 
+    n_inner = length(inner_points)
     for i in 1:N
         pos = positions[i]
         tag = geom.get_tag(pos)
         tags[i] = tag
         is_boundary[i] = (tag != 0)
+        # A domain without a shape decides interior particles by its tag function: it must agree with `is_interior`
+        # (the shape path guarantees it, `_checked_tag`). A tag 0 at a ghost-band corner made outside points interior.
+        (geom.shape === nothing && (tag == 0) != (i <= n_inner)) &&
+            throw(ArgumentError("GeometricDomain: get_tag($pos) = $tag, but is_interior($pos) = $(i <= n_inner): the tag " *
+                                "function must return 0 exactly at interior points and a boundary tag ≥ 1 everywhere else"))
         normals[i], wall_distances[i], wall_curvatures[i] = _ghost_geometry_curv(geom, pos)
     end
     _assign_pieces!(geom, positions, tags, is_boundary)
@@ -671,6 +720,26 @@ function _check_bc_tags(geom::GeometricDomain, tags::AbstractVector{Int}, is_bou
           (isempty(uncovered) ? "" : "boundary particles with tag(s) $(uncovered) have no condition and keep their state; ") *
           "the boundary particles carry tag(s) $(carried) (boxes tag the face `2d - 1` / `2d` of axis `d`; up to 0.7.9 1-D and " *
           "3-D boxes tagged every boundary particle 1, see get_rectangular_domain)."
+    return nothing
+end
+
+# Warnings that are given once per session and key (host side; grids may be built from several tasks)
+const _WARNED_ONCE = Set{Any}()
+const _WARNED_ONCE_LOCK = ReentrantLock()
+_first_warning(key) = lock(() -> key in _WARNED_ONCE ? false : (push!(_WARNED_ONCE, key); true), _WARNED_ONCE_LOCK)
+
+# A periodic axis whose length is not a multiple of the spacing gets `round(L / dx)` points at `dx`: the gap across
+# the seam is then `L - (n - 1) dx`, not `dx` (L = 1, dx = 0.3: 0.4). Warned once per length and spacing.
+function _check_period_spacing(cd::ComputationalDomain{D, T}, dxs::Space{D, T}, Ns) where {D, T}
+    for d in 1:D
+        cd.is_periodic[d] || continue
+        L, n = cd.L[d], Ns[d]
+        abs(L - n * dxs[d]) <= T(1e-3) * dxs[d] && continue
+        _first_warning((:period_spacing, d, L, dxs[d])) || continue
+        @warn "The periodic length $L of axis $d is not a multiple of the spacing $(dxs[d]): the $n points leave a gap of " *
+              "$(L - (n - 1) * dxs[d]) across the seam instead of $(dxs[d]). A commensurate spacing is $(L / n) " *
+              "($n points)$(n > 1 ? " or $(L / (n + 1)) ($(n + 1) points)" : ""). Reported once."
+    end
     return nothing
 end
 
