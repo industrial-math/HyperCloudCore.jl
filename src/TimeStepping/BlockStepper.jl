@@ -216,6 +216,10 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 # equation was ignored on the block form, a velocity-based scheme failed)
 @inline velocity(w::BlockOf, U::State, d::Int) = block_velocity(w.eq, U, d, w.b)
 @inline is_admissible(w::BlockOf, U::State) = block_is_admissible(w.eq, U, w.b)
+# The quantities of MOODu3's tolerance: the equation's own for a one-block equation (its block is the whole state); a block
+# of several holds a part of the state, which has no rate of its own beyond transport (the defaults)
+@inline nonadvective_rate(w::BlockOf, U::State, G) = num_blocks(w.eq) == 1 ? nonadvective_rate(w.eq, U, G) : zero(U)
+@inline state_scale(w::BlockOf, U::State) = num_blocks(w.eq) == 1 ? state_scale(w.eq, U) : abs.(U)
 @inline evaluate_nc_jump(w::BlockOf{D, W, T}, f_L::Flux{D, W, T}, f_R::Flux{D, W, T}, dist::Space{D, T}) where {D, W, T} =
     block_nc_jump(w.eq, f_L, f_R, dist, w.b)
 
@@ -1130,14 +1134,14 @@ end
 # `detect_and_drop!` of the block pipeline: the flag pass over the blocks (the criterion on the block's components, the
 # per-block admissibility; a particle is flagged if any block flags it), the cross-block admissibility, one drop pass
 # (the particle's order is shared by its blocks)
-function _block_detect_and_drop!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, parts = nothing)
+function _block_detect_and_drop!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, parts = nothing; dt = nothing)
     inner = ts.inner
     work  = inner.work
     inner.mood.criterion isa NoMOOD && return false
     N  = pg.meta.N
     nb = _num_local(ts)
     _mood_reset!(work, N)
-    _launch_flag_pass!(ts, eq, pg, i, cand_sub, full, N, nb, parts)
+    _launch_flag_pass!(ts, eq, pg, i, cand_sub, full, N, nb, parts; dt)
     foreach_particle(_block_admissible_flag!, get_backend(), N,
         (parent(work.triggered), pg.core.is_boundary, parent(work.dirty), full, eq, _block_candidate_array(ts, i, cand_sub), N, nb,
          _cross_record(work.diagnostics)))
@@ -1150,7 +1154,7 @@ end
 # `parts`: every implicit term of the candidate, for the diagnostics, `MOODk` and `BeforeImplicit` (`_mood_implicit_parts`);
 # `scales_ready`: `work.scale` already holds the scale of every particle's state over all blocks (a split state)
 function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool, full::Bool, N::Int, nb::Int, parts = nothing;
-                            scales_ready::Bool = false)
+                            scales_ready::Bool = false, dt = nothing)
     inner   = ts.inner
     work    = inner.work
     crit    = inner.mood.criterion
@@ -1178,7 +1182,7 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
         foreach_block(_mood_flag!, backend, N, blocks,
             (inner.mood, regather ? PerSlot((interp, ts.grad_scratch), N) : interp, pg, PerBlock(ref), PerBlock(cand), pg.neighbor.ranges, isb,
              parent(work.dirty), parent(work.triggered), full, PerBlockEq(eq),
-             _block_check_aux(ts, crit, work, ref, blocks, N, pg, parts), rec);
+             _block_check_aux(ts, crit, work, ref, blocks, N, pg, parts, dt), rec);
             block_offset = off)
     end
     _count_check!(work.diagnostics)
@@ -1187,12 +1191,17 @@ end
 
 _block_kinetic_aux(aux::Tuple{Any, Nothing, Any, Any}) = aux
 _block_kinetic_aux(aux::Tuple) = (aux[1], map(PerBlock, aux[2]), aux[3], aux[4])
-# `_check_aux` of the block pipeline, per launch: the plateau ranges of MOODu2 per slot, the scales and the implicit
-# terms per block of MOODk, and for `BeforeImplicit` its criterion's with the implicit terms per block
-_block_check_aux(ts::BlockTimeStepper, c::MOODCriterion, work, ref, blocks, N::Int, pg, parts) =
-    _needs_scale(c) ? _block_kinetic_aux(_kinetic_aux(work, parts, pg)) : _block_global_ranges!(ts, c, ref, blocks, N)
-function _block_check_aux(ts::BlockTimeStepper, c::BeforeImplicit, work, ref, blocks, N::Int, pg, parts)
-    inner = _block_check_aux(ts, c.criterion, work, ref, blocks, N, pg, nothing)
+# `_check_aux` of the block pipeline, per launch: the plateau ranges of MOODu2 per slot, the tolerance data of MOODu3 (the
+# step `dt` the candidate lies ahead of its reference, as `_mood_aux`), the scales and the implicit terms per block of
+# MOODk, and for `BeforeImplicit` its criterion's with the implicit terms per block
+_block_check_aux(ts::BlockTimeStepper, c::MOODCriterion, work, ref, blocks, N::Int, pg, parts, dt) =
+    _needs_scale(c) ? _block_kinetic_aux(_kinetic_aux(work, parts, pg)) : _block_mood_aux(ts, c, ref, blocks, N, pg, dt)
+_block_mood_aux(ts::BlockTimeStepper, c::MOODCriterion, ref, blocks, N::Int, pg, dt) = _block_global_ranges!(ts, c, ref, blocks, N)
+# (MOODu3 got `nothing` here, which is no tolerance at all: a one-block run flagged 336 particles in 40 steps of a smooth
+# 1-D Euler pulse where the standard pipeline flagged none)
+_block_mood_aux(ts::BlockTimeStepper, c::MOODu3, ref, blocks, N::Int, pg, dt) = _mood_aux(c, nothing, pg, dt)
+function _block_check_aux(ts::BlockTimeStepper, c::BeforeImplicit, work, ref, blocks, N::Int, pg, parts, dt)
+    inner = _block_check_aux(ts, c.criterion, work, ref, blocks, N, pg, nothing, dt)
     return parts === nothing ? (inner, nothing, nothing) : (inner, map(K -> PerBlock(parent(K)), parts[1]), parts[2])
 end
 _is_block_equation(::BlockOf) = true
@@ -1233,7 +1242,8 @@ function _block_checkpoint!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, dt::T
         _block_form_candidate!(ts, eq, pg, i, dt, time)
         cand_sub = _checks_substeps(inner)
         cand_sub && _block_form_substep!(ts, pg, i, dt)
-        if !_block_detect_and_drop!(ts, eq, pg, i, cand_sub, full, _mood_implicit_parts(inner, i, dt, !isempty(ts.implicit_sources)))
+        if !_block_detect_and_drop!(ts, eq, pg, i, cand_sub, full, _mood_implicit_parts(inner, i, dt, !isempty(ts.implicit_sources));
+                                    dt = _mood_check_step(inner, dt))
             inner.mood.criterion isa NoMOOD || (work.inadmissible[] += _block_count_inadmissible(ts, eq, pg, i, cand_sub))
             return nothing
         end

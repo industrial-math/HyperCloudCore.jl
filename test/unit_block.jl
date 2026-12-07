@@ -375,6 +375,36 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test max_eigenvalue(BlockOf(eq, 1), State{1, Float64}(-2.0), 1) == 2.0
     end
 
+    @testset "MOODu3 on a one-block equation: the tolerance of the standard stepper (isothermal Euler, a compression)" begin
+        # The gas is compressed at x = 0 (u = −0.3 sin πx): the density rises above its neighbours by the equation's own
+        # rate, which MOODu3's tolerance accepts (the smooth-extremum override is off). The block pipeline gave the
+        # criterion no tolerance data and the block equation no rate: it flagged the compression, the standard one did not.
+        eqi = IsothermalEuler(1.0)
+        N, dxi = 80, 2 / 80
+        mk() = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (dxi,), ExponentialWeightFunction(1.0, 2.5dxi), 2)
+        ic(x) = (ρ = 1 + 1e-3 * x; State{2, Float64}(ρ, -0.3ρ * sin(π * x)))
+        pg_s, pg_b = mk(), mk()
+        for i in 1:N
+            pg_s.rhos[i] = ic(pg_s.core.positions[i][1])
+        end
+        mood = MOOD(EPD1(), MOODu3(1e-10; ratio = -1))
+        ts_s = GeneralRKTimeStepper(eqi, MUSCL(Float64, 1, 2, 2, NoLimiter(), RusanovFlux()), mood, RK2_SSP_Tableau(Float64))
+        ts_b = BlockTimeStepper(eqi, MUSCL(Float64, 1, 2, 2, NoLimiter(), RusanovFlux()), mood, (), RK2_SSP_Tableau(Float64))
+        bs = BlockState(eqi, pg_b)
+        set_block_states!((x, b) -> ic(x[1]), bs, pg_b)
+        dti = 0.2 * dxi / 1.3
+        ns = nb = 0
+        for k in 0:4
+            ts_s(eqi, pg_s, k * dti, dti); ts_b(eqi, pg_b, bs, k * dti, dti)
+            ns += count(view(mood_flags(ts_s), 1:N)); nb += count(view(mood_flags(ts_b), 1:N))
+        end
+        @test nb == ns && block_view(bs, 1) == view(pg_s.rhos, 1:N)
+        # the quantities of the tolerance: the equation's own on its only block
+        U, G = ic(0.1), SVector{1}(State{2, Float64}(0.1, -0.9))
+        @test HyperCloudCore.nonadvective_rate(BlockOf(eqi, 1), U, G) == HyperCloudCore.nonadvective_rate(eqi, U, G) != zero(U)
+        @test HyperCloudCore.state_scale(BlockOf(eqi, 1), U) == HyperCloudCore.state_scale(eqi, U)
+    end
+
     @testset "Discrete transport, 1-D: blocks reproduce the full state vector, converge to the exact solution" begin
         speeds = [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)]
         eq_f = DiscreteTransport(Val(8), speeds)           # one block of 8 (the standard pipeline, M = 8)
