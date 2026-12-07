@@ -247,10 +247,12 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         positions = () -> Growable{Space{D, T}}(AT)
         volumes   = () -> Growable{T}(AT)
         ib   = InteractionBuffer{D, M, T}(AT)
+        # (the criterion's parameters in the float type of the state, see `_criterion_precision`; unchanged if they are)
+        mood = _mood_precision(mood, T)
         _check_criterion(mood.criterion, pde, div_interp)
         work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
         ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
-        new{D, M, T, typeof(pde), G, MO, EST, IST, VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
+        new{D, M, T, typeof(pde), G, typeof(mood), EST, IST, VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
             pde, div_interp, mood, explicit_sources, implicit_sources, bt,
             reset_orders_per_stage, full_search_per_stage, volume_estimator, ratio,
             states(), states(), states(),

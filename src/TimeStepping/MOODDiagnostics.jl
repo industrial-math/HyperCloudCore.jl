@@ -129,8 +129,9 @@ Recorded by the flag pass, per particle and block, for every rejected candidate:
   approximate;
 - the number of rejections per component.
 
-Recorded by the drop pass, per particle: the order decrements (`drops`) and the rejections at order 1, where there
-is nothing left to drop and the candidate is accepted (`floor_rejections`).
+Recorded by the drop pass, per particle: the order decrements (`drops`; with a forcing strategy such as `StrictEPD0`
+also the orders a particle loses to a dropped neighbour, so `drops` can exceed the particle's own rejections) and the
+rejections at order 1, where there is nothing left to drop and the candidate is accepted (`floor_rejections`).
 
 Recorded at the end of every step, per particle, from the orders the step ends with: whether the particle is below
 the order of the scheme (`dropped_steps`), whether any of its edges ran below it (`lowered_steps`) and the share of
@@ -317,6 +318,9 @@ _drop_counters(::Nothing) = nothing
 _drop_counters(d::MOODDiagnostics) = (parent(d.drops), parent(d.floor_rejections))
 @inline _count_drop!(::Nothing, which, p) = nothing
 @inline _count_drop!(c::Tuple, which, p) = (@inbounds c[which][p] += Int32(1); nothing)
+# (`n` at once: the orders a forced particle lost, see `_mood_force!`)
+@inline _count_drop!(::Nothing, which, p, n) = nothing
+@inline _count_drop!(c::Tuple, which, p, n) = (@inbounds c[which][p] += n % Int32; nothing)
 
 # --- the end of a step: which particles and which edges ran below the order of the scheme ------------------------
 # The level of a particle is what its edges take the minimum of: its order, or with EPD2 the lowest order of its
