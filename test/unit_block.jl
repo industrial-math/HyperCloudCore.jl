@@ -1521,8 +1521,10 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         # the stage buffers of a stepper (`ts.inner` reads them as well), and the builder of a block stepper
         @test ts1.inner === ts1.stages && ts1.stages isa HyperCloudCore.StageBuffers
         ctx = Dict{Symbol, Any}(:Equation => eq2, :Scheme => interp(2), :MOOD => MOOD(NoMOOD()), :Tableau => RK3_SSP_Tableau(Float64))
-        tsb = build_block_timestepper(ctx, (); time_conf = Dict{Symbol, Any}(:reset_orders_per_stage => true), blocks_per_launch = 2, blocks = 2:3)
-        @test tsb isa BlockTimeStepper && tsb.blocks == 2:3 && tsb.blocks_per_launch == 2 && tsb.stages.reset_orders_per_stage
+        tsb = build_block_timestepper(ctx, (); time_conf = Dict{Symbol, Any}(:full_search_per_stage => true), blocks_per_launch = 2, blocks = 2:3)
+        @test tsb isa BlockTimeStepper && tsb.blocks == 2:3 && tsb.blocks_per_launch == 2 && tsb.stages.full_search_per_stage
+        # (the removed `reset_orders_per_stage` is refused here as in `build_timestepper`)
+        @test_throws ArgumentError build_block_timestepper(ctx, (); time_conf = Dict{Symbol, Any}(:reset_orders_per_stage => true))
 
         # 5. the refusals: parts that do not cover the blocks, a source without the additive form, an equation whose
         #    cross-block admissibility has none, a wall operator without one
