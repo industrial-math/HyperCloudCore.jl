@@ -56,7 +56,7 @@ ad = ParticleAdaptivity(Float64; max_gap = 1.6, min_gap = 0.5, clearance = 0.7, 
                         samples_per_dx = 2, exclude_reduced_order = true,
                         max_events = typemax(Int), max_rounds = 8,
                         volume_estimator = ts.volume_estimator)   # moving grid: the stepper's estimator
-report = adapt_particles!(pg, ad, _extract_order(interp))   # between time steps
+report = adapt_particles!(pg, ad, scheme_order(interp))   # between time steps
 report.inserted, report.removed, report.mass_residual         # residual at round-off
 report.escaped, report.held, report.seeded, report.refused    # open boundaries, events left out (below)
 ```

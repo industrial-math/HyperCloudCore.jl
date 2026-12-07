@@ -10,7 +10,7 @@ MOOD(strategy, criterion)
 
 ## Orders
 
-Each particle carries a **consistency order** $k_i \in \{1, \dots, k_{\max}\}$ in `pg.core.particle_orders`, where $k_{\max}$ is `_extract_order(interp)`. All schemes read it with the same meaning (Central/WENO: fit degree $k$; MUSCL: reconstruction degree $k - 1$). Orders are reset to $k_{\max}$ at the start of every time step. They can also be lowered outside MOOD: MUSCL sets a particle with too few neighbours for its reconstruction to order 1.
+Each particle carries a **consistency order** $k_i \in \{1, \dots, k_{\max}\}$ in `pg.core.particle_orders`, where $k_{\max}$ is `scheme_order(interp)`. All schemes read it with the same meaning (Central/WENO: fit degree $k$; MUSCL: reconstruction degree $k - 1$). Orders are reset to $k_{\max}$ at the start of every time step. They can also be lowered outside MOOD: MUSCL sets a particle with too few neighbours for its reconstruction to order 1.
 
 ## Admissibility criteria (`MOODCriterion`)
 
@@ -215,7 +215,7 @@ loop
     if C is empty: done
     lower k_p by one for p ∈ C (particles at order 1 are skipped)
     apply forcing from a snapshot of the lowered orders; add forced particles to C
-    dirty ← C ⊕ _order_reach(interp, strategy)       # hops
+    dirty ← C ⊕ order_reach(interp, strategy)       # hops
     recompute gradients of Y_{k-1} on C,
               K_E[k-1] on dirty
     re-form Y_k
@@ -225,9 +225,9 @@ end
 Some properties of this loop:
 
 - **Termination.** Every pass lowers at least one order, and orders are bounded below by 1.
-- **Exact locality.** Within a checkpoint the stage state $Y_{k-1}$ is fixed, so an order change can only alter the reconstruction of the dropped particle itself and the fluxes up to `_order_reach` hops away (0 for Central, WENO and Upwind; 1 for MUSCL; 2 for MUSCL with `EPD2`). Outside that set $K_{E,k-1}$ is unchanged and the candidate would pass again, so only the dirty set is re-checked.
+- **Exact locality.** Within a checkpoint the stage state $Y_{k-1}$ is fixed, so an order change can only alter the reconstruction of the dropped particle itself and the fluxes up to `order_reach` hops away (0 for Central, WENO and Upwind; 1 for MUSCL; 2 for MUSCL with `EPD2`). Outside that set $K_{E,k-1}$ is unchanged and the candidate would pass again, so only the dirty set is re-checked.
 - **No cascades.** Forcing reads a snapshot of the orders after the decrements, so a forced particle never forces its own neighbours in the same pass, and a particle is never lowered twice in one pass.
-- **Orders persist.** Lowered orders stay lowered for the remaining stages of the step, unless the stepper is built with `reset_orders_per_stage = true`.
+- **Orders persist.** Lowered orders stay lowered for the remaining stages of the step.
 
 After the step, `mood_flags(ts)[i]` is `true` for every particle whose order MOOD lowered at some point during the step (for plotting and diagnostics).
 
@@ -273,7 +273,7 @@ A strategy subtypes `MOODStrategy` (or `Halo{0}` / `Halo{1}`) and may specialise
 _get_interface_orders(::MyStrategy, pg, i, j) -> (d_ij, d_ji)
 forces_neighbours(::MyStrategy) = true                           # only if the strategy forces (`Halo{1}` does)
 forced_order(::MyStrategy, j, pg, triggered, snapshot) -> Int    # the order `j` is lowered to; default `snapshot[j]`
-_order_reach(::MyScheme, ::MyStrategy) -> Int                    # if the strategy widens the dependency
+order_reach(::MyScheme, ::MyStrategy) -> Int                    # if the strategy widens the dependency
 ```
 
 ## Reference

@@ -15,7 +15,7 @@ abstract type UpwindAlgorithm end
     TiwariAlgorithm <: UpwindAlgorithm
 
 Upwind algorithm `:Tiwari` of [`UpwindDivergence`](@ref), for scalar equations (`M = 1`) in any dimension. For every
-direction `d`, with the advection speed `v_d = velocity(eq, U_i, d)[1, 1]`, only the upwind neighbours
+direction `d`, with the advection speed `v_d = wave_speed(eq, U_i, d)`, only the upwind neighbours
 (`v_d (x_j - x_i)_d ≤ 0`) enter a one-sided MLS gradient fit of the differences `U_j - U_i`, and the divergence is
 `Σ_d v_d (∂_d u)_upwind`: the advective form `v ⋅ ∇u`, conservative only for constant `v`. A direction with fewer than
 `D` upwind neighbours contributes zero.
@@ -30,7 +30,7 @@ scalar equations (`M = 1`) in 2-D only (other dimensions give a `MethodError` on
 coefficients `a_ij = N_i⁻¹ w_ij (x_j - x_i)` of the 2×2 weighted moment matrix `N_i` are split along the unit normal
 `n` from `x_i` to `x_j` and its tangent `s`, and the divergence is
 `2 Σ_j [(n ⋅ a_ij) min(v ⋅ n, 0) + min((s ⋅ a_ij)(v ⋅ s), 0)] (U_j - U_i)` with `v` the advection velocity at
-particle `i`. It is zero for fewer than three neighbours or a singular moment matrix.
+particle `i` (`v_d =` [`wave_speed`](@ref)`(eq, U_i, d)`). It is zero for fewer than three neighbours or a singular moment matrix.
 """
 abstract type PraveenAlgorithm <: UpwindAlgorithm end  
 abstract type NonLinearPraveenAlgorithm <: UpwindAlgorithm end  
@@ -85,7 +85,7 @@ end
 
 @inline update_size!(::UpwindDivergence, ::Int) = nothing
 @inline update_content!(::UpwindDivergence, args...) = nothing
-@inline _extract_order(::UpwindDivergence{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
+@inline scheme_order(::UpwindDivergence{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
 
 function UpwindDivergence(
     ::Type{T}, dimension::Int, M::Int, order::Int, 
@@ -182,7 +182,7 @@ function (upwind::UpwindDivergence{D, 1, T, MAX_ORDER, DIV_ORDER, B_LEN, INTERPS
     scale = pg.meta.dx
     
     div_tuple = ntuple(Val(D)) do d
-        vel_d = velocity(eq, f_i, d)[1, 1] 
+        vel_d = wave_speed(eq, f_i, d)
         
         stencil_size = 0 
         @inbounds for global_idx in nb_slice
@@ -227,8 +227,8 @@ function (upwind::UpwindDivergence{2, 1, T, MAX_ORDER, DIV_ORDER, B_LEN, INTERPS
     pg::ParticleGrid{2, 1, T}, U::AbstractVector{State{1, T}}, ib::InteractionBuffer{2, 1, T}, ::MOODStrategy
 ) where {T, MAX_ORDER, DIV_ORDER, B_LEN, INTERPS, NF}
 
-    vel_x = velocity(eq, f_i, 1)[1, 1]
-    vel_y = velocity(eq, f_i, 2)[1, 1]
+    vel_x = wave_speed(eq, f_i, 1)
+    vel_y = wave_speed(eq, f_i, 2)
     vel = Space{2, T}(vel_x, vel_y)
 
     dist_all = get_distances(pg)

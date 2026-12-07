@@ -307,7 +307,7 @@ const LAUNCHES = Ref(0)
 HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = (LAUNCHES[] += 1; foreach_particle(body, PolyesterBackend(), N, args))
 
 @testset "Block pipeline" begin
-    @testset "State arrays are passed explicitly: a separate array advances like pg.rhos, the BC reference" begin
+    @testset "State arrays are passed explicitly: the mass and the time step of a separate array, the BC reference" begin
         eq = Burgers()
         N  = 60
         u0(x) = 0.5 + 0.4 * sin(π * x)
@@ -315,24 +315,15 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         for i in 1:N
             pg.rhos[i] = State{1, Float64}(u0(pg.core.positions[i][1]))
         end
-        U = copy(pg.rhos)
         interp = MUSCL(Float64, 1, 1, 2, MinmodLimiter(:hard), RusanovFlux())
         ts = GeneralRKTimeStepper(eq, interp, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
         dt = 0.3 * (2 / N) / 0.9
         for _ in 1:20
-            ts(eq, pg, 0.0, dt, U)              # the separate array
+            ts(eq, pg, 0.0, dt)
         end
-        @test U != pg.rhos                      # pg.rhos untouched
-        for _ in 1:20
-            ts(eq, pg, 0.0, dt)                 # the grid's own state
-        end
-        @test U == pg.rhos                      # the same arithmetic
+        U = copy(pg.rhos)
         @test total_mass(pg, U) == total_mass(pg) && interior_mass(pg, U) == interior_mass(pg)
         @test get_time_step(pg, eq, interp; U = U) == get_time_step(pg, eq, interp)
-        # a moving grid keeps its own state
-        pgm = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (2 / N,),
-                           ExponentialWeightFunction(1.0, 2.5 * 2 / N), 1; mover = LagrangianMover())
-        @test_throws ArgumentError ts(eq, pgm, 0.0, dt, copy(pgm.rhos))
 
         # FixedDirichlet / OutflowBC read the reference array; an old six-argument condition is still dispatched
         bc = Dict{Int, AbstractBoundaryCondition}(1 => FixedDirichlet(), 2 => OutflowBC())

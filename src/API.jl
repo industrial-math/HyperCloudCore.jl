@@ -1,8 +1,9 @@
-export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, velocity, fluid_velocity
-export nonadvective_rate, state_scale, specific_entropy, entropy_density, has_entropy, shock_sensor, has_shock_sensor
+export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, wave_speed, fluid_velocity
+export nonadvective_rate, state_scale, specific_entropy, entropy_density, has_specific_entropy, has_entropy_density
+export shock_sensor, has_shock_sensor
 export stress_moments_type, stress_moments, block_stress_moments, wall_traction
 export evaluate_source, implicit_solve
-export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, _extract_order, _divergence_degree, _order_reach
+export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, scheme_order, divergence_degree, order_reach
 export has_cached_gradients, cached_gradients
 
 # =========================================================================
@@ -87,19 +88,21 @@ Converts a state vector from conservative to primitive variables. Defaults to id
 @inline cons2prim(eq::HyperbolicPDE, u::State) = u
 
 """
-    velocity(eq::HyperbolicPDE{D, M, T}, U::State{M, T}, d::Int)
+    wave_speed(eq::HyperbolicPDE{D, 1, T}, U::State{1, T}, d::Int) -> T
 
-Evaluates the exact advective velocity matrix (the flux Jacobian) for a specified spatial dimension. Required for Upwind flux algorithms.
+The characteristic speed `∂F_d/∂U` of a scalar equation (`M = 1`) at the state `U` along axis `d`, with its sign: the
+speed the schemes upwind with. Read by the upwind divergences ([`TiwariAlgorithm`](@ref), [`PraveenAlgorithm`](@ref)),
+[`WENO`](@ref) (both for `M = 1` only) and by [`UpwindFlux`](@ref) for `M = 1` (where the secant of the flux has lost
+its digits); a system (`M > 1`) does not need it. Optional: only for these schemes. Runs inside kernels.
 
-# Arguments
-- `eq::HyperbolicPDE`: The physical equation system.
-- `U::State{M, T}`: The local conservative state.
-- `d::Int`: The spatial dimension index.
+On a moving grid the frames ([`ALEFrame`](@ref), [`LagrangianFrame`](@ref)) subtract the frame velocity, and a block
+equation gives the speed of a block with [`block_wave_speed`](@ref).
 
-# Returns
-- An `SMatrix{M, M, T, M*M}` representing the exact flux Jacobian. 
+It replaces the deprecated `velocity(eq, U, d)`, the `M × M` flux Jacobian of which every scheme read only the entry
+`[1, 1]`. An equation that still implements `velocity` keeps working for now: the default is `velocity(eq, U, d)[1, 1]`
+(with a deprecation warning when the stepper is built).
 """
-@inline velocity(eq::HyperbolicPDE, u::State, d::Int) = error("`velocity` not implemented for $(typeof(eq))")
+@inline wave_speed(eq::HyperbolicPDE, u::State, d::Int) = velocity(eq, u, d)[1, 1]
 
 """
     fluid_velocity(eq::HyperbolicPDE{D, M, T}, U::State{M, T}) -> Space{D, T}
@@ -142,9 +145,11 @@ kernels; `eq` may be `nothing`.
 
 The specific (per mass) physical entropy of the state `U`, the quantity that satisfies a minimum principle for the
 equation: for an ideal gas `log(p / ρ^γ)` (any increasing function of it serves the principle; the tolerance of the
-criterion is in its units). Read by [`MOODsmin`](@ref). Optional: an equation with an entropy adds this method,
-[`entropy_density`](@ref) and [`has_entropy`](@ref)`(eq) = true` (the stepper refuses the entropy criteria otherwise).
-Runs inside kernels; a state without an entropy (negative density or pressure) gives `NaN`.
+criterion is in its units). Read by [`MOODsmin`](@ref). Optional: an equation with such an entropy adds this method and
+[`has_specific_entropy`](@ref)`(eq) = true` (the stepper refuses `MOODsmin` otherwise). It is a property of the
+equation (the Euler equations have one), not of every entropy: a scalar conservation law has convex entropies
+([`entropy_density`](@ref)) but no minimum principle of this kind. Runs inside kernels; a state without an entropy
+(negative density or pressure) gives `NaN`.
 """
 specific_entropy(eq, U::State) = throw(ArgumentError("`specific_entropy` is not implemented for this equation"))
 
@@ -153,12 +158,28 @@ specific_entropy(eq, U::State) = throw(ArgumentError("`specific_entropy` is not 
 
 The mathematical entropy of the state `U` per volume, the convex function whose production an entropy solution keeps
 non-positive: for an ideal gas `−ρ log(p / ((γ − 1) ρ^γ))`, the entropy of eMOOD's indicator. Read by
-[`MOODsprod`](@ref), whose threshold is in its units. Optional, see [`specific_entropy`](@ref). Runs inside kernels;
-`NaN` for a state without an entropy.
+[`MOODsprod`](@ref), whose threshold is in its units. Any convex entropy of the equation serves, e.g. `u² / 2` for a
+scalar conservation law. Optional: an equation adds this method and [`has_entropy_density`](@ref)`(eq) = true` (the
+stepper refuses `MOODsprod` otherwise). Runs inside kernels; `NaN` for a state without an entropy.
 """
 entropy_density(eq, U::State) = throw(ArgumentError("`entropy_density` is not implemented for this equation"))
-"`true` for an equation that implements [`specific_entropy`](@ref) and [`entropy_density`](@ref) (default: `false`)."
-has_entropy(eq) = false
+
+"""
+    has_specific_entropy(eq) -> Bool
+
+`true` for an equation that implements [`specific_entropy`](@ref), which [`MOODsmin`](@ref) needs (default: `false`).
+Checked when the stepper is built. Replaces, with [`has_entropy_density`](@ref), the deprecated `has_entropy`: the
+default is `true` for an equation that still declares `has_entropy(eq) = true`.
+"""
+has_specific_entropy(eq) = _declares_entropy(eq)
+
+"""
+    has_entropy_density(eq) -> Bool
+
+`true` for an equation that implements [`entropy_density`](@ref), which [`MOODsprod`](@ref) needs (default: `false`).
+Checked when the stepper is built; see [`has_specific_entropy`](@ref) for the deprecated `has_entropy`.
+"""
+has_entropy_density(eq) = _declares_entropy(eq)
 
 """
     shock_sensor(eq, U::State, G) -> (div_u, grad_p)
@@ -295,33 +316,42 @@ since the last call. Defaults to a no-op.
 @inline uses_slot_buffers(::DivergenceInterpolator) = true
 
 """
-    _extract_order(interp::DivergenceInterpolator) -> Int
+    scheme_order(interp::DivergenceInterpolator) -> Int
 
-Returns the maximum structural polynomial order of the configured spatial scheme.
+The maximum **consistency order** of the scheme, in the convention every scheme reads `pg.core.particle_orders` in
+(Central/WENO: fit degree; MUSCL: reconstruction degree = order − 1): the order every particle starts a time step with,
+and the one [`adapt_particles!`](@ref) gives new particles. Every scheme implements it. Runs inside kernels.
+
+Replaces the deprecated `_extract_order`; the default falls back on it, so that a scheme that still implements the old
+name keeps working for now.
 """
-@inline _extract_order(::DivergenceInterpolator) = error("`_extract_order` not implemented!")
+@inline scheme_order(g::DivergenceInterpolator) = _extract_order(g)
 
 """
-    _divergence_degree(interp::DivergenceInterpolator) -> Int
+    divergence_degree(interp::DivergenceInterpolator) -> Int
 
 Polynomial degree of the MLS fit used for the divergence at the maximum order (CFL estimate).
-Defaults to the consistency order; MUSCL overrides with `order - 1`.
+Defaults to [`scheme_order`](@ref); MUSCL overrides it with the degree of its divergence fit. Optional; host-only.
+Replaces the deprecated `_divergence_degree` (a scheme that still implements that keeps working for now).
 """
-@inline _divergence_degree(g::DivergenceInterpolator) = _extract_order(g)
+divergence_degree(g::DivergenceInterpolator) =
+    _overrides(_divergence_degree, Tuple{typeof(g)}, Tuple{DivergenceInterpolator}) ? _divergence_degree(g) : scheme_order(g)
 
-# Per-particle divergence degree for the assembled CFL estimate: `nothing` (every particle `_divergence_degree`), or a
+# Per-particle divergence degree for the assembled CFL estimate: `nothing` (every particle `divergence_degree`), or a
 # bits callable `neighbour count -> degree` (MUSCL: the degree its neighbour-count safeguard lowers the fit to).
 @inline _cfl_degree_of(::DivergenceInterpolator) = nothing
 @inline _cfl_particle_degree(degree::Int, ::Nothing, num_nb::Int) = degree
 @inline _cfl_particle_degree(degree::Int, degree_of, num_nb::Int) = min(degree, degree_of(num_nb))
 
 """
-    _order_reach(interp::DivergenceInterpolator, strategy::MOODStrategy) -> Int
+    order_reach(interp::DivergenceInterpolator, strategy::MOODStrategy) -> Int
 
 Hops to which the flux of a particle depends on neighbours' *orders*. Drives the MOOD recompute
-set `C ⊕ reach`. Defaults to 0; MUSCL overrides (1, or 2 for `EPD2`).
+set `C ⊕ reach`. Defaults to 0; MUSCL overrides (1, or 2 for `EPD2`). Optional; host-only.
+Replaces the deprecated `_order_reach` (a scheme that still implements that keeps working for now).
 """
-@inline _order_reach(::DivergenceInterpolator, ::MOODStrategy) = 0
+order_reach(g::DivergenceInterpolator, s::MOODStrategy) =
+    _overrides(_order_reach, Tuple{typeof(g), typeof(s)}, Tuple{DivergenceInterpolator, MOODStrategy}) ? _order_reach(g, s) : 0
 
 """
     has_cached_gradients(interp) -> Bool

@@ -30,7 +30,7 @@ with $\epsilon = 10^{-12} s^2$, $s^2 = \max(u_i^2, IS_C)$ ($s = 1$ for a locally
 
 ```math
 \nabla\cdot F_i \approx \sum_d v_d \left( w_S\, (\partial_d u)_{S_d} + w_C\, (\partial_d u)_C \right),
-\qquad v_d = {\tt velocity}(eq, U_i, d).
+\qquad v_d = {\tt wave\_speed}(eq, U_i, d).
 ```
 
 This is the advective form $v\cdot\nabla u$ with the speed frozen at $U_i$. It is exact for linear advection; for non-linear scalar laws it is a quasi-linear approximation and not conservative.
@@ -49,8 +49,8 @@ WENO(T, D, M, order; div_order = 0)
 
 - **Stateless:** no pre-gather pass; the masked fits run inside the flux call and use `ib.mask`.
 - **Starved stencils.** The central degree is lowered locally until the neighbourhood suffices. A directional stencil that is too small for degree 1 is skipped, and that direction uses the central gradient alone.
-- **MOOD.** The scheme reads `particle_orders[i]`; `_order_reach = 0`.
-- **Moving grids.** With an `ALEFrame`, `velocity` returns $v_d - w_d$, so both the upwind side and the transport speed are relative to the moving particle.
+- **MOOD.** The scheme reads `particle_orders[i]`; `order_reach = 0`.
+- **Moving grids.** With an `ALEFrame`, [`wave_speed`](@ref) returns $v_d - w_d$, so both the upwind side and the transport speed are relative to the moving particle.
 
 ## Reference
 

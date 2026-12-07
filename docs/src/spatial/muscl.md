@@ -221,15 +221,15 @@ When MOOD lowers some particles' orders, the two sides of an edge can have diffe
 | `EPD1` | $(m, m)$ with $m = \min(k_i, k_j)$ | none |
 | `EPD2` | $(m, m)$ with $m = \min_{l \in \nu(i)\cup\nu(j)\cup\{i,j\}} k_l$ | none |
 
-(Interface degree $k$ means a degree-$(k-1)$ polynomial.) These map the finite-volume EPD ideas onto edges of the neighbour graph. Moving down the table, the transition between high and low order becomes wider and smoother, and more particles have to be recomputed after a drop: an order change at $p$ alters fluxes up to `_order_reach(::MUSCL, strategy)` hops away, which is 1 for `EPD0`, `StrictEPD0` and `EPD1`, and 2 for `EPD2`. The stepper uses this to limit recomputation to the affected particles (see [Multi-Dimensional Optimal Order Detection (MOOD)](@ref)).
+(Interface degree $k$ means a degree-$(k-1)$ polynomial.) These map the finite-volume EPD ideas onto edges of the neighbour graph. Moving down the table, the transition between high and low order becomes wider and smoother, and more particles have to be recomputed after a drop: an order change at $p$ alters fluxes up to `order_reach(::MUSCL, strategy)` hops away, which is 1 for `EPD0`, `StrictEPD0` and `EPD1`, and 2 for `EPD2`. The stepper uses this to limit recomputation to the affected particles (see [Multi-Dimensional Optimal Order Detection (MOOD)](@ref)).
 
 ## Stepper hooks
 
 The end of `MUSCL.jl` defines the hooks that tell the time stepper and MOOD about MUSCL:
 
 ```julia
-_order_reach(::MUSCL, ::MOODStrategy) = 1     # 2 for EPD2
-_divergence_degree(::MUSCL)                     # full divergence degree, for the assembled CFL estimate (`cached_weights = false`)
+order_reach(::MUSCL, ::MOODStrategy) = 1     # 2 for EPD2
+divergence_degree(::MUSCL)                     # full divergence degree, for the assembled CFL estimate (`cached_weights = false`)
 has_cached_gradients(::MUSCL) = true          # enables MOODu2's curvature test
 cached_gradients(m::MUSCL) = m.gradients
 ```

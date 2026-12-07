@@ -33,7 +33,7 @@ end
 
 @inline update_size!(::CentralDivergence, ::Int) = nothing
 @inline update_content!(::CentralDivergence, args...) = nothing
-@inline _extract_order(::CentralDivergence{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
+@inline scheme_order(::CentralDivergence{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
 
 function CentralDivergence(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0) where {T}
     @assert order >= 1 "Order must be 1 or greater."       

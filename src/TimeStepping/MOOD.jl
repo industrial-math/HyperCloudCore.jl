@@ -8,7 +8,7 @@ export MOODu1, MOODu2, MOODu3, MOODk, OnlyMOOD, MOODPAD, EPD0, EPD1, EPD2, Stric
 
 `Force_N` is the number of hops to which neighbours of a dropped particle are forced down to its
 order. There is no recalculation depth: the stepper derives the recompute set from
-`_order_reach(interp, strategy)` (see below).
+`order_reach(interp, strategy)` (see below).
 
 Strategies differ in how the interface degrees of an edge `(i, j)` are resolved
 (`_get_interface_orders`):
@@ -89,7 +89,7 @@ end
 # (the level of a particle for the diagnostics of the lowered edges, see MOODDiagnostics.jl)
 @inline _edge_level(::EPD2, pg, i) = _nb_min_order(pg, i)
 
-# Locality (`_order_reach`), CFL degree (`_divergence_degree`) and cached-gradient access
+# Locality (`order_reach`), CFL degree (`divergence_degree`) and cached-gradient access
 # (`has_cached_gradients`, `cached_gradients`) have generic defaults in API.jl; the scheme-specific
 # overrides live next to the scheme (MUSCL block at the end of MUSCL.jl), so this file loads first.
 
@@ -264,7 +264,7 @@ end
 
     # The curvature override needs cached gradients with a degree-2 reconstruction, i.e. a scheme
     # that caches them (trait) at consistency order ≥ 3. Otherwise behave like MOODu1.
-    if !has_cached_gradients(g) || _extract_order(g) < 3 || pg.core.particle_orders[p_idx] < 3
+    if !has_cached_gradients(g) || scheme_order(g) < 3 || pg.core.particle_orders[p_idx] < 3
         return true, _u2_note_all(ev, violating, MOOD_DMP | MOOD_NO_TOLERANCE | MOOD_EXTREMUM_OFF, newRho, minU, maxU, rho_i, δ)
     end
     flagged = false

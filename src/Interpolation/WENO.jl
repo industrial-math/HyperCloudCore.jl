@@ -27,7 +27,7 @@ Computes the divergence of the flux at particle `i`. The execution follows these
 - Computes smoothness indicators for both the central and directional stencils from the first derivatives of their fits, `IS = Σ_d (∂_d u)² Δx²` (the higher-degree coefficients do not enter).
 - Calculates non-linear weights to heavily penalize stencils crossing discontinuities.
 - Blends the central and directional interpolations using these weights to form the final stable divergence computation.
-- Scalar equations only (`M == 1`); the advection speed is taken per direction from `velocity(eq, U, d)`.
+- Scalar equations only (`M == 1`); the advection speed is taken per direction from [`wave_speed`](@ref)`(eq, U, d)`.
 
 # Fields
 - `interpolators`: Pre-allocated tuple of `Interpolator` instances ranging up to `MAX_ORDER` to support dynamic order degradation.
@@ -38,7 +38,7 @@ end
 
 @inline update_size!(::WENO, ::Int) = nothing
 @inline update_content!(::WENO, args...) = nothing
-@inline _extract_order(::WENO{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
+@inline scheme_order(::WENO{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
 
 function WENO(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0) where {T}
     @assert order >= 2 "WENO requires order >= 2 (the smoothness indicators are built from the gradients of the one-sided fits)."
@@ -58,7 +58,7 @@ function (weno::WENO{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS})(
 ) where {D, M, T, MAX_ORDER, DIV_ORDER, INTERPS}
 
     # Scalar advection speed per spatial direction (WENO is a scalar scheme, see constructor)
-    vel = SVector{D, T}(ntuple(d -> velocity(eq, f_i, d)[1, 1], Val(D)))
+    vel = SVector{D, T}(ntuple(d -> wave_speed(eq, f_i, d), Val(D)))
     dist_all = get_distances(pg)
     w_all = get_weights(pg)
     df = neighbour_differences(U, pg, f_i)

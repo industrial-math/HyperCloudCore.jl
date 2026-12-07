@@ -14,13 +14,14 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 |---|---|---|
 | `flux(eq, U) -> Flux{D,M,T}` | always | all schemes |
 | `max_eigenvalue(eq, U, d) -> T` | always | Rusanov flux, CFL estimate |
-| `velocity(eq, U, d) -> SMatrix{M,M,T}` | for Upwind (Tiwari, Praveen), WENO, `UpwindFlux` | advection speed / Jacobian |
+| `wave_speed(eq, U, d) -> T` | for Upwind (Tiwari, Praveen), WENO, `UpwindFlux` (scalar equations, `M = 1`) | the signed speed `∂F_d/∂U` (replaces the deprecated `velocity`) |
 | `fluid_velocity(eq, U) -> Space{D,T}` | for Lagrangian movers | `LagrangianMover`, `ScaledLagrangianMover` |
 | `max_eigenvalue(eq, U, d, shift) -> T` | optional | exact relative wave speed on moving grids |
 | `is_admissible(eq, U) -> Bool` | optional | MOOD's physical admissibility detection (default: all components finite) |
 | `nonadvective_rate(eq, U, G) -> State` | optional | what the equation does to a state besides transporting it: the tolerance of `MOODu3` (default: zero) |
 | `state_scale(eq, U) -> State` | optional | the scale of each component: the cap of that tolerance, what `MOODu3` takes for a jump or for noise (default: `abs.(U)`) |
-| `specific_entropy(eq, U) -> Real`, `entropy_density(eq, U) -> Real`, `has_entropy(eq)` | optional | the specific entropy of a state (`MOODsmin`) and its entropy per volume (`MOODsprod`, the indicator of eMOOD) |
+| `specific_entropy(eq, U) -> Real`, `has_specific_entropy(eq)` | optional | the specific entropy of a state, the quantity of a minimum principle (`MOODsmin`) |
+| `entropy_density(eq, U) -> Real`, `has_entropy_density(eq)` | optional | a convex entropy per volume (`MOODsprod`, the indicator of eMOOD) |
 | `shock_sensor(eq, U, G) -> (div u, Σ_d \|∂_d p\| / p)`, `has_shock_sensor(eq)` | optional | the divergence of the velocity and the normalised pressure gradient, for `ShockOnly` (the detection of GP-MOOD) |
 | `stress_moments_type(eq)`, `stress_moments(eq, U) -> SVector`, `wall_traction(eq, m, wall) -> Space` | optional | the load of the fluid on a free body (`free_body`): moments of the state that are linear in it, and the force per area on a wall from them (`p n`; the momentum flux in the wall's frame for a kinetic model). Block states: `block_stress_moments(eq, Y, N, nb, p)` |
 | `prim2cons`, `cons2prim` | optional | conversions (identity by default) |
@@ -41,11 +42,13 @@ Write PDE-dependent code against these methods rather than against fields of `eq
 | Method | Required | Purpose |
 |---|---|---|
 | `(interp)(eq, i, f_i, nb_slice, pg, U, ib, strategy::MOODStrategy) -> State` | always | $\nabla\cdot F$ at particle `i` |
-| `_extract_order(interp) -> Int` | always | maximum consistency order |
+| `scheme_order(interp) -> Int` | always | maximum consistency order (replaces the deprecated `_extract_order`) |
 | `update_size!(interp, N)` | always (may be a no-op) | grow internal per-particle buffers |
 | `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` | optional | pre-gather pass (e.g. cache gradients) |
-| `_divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order) |
-| `_order_reach(interp, strategy) -> Int` | optional | hops over which fluxes depend on neighbours' orders (default 0) |
+| `prepare_geometry!(interp, pg)` | optional | refresh geometry-dependent caches before a right-hand side (default: no-op) |
+| `uses_slot_buffers(interp) -> Bool` | optional | `false` if the scheme never writes the per-slot flux buffers (default `true`) |
+| `divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order; replaces `_divergence_degree`) |
+| `order_reach(interp, strategy) -> Int` | optional | hops over which fluxes depend on neighbours' orders (default 0; replaces `_order_reach`) |
 | `has_cached_gradients(interp)`, `cached_gradients(interp)` | optional | enables `MOODu2`'s curvature test and the tolerance of `MOODu3`; the second differences of `MOODu3` and `MOODk` are taken against the linear reconstruction |
 
 Inside the functor:
@@ -53,7 +56,7 @@ Inside the functor:
 - Read the particle's order from `pg.core.particle_orders[i]` (the consistency order) and lower it locally if the neighbourhood is too small.
 - `U` is the stage state vector (`f_i == U[i]`). Neighbour states are `neighbour_states(U, pg)[k]` and the differences to `f_i` are `neighbour_differences(U, pg, f_i)[k]` for a slot `k ∈ nb_slice`; `pg.neighbor.indices[k]` is the neighbour's particle index.
 - Write per-neighbour scratch only to slots `k ∈ nb_slice` of `ib` (`ib.df_flux`, `ib.df_scratch`, `ib.mask`; they are disjoint between particles, which makes the passes thread-safe).
-- If the scheme caches per-particle data in `update_content!`, `_order_reach` must cover how far that data is read: MUSCL reads neighbours' gradients, so its reach is at least 1.
+- If the scheme caches per-particle data in `update_content!`, `order_reach` must cover how far that data is read: MUSCL reads neighbours' gradients, so its reach is at least 1.
 
 Define the optional hooks **after** the scheme's type, next to the scheme; the time-stepping files only refer to the abstract type.
 
@@ -72,4 +75,14 @@ See [Multi-Dimensional Optimal Order Detection (MOOD)](@ref) for the signatures 
 ```@autodocs
 Modules = [HyperCloudCore]
 Pages   = ["API.jl"]
+```
+
+## Deprecated
+
+These names still work for one release: each forwards to its replacement with a deprecation warning, and an equation or
+a scheme that still implements the old hook keeps working (the stepper warns when it is built).
+
+```@autodocs
+Modules = [HyperCloudCore]
+Pages   = ["Deprecated.jl"]
 ```

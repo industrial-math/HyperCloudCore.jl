@@ -63,7 +63,7 @@ Base type dictating how polynomial order degradation cascades through the spatia
   `j` is lowered to given the particles that dropped (`triggered`) and the post-decrement `snapshot`
   of the orders (a kernel body: per-particle reads only). Defaults to `snapshot[j]`; strategies that
   force also return `true` from `forces_neighbours(strategy)`.
-- `_order_reach(interp, strategy)` on the interpolator side declares how far (hops) fluxes depend
+- `order_reach(interp, strategy)` on the interpolator side declares how far (hops) fluxes depend
   on neighbours' orders, so the stepper can recompute only `C ⊕ reach`.
 """
 abstract type MOODStrategy end
@@ -121,10 +121,10 @@ Central component for executing spatial reconstruction and computing the flux di
   `neighbour_states(U, pg)[k]` / `neighbour_differences(U, pg, f_i)[k]` for a slot `k` of `nb_slice`, and
   `ib` holds the per-slot scratch (`df_flux`, `df_scratch`, `mask`). (Note: The return value is typically scaled by 2.0 depending on the internal integration rules).
 - Must implement `update_size!(interp, N_particles)` for memory allocation.
-- Must implement `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` for the pre-pass (e.g., caching gradients).
-- Must implement `@inline _extract_order(interp) -> Int`: the maximum **consistency order**. Every
+- Optional: `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` for the pre-pass (e.g., caching gradients; default: no-op).
+- Must implement `@inline scheme_order(interp) -> Int`: the maximum **consistency order**. Every
   scheme reads `pg.core.particle_orders` in this convention (MUSCL: reconstruction degree = order − 1).
-- Optional: `prepare_geometry!(interp, pg)` (refresh geometry-dependent caches), `uses_slot_buffers(interp)` (`false` if the per-slot flux buffers are never used), `_divergence_degree(interp)`, `_order_reach(interp, strategy)` (see `API.jl`); on moving grids the interpolator receives the PDE wrapped in an `ALEFrame`.
+- Optional: `prepare_geometry!(interp, pg)` (refresh geometry-dependent caches), `uses_slot_buffers(interp)` (`false` if the per-slot flux buffers are never used), `divergence_degree(interp)`, `order_reach(interp, strategy)` (see `API.jl`); on moving grids the interpolator receives the PDE wrapped in an `ALEFrame`.
 """
 abstract type DivergenceInterpolator end
 
@@ -137,9 +137,10 @@ Defines the spatial dimensions `D`, number of equations `M` and numeric type `T`
 # API Requirements
 - `flux(eq::HyperbolicPDE, U::State)`: Returns the analytical `Flux{D, M, T}`.
 - `max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int)`: Returns the maximum local wave speed in dimension `d`.
-- `velocity(eq::HyperbolicPDE, U::State, d::Int)`: Returns the `M x M` Jacobian/Velocity matrix.
 # Optional API
 - `prim2cons(eq, U)` / `cons2prim(eq, U)`: Conversion utilities between state representations.
+- `wave_speed(eq, U, d)`: the signed characteristic speed of a scalar equation (`M = 1`), for the upwind schemes,
+  WENO and `UpwindFlux`. The other optional hooks are listed in `API.jl` and on the docs page of the API.
 """
 abstract type HyperbolicPDE{D, M, T} end
 

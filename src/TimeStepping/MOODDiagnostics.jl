@@ -137,8 +137,7 @@ Recorded at the end of every step, per particle, from the orders the step ends w
 the order of the scheme (`dropped_steps`), whether any of its edges ran below it (`lowered_steps`) and the share of
 its edges that did (`lowered_edges`, summed over the steps). The order of an edge is what the strategy makes of the
 orders of its particles: the smaller one, or with `EPD2` the minimum over both neighbourhoods, so that a drop lowers
-edges two hops away that the particle orders do not show. (With `reset_orders_per_stage` the orders at the end of
-the step are those of its last checkpoint.)
+edges two hops away that the particle orders do not show.
 
 `steps` and `checks` count the steps and the flag passes since the reset. The accumulators are per particle index: a
 change of the particle count resets them, and a run that reorders or adapts its particles should reset them after

@@ -16,7 +16,7 @@
     @testset "PDE" begin
         @test_throws ErrorException flux(eq, u)
         @test_throws ErrorException max_eigenvalue(eq, u, 1)
-        @test_throws ErrorException velocity(eq, u, 1)
+        @test_throws ErrorException wave_speed(eq, u, 1)
         @test_throws ErrorException fluid_velocity(eq, u)
         @test prim2cons(eq, u) == u
         @test cons2prim(eq, u) == u
@@ -35,14 +35,50 @@
     @testset "Interpolator defaults" begin
         g = DummyInterpolator()
         @test_throws ErrorException update_size!(g, 100)
-        @test_throws ErrorException _extract_order(g)
+        @test_throws ErrorException scheme_order(g)
         @test update_content!(g, 1, u, 1:5, nothing, nothing) === nothing
-        @test _order_reach(g, EPD1()) == 0
+        @test order_reach(g, EPD1()) == 0
         @test has_cached_gradients(g) == false
     end
 
     @testset "TimeStepper default" begin
         @test_throws ErrorException update_size!(DummyTimeStepper(), 100, 50)
+    end
+
+    # (an equation, a block equation and a scheme that implement the hooks under their deprecated names)
+    struct _OldSpeedEq <: HyperbolicPDE{1, 1, Float64} end
+    HyperCloudCore.velocity(::_OldSpeedEq, U::State, d::Int) = SMatrix{1, 1}(3.0)
+    struct _OldBlockSpeedEq <: HyperbolicPDE{1, 1, Float64} end
+    HyperCloudCore.block_velocity(::_OldBlockSpeedEq, U::State, d::Int, b::Int) = SMatrix{1, 1}(Float64(b))
+    struct _OldEntropyEq end
+    HyperCloudCore.has_entropy(::_OldEntropyEq) = true
+    struct _OldOrderScheme <: DivergenceInterpolator end
+    HyperCloudCore._extract_order(::_OldOrderScheme) = 3
+    HyperCloudCore._divergence_degree(::_OldOrderScheme) = 2
+    HyperCloudCore._order_reach(::_OldOrderScheme, ::EPD1) = 1
+
+    @testset "Deprecated names: the old hooks keep working, the old names forward" begin
+        u = State{1, Float64}(1.0)
+        @test wave_speed(_OldSpeedEq(), u, 1) == 3.0                                  # (falls back on `velocity`)
+        @test wave_speed(ALEFrame(_OldSpeedEq(), Space{1, Float64}(0.5)), u, 1) == 2.5
+        @test block_wave_speed(_OldSpeedEq(), u, 1, 2) == 3.0 && wave_speed(BlockOf(Burgers(), 1), u, 1) == 1.0
+        @test wave_speed(BlockOf(_OldBlockSpeedEq(), 4), u, 1) == 4.0                 # (falls back on `block_velocity`)
+        @test (@test_deprecated velocity(Burgers(), State{1, Float64}(-2.0), 1)) == SMatrix{1, 1}(-2.0)
+        @test_throws ErrorException velocity(IsothermalEuler(1.0), State{2, Float64}(1.0, 0.0), 1)   # (a system: no speed)
+        @test has_specific_entropy(_OldEntropyEq()) && has_entropy_density(_OldEntropyEq())
+        @test (@test_deprecated has_entropy(IsothermalEuler(1.0))) && !(@test_deprecated has_entropy(Burgers()))
+        g = _OldOrderScheme()
+        @test scheme_order(g) == 3 && divergence_degree(g) == 2 && order_reach(g, EPD1()) == 1 && order_reach(g, EPD2()) == 0
+        m = MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux())
+        @test (@test_deprecated _extract_order(m)) == scheme_order(m) == 3
+        @test (@test_deprecated _divergence_degree(m)) == divergence_degree(m) == 3
+        @test (@test_deprecated _order_reach(m, EPD2())) == order_reach(m, EPD2()) == 2
+        @test_throws ErrorException _extract_order(DummyInterpolator())
+        # the stepper warns about the old hooks when it is built (the fallbacks run inside kernels, which cannot)
+        @test_deprecated HyperCloudCore._warn_deprecated_hooks(_OldSpeedEq(), m, EPD1())
+        @test_deprecated HyperCloudCore._warn_deprecated_hooks(BlockOf(_OldBlockSpeedEq(), 1), m, EPD1())
+        @test_deprecated HyperCloudCore._warn_deprecated_hooks(IsothermalEuler(1.0), g, EPD1())
+        @test_logs HyperCloudCore._warn_deprecated_hooks(Burgers(), m, EPD1())       # (nothing for the current names)
     end
 end
 
@@ -594,9 +630,9 @@ end
     HyperCloudCore.update_size!(w::NoCacheMUSCL, N::Int) = update_size!(w.inner, N)
     HyperCloudCore.update_content!(w::NoCacheMUSCL, args...) = update_content!(w.inner, args...)
     (w::NoCacheMUSCL)(args...) = w.inner(args...)
-    HyperCloudCore._extract_order(w::NoCacheMUSCL) = _extract_order(w.inner)
-    HyperCloudCore._divergence_degree(w::NoCacheMUSCL) = _divergence_degree(w.inner)
-    HyperCloudCore._order_reach(w::NoCacheMUSCL, s::MOODStrategy) = _order_reach(w.inner, s)
+    HyperCloudCore.scheme_order(w::NoCacheMUSCL) = scheme_order(w.inner)
+    HyperCloudCore.divergence_degree(w::NoCacheMUSCL) = divergence_degree(w.inner)
+    HyperCloudCore.order_reach(w::NoCacheMUSCL, s::MOODStrategy) = order_reach(w.inner, s)
     HyperCloudCore.has_cached_gradients(w::NoCacheMUSCL) = has_cached_gradients(w.inner)
     HyperCloudCore.cached_gradients(w::NoCacheMUSCL) = HyperCloudCore.cached_gradients(w.inner)
 
@@ -1624,12 +1660,12 @@ end
     end
 
     @testset "Order reach" begin
-        @test _order_reach(interp, EPD0()) == 1
-        @test _order_reach(interp, EPD1()) == 1
-        @test _order_reach(interp, EPD2()) == 2
-        @test _order_reach(CentralDivergence(Float64, 1, 1, 2), EPD2()) == 0
-        @test _divergence_degree(interp) == 3                       # MUSCL3: the divergence is fitted with degree 3
-        @test _divergence_degree(CentralDivergence(Float64, 1, 1, 2)) == 2
+        @test order_reach(interp, EPD0()) == 1
+        @test order_reach(interp, EPD1()) == 1
+        @test order_reach(interp, EPD2()) == 2
+        @test order_reach(CentralDivergence(Float64, 1, 1, 2), EPD2()) == 0
+        @test divergence_degree(interp) == 3                       # MUSCL3: the divergence is fitted with degree 3
+        @test divergence_degree(CentralDivergence(Float64, 1, 1, 2)) == 2
     end
 
     @testset "Mask expansion" begin
@@ -2433,10 +2469,15 @@ end
 struct _EntropyTestEq end
 HyperCloudCore.specific_entropy(::_EntropyTestEq, U::State) = U[1]
 HyperCloudCore.entropy_density(::_EntropyTestEq, U::State) = U[1]
-HyperCloudCore.has_entropy(::_EntropyTestEq) = true
+HyperCloudCore.has_specific_entropy(::_EntropyTestEq) = true
+HyperCloudCore.has_entropy_density(::_EntropyTestEq) = true
 HyperCloudCore.shock_sensor(::_EntropyTestEq, U::State, G) = (G[1][1], abs(G[1][2]))
 HyperCloudCore.has_shock_sensor(::_EntropyTestEq) = true
 HyperCloudCore.cons2prim(::_EntropyTestEq, U::State{2, T}) where {T} = State{2, T}(U[1], U[2] - U[1])
+# A scalar law with an entropy density (u² / 2) and no specific entropy
+struct _DensityOnlyEq <: HyperbolicPDE{1, 1, Float64} end
+HyperCloudCore.entropy_density(::_DensityOnlyEq, U::State) = U[1]^2 / 2
+HyperCloudCore.has_entropy_density(::_DensityOnlyEq) = true
 # An implicit source that lets the state grow where it is large (new maxima without any transport)
 struct _GrowthSource <: AbstractImplicitSourceTerm; λ::Float64; end
 HyperCloudCore.evaluate_source(s::_GrowthSource, U, i::Int, pg, t::Real) = s.λ * U .* U
@@ -2737,7 +2778,12 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         for crit in (MOODsmin(), MOODsprod(1.0), BeforeImplicit(MOODsmin()))
             @test_throws ArgumentError GeneralRKTimeStepper(adv, m1(2), MOOD(EPD1(), crit), RK2_SSP_Tableau(Float64))
         end
-        @test !has_entropy(adv) && !has_shock_sensor(adv) && has_entropy(IsothermalEuler(1.0)) && has_shock_sensor(IsothermalEuler(1.0))
+        @test !has_specific_entropy(adv) && !has_entropy_density(adv) && !has_shock_sensor(adv)
+        @test has_specific_entropy(IsothermalEuler(1.0)) && has_entropy_density(IsothermalEuler(1.0)) && has_shock_sensor(IsothermalEuler(1.0))
+        # each criterion asks for its own hook: a scalar law with a convex entropy (u² / 2) but no specific entropy
+        # runs MOODsprod and is refused MOODsmin
+        @test GeneralRKTimeStepper(_DensityOnlyEq(), m1(2), MOOD(EPD1(), MOODsprod(1.0)), RK2_SSP_Tableau(Float64)) isa GeneralRKTimeStepper
+        @test_throws ArgumentError GeneralRKTimeStepper(_DensityOnlyEq(), m1(2), MOOD(EPD1(), MOODsmin()), RK2_SSP_Tableau(Float64))
         @test_throws ArgumentError specific_entropy(adv, State{1, Float64}(1.0))
         @test_throws ArgumentError entropy_density(adv, State{1, Float64}(1.0))
         @test_throws ArgumentError shock_sensor(adv, State{1, Float64}(1.0), nothing)

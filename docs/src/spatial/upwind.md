@@ -26,7 +26,7 @@ UpwindDivergence(T, D, M, order, alg::Symbol, flux::NumericalFluxFunction; div_o
 
 See [Numerical Flux Functions](@ref) for the factor 2. The divergence is zero if the particle has fewer than $D + 1$ neighbours (the degree-1 divergence fit has an intercept: $D + 1$ unknowns).
 
-**Tiwari.** For each direction $d$, the stencil is restricted to upwind neighbours, $v_d\, x_{ij,d} \le 0$ with $v_d = {\tt velocity}(eq, U_i, d)$, and
+**Tiwari.** For each direction $d$, the stencil is restricted to upwind neighbours, $v_d\, x_{ij,d} \le 0$ with $v_d = {\tt wave\_speed}(eq, U_i, d)$, and
 
 ```math
 \nabla\cdot F_i \approx \sum_d v_d\, \big(\partial_d u\big)_{\text{upwind}} .

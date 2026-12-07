@@ -36,7 +36,7 @@
 # - `Weight`: `name`, `range`, `alpha`
 # - `Flux`: `name`;  `Limiter`: `name`, `mode`;  `MOOD`: `criterion`, `strategy`, `delta_relax`
 # - `Scheme`: `name`, `order`, `MLS_order`, `upwind_alg_nd`
-# - `Time`: `stepper`, `reset_orders_per_stage`, `full_search_per_stage`
+# - `Time`: `stepper`, `full_search_per_stage`, `mood_substeps`
 # - `Adapt`: `enabled`, `max_gap`, `min_gap`, `clearance`, `samples_per_dx`, `exclude_reduced_order`
 #
 export real_type, storage_type

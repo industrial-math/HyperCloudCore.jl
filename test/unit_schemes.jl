@@ -270,6 +270,8 @@ end
                             :ExplicitSources => (), :ImplicitSources => ())
     @test build_timestepper(ctx).substep_ratio ≈ 1 atol = 1e-9
     @test build_timestepper(ctx; time_conf = Dict{Symbol, Any}(:mood_substeps => false)).substep_ratio == 0
+    # the removed `reset_orders_per_stage` is refused, not ignored
+    @test_throws ArgumentError build_timestepper(ctx; time_conf = Dict{Symbol, Any}(:reset_orders_per_stage => true))
     # The reference of a check: the state an Euler substep starts from (SSP), else the step start Uⁿ (the stages of
     # ARS(2,3,3) are at 0, 0.79 Δt, 0.21 Δt: its third stage was checked against the bounds of the later second one)
     interp3 = MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux())
@@ -550,7 +552,7 @@ end
     # took the Jacobian at u_L, off by half), the Jacobian only where the secant has lost its digits
     struct TinyBurgers <: HyperbolicPDE{1, 1, Float64} end
     HyperCloudCore.flux(::TinyBurgers, U::State{1, Float64}) = Flux{1, 1, Float64}((State{1, Float64}(U[1]^2 / 2),))
-    HyperCloudCore.velocity(::TinyBurgers, U::State{1, Float64}, d::Int) = SMatrix{1, 1, Float64}(U[1])
+    HyperCloudCore.wave_speed(::TinyBurgers, U::State{1, Float64}, d::Int) = U[1]
     eqb = TinyBurgers()
     upw(uL, uR) = begin
         fL = Flux{1, 1, Float64}((State{1, Float64}(uL),)); fR = Flux{1, 1, Float64}((State{1, Float64}(uR),))
@@ -562,7 +564,7 @@ end
     # 1e-10 apart near 1 are below √ε |u|: Jacobian (s = 7); 1e-6 apart: secant (s = 1)
     struct TwoSpeeds <: HyperbolicPDE{1, 1, Float64} end
     HyperCloudCore.flux(::TwoSpeeds, U::State{1, Float64}) = Flux{1, 1, Float64}((U,))
-    HyperCloudCore.velocity(::TwoSpeeds, U::State{1, Float64}, d::Int) = SMatrix{1, 1, Float64}(7.0)
+    HyperCloudCore.wave_speed(::TwoSpeeds, U::State{1, Float64}, d::Int) = 7.0
     upw2(uL, uR) = (fL = Flux{1, 1, Float64}((State{1, Float64}(uL),)); fR = Flux{1, 1, Float64}((State{1, Float64}(uR),));
                     UpwindFlux()(fL, fR, fL, fR, TwoSpeeds())[1][1])
     @test upw2(1.0, 1.0 + 1e-10) ≈ (2 + 1e-10) / 2 - 7 * 1e-10 / 2 rtol = 1e-15
@@ -652,7 +654,7 @@ end
     struct PositiveAdvection <: HyperbolicPDE{1, 1, Float64} end
     HyperCloudCore.flux(::PositiveAdvection, U::State{1, Float64}) = Flux{1, 1, Float64}((U,))
     HyperCloudCore.max_eigenvalue(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
-    HyperCloudCore.velocity(::PositiveAdvection, U::State{1, Float64}, d::Int) = SMatrix{1, 1, Float64}(1.0)
+    HyperCloudCore.wave_speed(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
     HyperCloudCore.prim2cons(::PositiveAdvection, U::State) = U
     HyperCloudCore.cons2prim(::PositiveAdvection, U::State) = U
     HyperCloudCore.is_admissible(::PositiveAdvection, U::State{1, Float64}) = U[1] >= 0
@@ -821,7 +823,7 @@ end
         ale = ALEFrame(eq, Space{1, Float64}(c))                   # frame moving with the flow
         @test flux(ale, u)[1][1] == 0.0
         @test max_eigenvalue(ale, u, 1) == 0.0
-        @test velocity(ale, u, 1)[1, 1] == 0.0
+        @test wave_speed(ale, u, 1) == 0.0
         ale2 = ALEFrame(eq, Space{1, Float64}(-c))
         @test flux(ale2, u)[1][1] ≈ 2c * 0.8
         @test max_eigenvalue(ale2, u, 1) ≈ 2c
