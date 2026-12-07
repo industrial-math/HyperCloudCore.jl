@@ -161,19 +161,6 @@ MOOD(criterion::MOODCriterion) = MOOD(EPD1(), criterion)
     return minU, maxU
 end
 
-@inline function findLocalExtremaAbs(c_i::State{M, T}, curve_idx::Int, nb_slice::OrdinalRange{Int, Int},
-                                     neighbor_indices::AbstractVector{Int}, grad_vec::AbstractVector) where {M, T}
-    mini = c_i; maxi = c_i
-    minAbs = abs.(c_i); maxAbs = minAbs
-    @inbounds for k in nb_slice
-        c_j = grad_vec[neighbor_indices[k]][curve_idx]
-        abs_cj = abs.(c_j)
-        mini = math_min.(mini, c_j);     maxi = math_max.(maxi, c_j)
-        minAbs = math_min.(minAbs, abs_cj); maxAbs = math_max.(maxAbs, abs_cj)
-    end
-    return mini, maxi, minAbs, maxAbs
-end
-
 # The checks of the criteria take an event `ev` (MOODDiagnostics.jl) and return `(flagged, ev)`. Without diagnostics
 # `ev` is `nothing`: `_note` returns `nothing`, and the check leaves at the first rejected component, as it always did.
 # With an event it goes through all components and notes every rejected one.
@@ -781,16 +768,24 @@ end
     return nothing
 end
 
-# Kernel body of the forcing pass: interior particles pull the order their triggered neighbours force.
-@inline function _mood_force!(j, strategy, pg, is_boundary, triggered, snapshot, orders, changed)
+# Kernel body of the forcing pass: interior particles pull the order their triggered neighbours force. A forced
+# particle dropped its order like a flagged one, so it is marked in the per-step diagnostic (`mood_flags`) and the
+# orders it lost are counted as decrements (`drops` of the diagnostics): the flags used to show the flagged particles
+# only (4 of the 12 particles a step left below the order of the scheme), the counter 8 of 24 decrements.
+# (`triggered_step`, `counters`: `nothing` leaves the one or the other out)
+@inline function _mood_force!(j, strategy, pg, is_boundary, triggered, snapshot, orders, changed, triggered_step, counters)
     is_boundary[j] && return nothing
     o = forced_order(strategy, j, pg, triggered, snapshot)
     if o < snapshot[j]
         orders[j]  = o
         changed[j] = true
+        _mark_forced!(triggered_step, j)
+        _count_drop!(counters, 1, j, snapshot[j] - o)
     end
     return nothing
 end
+@inline _mark_forced!(::Nothing, j) = nothing
+@inline _mark_forced!(triggered_step, j) = (@inbounds triggered_step[j] = true; nothing)
 
 # Kernel body of one hop of `expand_mask!`: a particle is marked if it or any neighbour was.
 @inline function _expand_body!(j, scratch, mask, nb_slices, nb_indices)
@@ -824,14 +819,16 @@ function expand_mask!(mask::AbstractVector{Bool}, scratch::AbstractVector{Bool},
 end
 
 """
-    force_neighbours!(strategy, pg, triggered, snapshot, orders, changed)
+    force_neighbours!(strategy, pg, triggered, snapshot, orders, changed, triggered_step = nothing, counters = nothing)
 
 Forcing pass of `detect_and_drop!`: lowers interior particles to `forced_order` from the `snapshot`
-and marks them in `changed`.
+and marks them in `changed`, and in `triggered_step` (the per-step mask behind `mood_flags`) if given; `counters`
+are the drop counters of the MOOD diagnostics (`nothing` without them), which count the orders a forced particle lost.
 """
-function force_neighbours!(strategy::MOODStrategy, pg::ParticleGrid, triggered, snapshot, orders, changed)
+function force_neighbours!(strategy::MOODStrategy, pg::ParticleGrid, triggered, snapshot, orders, changed,
+                           triggered_step = nothing, counters = nothing)
     foreach_particle(_mood_force!, get_backend(), pg.meta.N,
-        (strategy, pg, pg.core.is_boundary, triggered, snapshot, orders, changed))
+        (strategy, pg, pg.core.is_boundary, triggered, snapshot, orders, changed, triggered_step, counters))
     return nothing
 end
 
@@ -886,10 +883,11 @@ function _mood_drop_pass!(mood::MOOD, work::MOODWork, pg::ParticleGrid)
     N      = pg.meta.N
     orders = pg.core.particle_orders
     triggered, changed, snapshot = parent(work.triggered), parent(work.changed), parent(work.snapshot)
-    foreach_particle(_mood_drop!, get_backend(), N, (orders, triggered, changed, parent(work.triggered_step), _drop_counters(work.diagnostics)))
+    triggered_step, counters = parent(work.triggered_step), _drop_counters(work.diagnostics)
+    foreach_particle(_mood_drop!, get_backend(), N, (orders, triggered, changed, triggered_step, counters))
     any(view(changed, 1:N)) || return false
     forces_neighbours(mood.strategy) || return true
     copyto!(snapshot, 1, orders, 1, N)
-    force_neighbours!(mood.strategy, pg, triggered, snapshot, orders, changed)
+    force_neighbours!(mood.strategy, pg, triggered, snapshot, orders, changed, triggered_step, counters)
     return true
 end

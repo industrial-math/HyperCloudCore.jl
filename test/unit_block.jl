@@ -664,7 +664,8 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         pg_f, pg_b, bs, t = moving_runs(eq_f, eq_b, PrescribedMover((x, t) -> SVector(0.3 * sinpi(x[1]))))
         @test view(pg_b.core.positions, 1:60) == view(pg_f.core.positions, 1:60)      # the particles moved the same way
         @test maximum(abs(pg_b.core.positions[i][1] - pg_f.core.positions[i][1]) for i in 1:60) == 0.0
-        @test any(i -> pg_f.core.positions[i][1] != -1 + (i - 0.5) * 2 / 60, 1:60) || true     # (they did move: checked below)
+        x0 = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (2 / 60,), ExponentialWeightFunction(1.0, 2.5 * 2 / 60), 2).core.positions
+        @test maximum(abs(pg_f.core.positions[i][1] - x0[i][1]) for i in 1:60) > 1e-2              # (they did move)
         @test block_vs_full(bs, view(pg_f.rhos, 1:60)) < 1e-13
         @test view(pg_b.core.volumes, 1:60) == view(pg_f.core.volumes, 1:60)          # re-estimated the same way
         # a Lagrangian mover with one common speed: exact transport, every state constant, the cloud moves with the speed
@@ -1069,6 +1070,7 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test mood_diagnostics(ts_f0) === nothing && mood_diagnostics(ts_b0) === nothing
         @test states(bs0) == states(bs) && pg_f0.rhos[1:N] == pg_f.rhos[1:N]
         # a reset, and a change of the particle count (the entries belong to particle indices)
+        crb = copy(mood_component_rejections(db))                                      # (compared with the device kernels below)
         reset_mood_diagnostics!(ts_b)
         @test db.steps[] == 0 && db.checks[] == 0 && all(iszero, mood_diagnostic_fields(db).rejections) && all(iszero, mood_component_rejections(db))
         @test all(isnan, mood_diagnostic_fields(db).transport)
@@ -1081,7 +1083,7 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
             devk, _, ts_k, bsk, _, _ = mood_runs(eq_f, eq_b, mood, IMEX_ARS222_Tableau(Float64); imex...)
             fk = mood_diagnostic_fields(mood_diagnostics(ts_k))
             @test devk < 1e-12 && all(k -> same(fk[k], fb[k]), keys(fb))
-            @test mood_component_rejections(mood_diagnostics(ts_k)) == mood_component_rejections(df) || true   # (df was resized above)
+            @test mood_component_rejections(mood_diagnostics(ts_k)) == crb                # (the per-component counts as on Polyester)
         finally
             set_backend!(PolyesterBackend())
         end
@@ -1434,6 +1436,19 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test_throws ArgumentError split(eq2, [1:2, 3:4], () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(MeanRelaxation(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
         @test HyperCloudCore._overrides_block_admissible(g2) && !HyperCloudCore._overrides_block_admissible(eq2)
         @test_throws ArgumentError split(GuardedNoPartial(eq2), [1:2, 3:4], () -> grid(N, 2; periodic = true), box; mood)
+        # parts with other MOOD settings (the first part without MOOD skipped it on the others; mixed substep checks
+        # crashed the compiler) and a part without blocks (a later "step cannot be zero")
+        mkp(r, md; kw...) = (pg = grid(N, 2); BlockPart(pg, BlockTimeStepper(eq2, interp(2), md, (), RK3_SSP_Tableau(Float64); blocks = r, kw...),
+                                                         BlockState(eq2, pg; blocks = r)))
+        u1 = MOOD(EPD1(), MOODu1(1e-3))
+        @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, MOOD(NoMOOD())), mkp(3:4, u1)])
+        @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1; mood_substeps = false)])
+        @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:2, u1), mkp(3:4, u1)])
+        @test BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1)]) isa BlockDevices
+        # a reserved inner stepper (sized for one block) is refused when the block stepper is built
+        inner_r = GeneralRKTimeStepper(BlockOf(eq2, 1), interp(2), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        reserve!(grid(N, 2), inner_r; limit = 10^9)
+        @test_throws ArgumentError BlockTimeStepper(eq2, inner_r, ())
         # a stepper of a block range does not step on its own
         pt = first(parts2)
         @test_throws ArgumentError pt.ts(eq2, pt.pg, pt.bs, 0.0, dt)
@@ -1446,6 +1461,9 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         N  = 40
         bcp() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallProbe()), 2 => MirrorBC(WallProbe()))
         pg = block_pg_1d(N, 1; bc = bcp())
+        # the block pipeline accepts it without a reduction: its method takes the wall-point state (the check asked for
+        # the three-argument form only and refused it)
+        @test HyperCloudCore._check_block_bcs(block_pg_1d(N, 2; bc = bcp()), DiscreteTransport(Val(2), [(-1.0,), (1.0,), (-0.5,), (0.5,)])) === nothing
         for i in 1:pg.meta.N
             pg.rhos[i] = State{1, Float64}(field(pg.core.positions[i][1]))
         end

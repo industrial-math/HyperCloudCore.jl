@@ -641,7 +641,8 @@ end
     BlockTimeStepper(eq, inner::GeneralRKTimeStepper, sources::Tuple; blocks_per_launch = :auto)
 
 The block stepper around an existing standard stepper for `W` components (built for `BlockOf(eq, 1)`, e.g. by
-`build_timestepper`: all of its options, the memory reservation included); `inner` must carry no sources of its own.
+`build_timestepper`: all of its options but the memory reservation, which the block stepper takes itself); `inner` must
+carry no sources of its own.
 `blocks_per_launch`: how many blocks a launch of the passes with per-particle scratch covers (see the type): `:auto`
 (`256 ÷ W`, at least 1), `0` (all) or a positive number.
 """
@@ -654,6 +655,10 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, inner::GeneralRKTimeSteppe
         throw(ArgumentError("BlockTimeStepper: the inner stepper must be built for BlockOf(eq, 1) of this equation"))
     (isempty(inner.explicit_sources) && isempty(inner.implicit_sources)) ||
         throw(ArgumentError("BlockTimeStepper: the inner stepper must carry no sources; give block sources to the block stepper"))
+    # (a reservation of the inner stepper is sized for one block, the block stepper needs its buffers for all of them:
+    # the first step failed with a CapacityError)
+    inner.rho_n.fixed && throw(ArgumentError("BlockTimeStepper: the inner stepper has a memory reservation (`reserve!`); build " *
+                                             "it without one and reserve with the block stepper (`reserve!(pg, ts, …; limit)`)"))
     explicit_sts = filter(st -> !_is_implicit(st), sources)
     implicit_sts = filter(_is_implicit, sources)
     s = num_stages(inner.tableau)
@@ -778,9 +783,13 @@ end
 function _check_block_bcs(pg::ParticleGrid{D, W, T}, eq) where {D, W, T}
     for (tag, bc) in pg.geometry.bc_map
         (bc isa MirrorBC && bc.op !== nothing && wall_reduction_type(bc.op, eq) === nothing) || continue
-        hasmethod(bc.op, Tuple{typeof(BlockOf(eq, 1)), State{W, T}, WallPoint{D, T, D * D}}) && continue
+        # (an operator that takes the fit's value at the wall point is called with it, `op(eq, U, wall, U_wall)`)
+        args = uses_wall_state(bc.op) ? Tuple{typeof(BlockOf(eq, 1)), State{W, T}, WallPoint{D, T, D * D}, State{W, T}} :
+                                        Tuple{typeof(BlockOf(eq, 1)), State{W, T}, WallPoint{D, T, D * D}}
+        hasmethod(bc.op, args) && continue
+        sig = uses_wall_state(bc.op) ? "op(::BlockOf{…}, ::State{$W}, ::WallPoint, ::State{$W})" : "op(::BlockOf{…}, ::State{$W}, ::WallPoint)"
         throw(ArgumentError("BlockTimeStepper: the MirrorBC operator of tag $tag has no method for the block equation " *
-                            "(op(::BlockOf{…}, ::State{$W}, ::WallPoint)): on blocks it gets one block's state and " *
+                            "($sig): on blocks it gets one block's state and " *
                             "`BlockOf(eq, b)` (`w.eq`, `w.b`), or it reduces over the blocks (`wall_reduction_type`, " *
                             "`block_wall_reduce`, `block_wall_apply`)"))
     end

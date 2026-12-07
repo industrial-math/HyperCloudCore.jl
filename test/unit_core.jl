@@ -1542,6 +1542,19 @@ end
         @test all(==(3), orders) && !any(changed)
     end
 
+    @testset "Forced drops are marked for mood_flags and counted by the diagnostics" begin
+        p = 20
+        fill!(orders, 3); orders[p] = 1
+        triggered = zeros(Bool, N); triggered[p] = true
+        snapshot, changed = copy(orders), zeros(Bool, N)
+        tstep = zeros(Bool, N); tstep[p] = true               # (the drop pass marked p itself)
+        drops, floor_rej = zeros(Int32, N), zeros(Int32, N)
+        HyperCloudCore.force_neighbours!(StrictEPD0(), pg, triggered, snapshot, orders, changed, tstep, (drops, floor_rej))
+        nbs = [nb_i[k] for k in nb_r[p]]
+        @test all(tstep[j] for j in nbs) && count(tstep) == 1 + n_nb
+        @test all(drops[j] == 2 for j in nbs) && sum(drops) == 2n_nb && all(iszero, floor_rej)
+    end
+
     @testset "detect_and_drop! terminates at order 1" begin
         ts = GeneralRKTimeStepper(eq, interp, MOOD(EPD1(), OnlyMOOD()), RK3_SSP_Tableau(Float64))
         update_size!(ts, N, length(nb_i), false)
@@ -2630,6 +2643,35 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         k = build_mood(Dict{Symbol, Any}(:criterion => :K, :strategy => :EPD1, :delta_relax => 1e-4, :before_implicit => true), ctx).criterion
         @test k isa BeforeImplicit{<:MOODk}
     end
+end
+
+@testset "Movers and MOOD criteria in another float type than the grid's" begin
+    pg32 = make_pg_1d(20; T = Float32)
+    eq32 = LinearAdvection(((1.0,),), Float32)
+    U    = State{1, Float32}(1f0)
+    w = HyperCloudCore.grid_velocity(ScaledLagrangianMover(0.5), eq32, 1, U, pg32, 0f0)
+    @test w isa Space{1, Float32} && w[1] == 0.5f0
+    w = HyperCloudCore.grid_velocity(PrescribedMover((x, t) -> SVector(0.25)), eq32, 1, U, pg32, 0f0)
+    @test w isa Space{1, Float32} && w[1] == 0.25f0
+    @test HyperCloudCore.ALEFrame(eq32, SVector(0.25)).w === Space{1, Float32}(0.25f0)
+    # every float parameter of a criterion (and of the criterion it wraps) in the float type of the state, same values
+    function floats_ok(c32, c)
+        return all(fieldnames(typeof(c))) do f
+            a, b = getfield(c32, f), getfield(c, f)
+            a isa MOODCriterion ? floats_ok(a, b) : a isa AbstractFloat ? (a isa Float32 && a == Float32(b)) : a == b
+        end
+    end
+    for c in (MOODu1(1e-3), MOODu2(1e-3), MOODu3(1e-3), MOODk(1e-3), MOODNAD(), MOODsmin(), MOODsprod(0.5),
+              OnComponents(MOODu1(1e-3), 1), BeforeImplicit(MOODk(1e-3)), ShockOnly(MOODu2(1e-3)))
+        c32 = HyperCloudCore._criterion_precision(c, Float32)
+        @test nameof(typeof(c32)) === nameof(typeof(c)) && floats_ok(c32, c)
+    end
+    @test HyperCloudCore._criterion_precision(MOODu1(1f-3), Float32) === MOODu1(1f-3)
+    # the stepper converts when it is built (a Float64 criterion failed in the flag kernel of a Float32 run)
+    ts = GeneralRKTimeStepper(eq32, MUSCL(Float32, 1, 1, 3, NoLimiter(), RusanovFlux()), MOOD(StrictEPD0(), MOODNAD()),
+                              RK3_SSP_Tableau(Float32))
+    @test ts.mood.criterion isa MOODNAD{Float32} && ts.mood.strategy isa StrictEPD0
+    @test_throws ArgumentError OnComponents(MOODu1(1e-3), ())       # (it would never flag)
 end
 
 @testset "Time stepper (static grid)" begin

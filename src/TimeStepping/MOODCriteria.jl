@@ -116,6 +116,11 @@ was rejected.
 struct OnComponents{C <: MOODCriterion, N} <: MOODCriterion
     criterion::C
     components::NTuple{N, Int}
+    # (no components: the criterion would never flag, a silent switch-off)
+    function OnComponents(criterion::C, components::NTuple{N, Int}) where {C <: MOODCriterion, N}
+        N > 0 || throw(ArgumentError("OnComponents: no components selected (the criterion would never flag)"))
+        return new{C, N}(criterion, components)
+    end
 end
 OnComponents(criterion::MOODCriterion, component::Integer) = OnComponents(criterion, (Int(component),))
 OnComponents(criterion::MOODCriterion, components) = OnComponents(criterion, Tuple(Int.(collect(components))))
@@ -339,6 +344,28 @@ _check_aux(c::BeforeImplicit, work, U, pg::ParticleGrid, dt, parts) =
     (_check_aux(c.criterion, work, U, pg, dt, nothing), _implicit_parts(parts)...)
 _implicit_parts(::Nothing) = (nothing, nothing)
 _implicit_parts(parts::Tuple) = (map(parent, parts[1]), parts[2])
+
+# The criterion with its parameters in the float type `T` of the state, which the stepper converts to when it is built:
+# the checks take the parameters and the states in one float type, so a criterion in another one (`MOODu1(1e-3)` or
+# `MOODNAD()` with a Float32 equation; the builders convert already) failed in the flag kernel with a MethodError, and
+# `MOODsprod` with the message of the plain functor. A criterion in `T` comes back as it is, and so does one without
+# real parameters or of another package.
+_criterion_precision(c::MOODCriterion, ::Type{T}) where {T} = c
+_criterion_precision(c::MOODu1, ::Type{T}) where {T} = MOODu1{T}(c.d)
+_criterion_precision(c::MOODu2, ::Type{T}) where {T} = MOODu2{T}(c.d, c.plateau, c.ratio)
+_criterion_precision(c::MOODu3, ::Type{T}) where {T} = MOODu3{T}(c.d, c.tolerance, c.gate, c.ratio, c.smooth, c.jump, c.noise)
+_criterion_precision(c::MOODk, ::Type{T}) where {T} =
+    MOODk{T}(c.d, c.relative, c.relax, c.flat, c.ratio, c.smooth, c.rough, c.relative_wall)
+_criterion_precision(c::MOODNAD, ::Type{T}) where {T} = MOODNAD{T}(c.delta0, c.epsilon, c.epsilon2, c.primitive)
+_criterion_precision(c::MOODsmin, ::Type{T}) where {T} = MOODsmin{T}(c.tolerance)
+_criterion_precision(c::MOODsprod, ::Type{T}) where {T} = MOODsprod{T}(c.beta, c.second, c.scaling)
+_criterion_precision(c::OnComponents, ::Type{T}) where {T} = OnComponents(_criterion_precision(c.criterion, T), c.components)
+_criterion_precision(c::BeforeImplicit, ::Type{T}) where {T} = BeforeImplicit(_criterion_precision(c.criterion, T))
+_criterion_precision(c::ShockOnly, ::Type{T}) where {T} = ShockOnly(_criterion_precision(c.criterion, T), T(c.sigma_v), T(c.sigma_p))
+function _mood_precision(mood::MOOD, ::Type{T}) where {T}
+    c = _criterion_precision(mood.criterion, T)
+    return c === mood.criterion ? mood : MOOD(mood.strategy, c, mood.diagnostics)
+end
 
 # What a criterion needs of the equation and the scheme, checked when the stepper is built (inside a kernel there is no
 # way to say it)

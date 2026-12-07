@@ -57,8 +57,15 @@ Grid velocity of particle `p_idx` at the current stage (positions in `pg.core.po
 """
 @inline grid_velocity(::NoGridMover, eq, p_idx, U, pg::ParticleGrid{D, M, T}, t) where {D, M, T} = zero(Space{D, T})
 @inline grid_velocity(::LagrangianMover, eq, p_idx, U, pg, t) = fluid_velocity(eq, U)
-@inline grid_velocity(m::ScaledLagrangianMover, eq, p_idx, U, pg, t) = m.alpha * fluid_velocity(eq, U)
-@inline grid_velocity(m::PrescribedMover, eq, p_idx, U, pg, t) = m.velocity(pg.core.positions[p_idx], t)
+# The velocity comes back in the float type of the grid whatever the mover was built with: `ScaledLagrangianMover(0.5)`
+# or a `PrescribedMover` whose function returns Float64 values gave a Float64 velocity on a Float32 grid, which the ALE
+# frame of the particle refused inside the flux kernel (a MethodError). Nothing changes where the types agree.
+@inline function grid_velocity(m::ScaledLagrangianMover, eq, p_idx, U, pg, t)
+    u = fluid_velocity(eq, U)
+    return convert(eltype(u), m.alpha) * u
+end
+@inline grid_velocity(m::PrescribedMover, eq, p_idx, U, pg::ParticleGrid{D, M, T}, t) where {D, M, T} =
+    convert(Space{D, T}, m.velocity(pg.core.positions[p_idx], t))
 
 # -------------------------------------------------------------------------
 # ALE frame: the relative flux F − w_i ρ
@@ -76,6 +83,9 @@ struct ALEFrame{D, M, T, EQ <: HyperbolicPDE{D, M, T}} <: HyperbolicPDE{D, M, T}
     eq::EQ
     w::Space{D, T}
 end
+# (a frame velocity in another float type than the equation's, e.g. from a mover of another package: converted)
+@inline ALEFrame(eq::HyperbolicPDE{D, M, T}, w::StaticVector{D}) where {D, M, T} =
+    ALEFrame{D, M, T, typeof(eq)}(eq, convert(Space{D, T}, w))
 
 @inline function flux(a::ALEFrame{D, M, T}, U::State{M, T}) where {D, M, T}
     F = flux(a.eq, U)
@@ -157,8 +167,8 @@ end
 
 # The scheme's own volume rate of particle `i`, `K_V[i] = V_i div w` with `div w = 2 Σ_j c_ij ⋅ (w_ij − w_i)` (the factor 2
 # of the midpoint convention, as for the divergence), written by MUSCL's pair loop into the frame's `K_V`; the stepper
-# integrates it alongside the positions and remaps the content onto the re-estimated volumes at the end of the step
-# (`_content_remap!`). The frames without arrays (the stand-alone constructor) track nothing.
+# integrates it alongside the positions and keeps the integrated volumes at the end of the step (the content form, see
+# below). The frames without arrays (the stand-alone constructor) track nothing.
 @inline _store_volume_rate!(::HyperbolicPDE, i, acc) = nothing
 @inline function _store_volume_rate!(fr::LagrangianFrame{D, M, T, EQ, KV, VV}, i, acc) where {D, M, T, EQ, KV <: AbstractArray, VV <: AbstractArray}
     @inbounds fr.K_V[i] = 2 * acc * fr.V[i]

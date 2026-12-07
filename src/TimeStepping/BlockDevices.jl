@@ -110,6 +110,15 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         (pt.ts.inner.num_stages == p1.ts.inner.num_stages && pt.ts.inner.tableau == p1.ts.inner.tableau &&
          length(pt.ts.explicit_sources) == length(p1.ts.explicit_sources) && length(pt.ts.implicit_sources) == length(p1.ts.implicit_sources)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the tableau and the sources"))
+        isempty(pt.bs.blocks) && throw(ArgumentError("BlockDevices: a part holds no blocks ($(pt.bs.blocks))"))
+        # (the drop passes run per part and the flags are exchanged: parts with another criterion, strategy or check
+        # form gave a MOOD that was silently skipped on some parts, and mixed `mood_substeps` crashed the compiler)
+        (typeof(pt.ts.inner.mood) == typeof(p1.ts.inner.mood) && pt.ts.inner.mood == p1.ts.inner.mood &&
+         _checks_substeps(pt.ts.inner) == _checks_substeps(p1.ts.inner)) ||
+            throw(ArgumentError("BlockDevices: the parts' steppers must share the MOOD settings (criterion, strategy, `mood_substeps`)"))
+        # (the wall faces' closure sums over the blocks of one state: on a part it saw its own blocks as all of them)
+        _scheme_flux(pt.ts.inner.divergence_interpolator) isa WallFaces &&
+            throw(ArgumentError("BlockDevices: wall faces (`wall_faces`, conservative walls) are not available on a split state"))
         has_moving_pieces(pt.pg.geometry) && throw(ArgumentError("BlockDevices: moving boundary pieces are not supported on a split state"))
         mood_diagnostics(pt.ts) === nothing ||
             throw(ArgumentError("BlockDevices: the MOOD diagnostics are not available on a split state (build the steppers without `diagnostics`)"))
