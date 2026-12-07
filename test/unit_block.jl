@@ -1409,6 +1409,19 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test_throws ArgumentError split(eq2, [1:2, 3:4], () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(MeanRelaxation(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
         @test HyperCloudCore._overrides_block_admissible(g2) && !HyperCloudCore._overrides_block_admissible(eq2)
         @test_throws ArgumentError split(GuardedNoPartial(eq2), [1:2, 3:4], () -> grid(N, 2; periodic = true), box; mood)
+        # parts with other MOOD settings (the first part without MOOD skipped it on the others; mixed substep checks
+        # crashed the compiler) and a part without blocks (a later "step cannot be zero")
+        mkp(r, md; kw...) = (pg = grid(N, 2); BlockPart(pg, BlockTimeStepper(eq2, interp(2), md, (), RK3_SSP_Tableau(Float64); blocks = r, kw...),
+                                                         BlockState(eq2, pg; blocks = r)))
+        u1 = MOOD(EPD1(), MOODu1(1e-3))
+        @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, MOOD(NoMOOD())), mkp(3:4, u1)])
+        @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1; mood_substeps = false)])
+        @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:2, u1), mkp(3:4, u1)])
+        @test BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1)]) isa BlockDevices
+        # a reserved inner stepper (sized for one block) is refused when the block stepper is built
+        inner_r = GeneralRKTimeStepper(BlockOf(eq2, 1), interp(2), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        reserve!(grid(N, 2), inner_r; limit = 10^9)
+        @test_throws ArgumentError BlockTimeStepper(eq2, inner_r, ())
         # a stepper of a block range does not step on its own
         pt = first(parts2)
         @test_throws ArgumentError pt.ts(eq2, pt.pg, pt.bs, 0.0, dt)
@@ -1421,6 +1434,9 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         N  = 40
         bcp() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallProbe()), 2 => MirrorBC(WallProbe()))
         pg = block_pg_1d(N, 1; bc = bcp())
+        # the block pipeline accepts it without a reduction: its method takes the wall-point state (the check asked for
+        # the three-argument form only and refused it)
+        @test HyperCloudCore._check_block_bcs(block_pg_1d(N, 2; bc = bcp()), DiscreteTransport(Val(2), [(-1.0,), (1.0,), (-0.5,), (0.5,)])) === nothing
         for i in 1:pg.meta.N
             pg.rhos[i] = State{1, Float64}(field(pg.core.positions[i][1]))
         end

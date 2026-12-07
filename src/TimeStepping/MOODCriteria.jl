@@ -116,6 +116,11 @@ was rejected.
 struct OnComponents{C <: MOODCriterion, N} <: MOODCriterion
     criterion::C
     components::NTuple{N, Int}
+    # (no components: the criterion would never flag, a silent switch-off)
+    function OnComponents(criterion::C, components::NTuple{N, Int}) where {C <: MOODCriterion, N}
+        N > 0 || throw(ArgumentError("OnComponents: no components selected (the criterion would never flag)"))
+        return new{C, N}(criterion, components)
+    end
 end
 OnComponents(criterion::MOODCriterion, component::Integer) = OnComponents(criterion, (Int(component),))
 OnComponents(criterion::MOODCriterion, components) = OnComponents(criterion, Tuple(Int.(collect(components))))

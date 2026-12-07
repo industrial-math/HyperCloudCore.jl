@@ -625,7 +625,9 @@ end
     mood_checkpoint!(ts, eq, pg, i, dt, time)
 
 Forms the candidate for checkpoint `i` (`Y_i`, or the final state for `i == s+1`) and runs the
-stage-wise MOOD fixed point against `Y_{i-1}`. The grid geometry must still be that of stage
+stage-wise MOOD fixed point: with an explicit SSP tableau (and `mood_substeps`) it checks the forward Euler
+substep `W_{i-1} = Y_{i-1} + (Δt/C) K_E[i-1]` against the neighbourhood of `Y_{i-1}`, otherwise the candidate
+against that of the state of the step start `Uⁿ`. The grid geometry must still be that of stage
 `i-1` when this is called, because `K_E[i-1]` is recomputed here. Terminates because every
 iteration strictly lowers at least one order.
 """

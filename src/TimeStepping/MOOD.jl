@@ -161,19 +161,6 @@ MOOD(criterion::MOODCriterion) = MOOD(EPD1(), criterion)
     return minU, maxU
 end
 
-@inline function findLocalExtremaAbs(c_i::State{M, T}, curve_idx::Int, nb_slice::OrdinalRange{Int, Int},
-                                     neighbor_indices::AbstractVector{Int}, grad_vec::AbstractVector) where {M, T}
-    mini = c_i; maxi = c_i
-    minAbs = abs.(c_i); maxAbs = minAbs
-    @inbounds for k in nb_slice
-        c_j = grad_vec[neighbor_indices[k]][curve_idx]
-        abs_cj = abs.(c_j)
-        mini = math_min.(mini, c_j);     maxi = math_max.(maxi, c_j)
-        minAbs = math_min.(minAbs, abs_cj); maxAbs = math_max.(maxAbs, abs_cj)
-    end
-    return mini, maxi, minAbs, maxAbs
-end
-
 # The checks of the criteria take an event `ev` (MOODDiagnostics.jl) and return `(flagged, ev)`. Without diagnostics
 # `ev` is `nothing`: `_note` returns `nothing`, and the check leaves at the first rejected component, as it always did.
 # With an event it goes through all components and notes every rejected one.

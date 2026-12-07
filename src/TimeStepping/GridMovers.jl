@@ -167,8 +167,8 @@ end
 
 # The scheme's own volume rate of particle `i`, `K_V[i] = V_i div w` with `div w = 2 Σ_j c_ij ⋅ (w_ij − w_i)` (the factor 2
 # of the midpoint convention, as for the divergence), written by MUSCL's pair loop into the frame's `K_V`; the stepper
-# integrates it alongside the positions and remaps the content onto the re-estimated volumes at the end of the step
-# (`_content_remap!`). The frames without arrays (the stand-alone constructor) track nothing.
+# integrates it alongside the positions and keeps the integrated volumes at the end of the step (the content form, see
+# below). The frames without arrays (the stand-alone constructor) track nothing.
 @inline _store_volume_rate!(::HyperbolicPDE, i, acc) = nothing
 @inline function _store_volume_rate!(fr::LagrangianFrame{D, M, T, EQ, KV, VV}, i, acc) where {D, M, T, EQ, KV <: AbstractArray, VV <: AbstractArray}
     @inbounds fr.K_V[i] = 2 * acc * fr.V[i]
