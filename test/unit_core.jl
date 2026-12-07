@@ -20,7 +20,41 @@
         @test_throws ErrorException fluid_velocity(eq, u)
         @test prim2cons(eq, u) == u
         @test cons2prim(eq, u) == u
+    end
 
+    # The derived defaults: a scalar equation with only its signed speed, a linear diagonal transport with only its
+    # speeds, a block equation with only its block speeds, an equation with optional hooks but without the traits
+    struct _SpeedOnlyEq <: HyperbolicPDE{2, 1, Float64} end
+    HyperCloudCore.wave_speed(::_SpeedOnlyEq, U::State, d::Int) = d == 1 ? -2U[1] : U[1]
+    struct _SpeedsOnlyEq <: HyperbolicPDE{2, 3, Float64} end
+    HyperCloudCore.transport_speeds(::_SpeedsOnlyEq, d::Int) = d == 1 ? SVector(1.0, -3.0, 0.5) : SVector(0.0, 2.0, -1.0)
+    struct _BlockSpeedsEq <: HyperbolicPDE{1, 2, Float64} end
+    HyperCloudCore.num_blocks(::_BlockSpeedsEq) = 3
+    HyperCloudCore.block_transport_speeds(::_BlockSpeedsEq, d::Int, b::Int) = SVector(Float64(b), -Float64(b))
+    struct _BlockSpeedEq1 <: HyperbolicPDE{1, 1, Float64} end      # (blocks of one velocity: the scalar transport)
+    HyperCloudCore.num_blocks(::_BlockSpeedEq1) = 2
+    HyperCloudCore.block_transport_speeds(::_BlockSpeedEq1, d::Int, b::Int) = SVector(-Float64(b))
+    struct _HooksOnlyEq <: HyperbolicPDE{1, 2, Float64} end
+    HyperCloudCore.specific_entropy(::_HooksOnlyEq, U::State{2, Float64}) = U[1]
+    HyperCloudCore.shock_sensor(::_HooksOnlyEq, U::State{2, Float64}, G) = (0.0, 0.0)
+    HyperCloudCore.stress_moments(::_HooksOnlyEq, U::State{2, Float64}) = SVector(U[1], 2U[2], 0.0)
+
+    @testset "Derived defaults" begin
+        v = State{1, Float64}(0.5)
+        @test max_eigenvalue(_SpeedOnlyEq(), v, 1) == 1.0 && max_eigenvalue(_SpeedOnlyEq(), v, 2) == 0.5
+        @test fluid_velocity(_SpeedOnlyEq(), v) == Space{2, Float64}(-1.0, 0.5)
+        @test_throws ErrorException flux(_SpeedOnlyEq(), v)
+        w = State{3, Float64}(1.0, 2.0, 4.0)
+        @test flux(_SpeedsOnlyEq(), w) == Flux{2, 3, Float64}((State(1.0, -6.0, 2.0), State(0.0, 4.0, -4.0)))
+        @test max_eigenvalue(_SpeedsOnlyEq(), w, 1) == 3.0 && max_eigenvalue(_SpeedsOnlyEq(), w, 2, 1.0) == 2.0
+        @test_throws ErrorException fluid_velocity(_SpeedsOnlyEq(), w)
+        y = State{2, Float64}(1.0, 3.0)
+        @test block_flux(_BlockSpeedsEq(), y, 2) == Flux{1, 2, Float64}((State(2.0, -6.0),)) == flux(BlockOf(_BlockSpeedsEq(), 2), y)
+        @test block_flux(Burgers(), State{1, Float64}(2.0), 1) == flux(Burgers(), State{1, Float64}(2.0))   # (no speeds)
+        @test block_wave_speed(_BlockSpeedEq1(), v, 1, 2) == -2.0 == wave_speed(BlockOf(_BlockSpeedEq1(), 2), v, 1)
+        @test wave_speed(BlockOf(_BlockSpeedEq1(), 1), v, 1) == -1.0
+        @test has_specific_entropy(_HooksOnlyEq()) && !has_entropy_density(_HooksOnlyEq()) && has_shock_sensor(_HooksOnlyEq())
+        @test stress_moments_type(_HooksOnlyEq()) === SVector{3, Float64} && stress_moments_type(eq) === nothing
     end
 
     @testset "Sources" begin
@@ -34,7 +68,7 @@
 
     @testset "Interpolator defaults" begin
         g = DummyInterpolator()
-        @test_throws ErrorException update_size!(g, 100)
+        @test update_size!(g, 100) === nothing
         @test_throws ErrorException scheme_order(g)
         @test update_content!(g, 1, u, 1:5, nothing, nothing) === nothing
         @test order_reach(g, EPD1()) == 0

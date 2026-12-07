@@ -9,35 +9,36 @@ export has_cached_gradients, cached_gradients
 # =========================================================================
 # 1. PDE API (Physical Equations)
 # =========================================================================
+# Every default below either is the right answer for every equation that does not override it, or derives the hook
+# from a more basic one of the same equation: a linear diagonal transport (`transport_speeds`) gets `flux` and
+# `max_eigenvalue`, a scalar equation (`M = 1`) with its signed speed (`wave_speed`) gets `max_eigenvalue` and
+# `fluid_velocity`. A hook with neither throws an error that names it.
 
 """
-    flux(eq::HyperbolicPDE{D, M, T}, U::State{M, T})
+    flux(eq::HyperbolicPDE{D, M, T}, U::State{M, T}) -> Flux{D, M, T}
 
-Computes the physical flux vector for a given state across all spatial dimensions. 
-
-# Arguments
-- `eq::HyperbolicPDE`: The physical equation system.
-- `U::State{M, T}`: The local conservative state vector.
-
-# Returns
-- A `Flux{D, M, T}` object containing the flux evaluations for all `D` dimensions.
+The physical flux of the conservative state `U` along every axis: `flux(eq, U)[d]` is `F_d(U)`. Required, except for a
+linear diagonal transport: an equation that gives its [`transport_speeds`](@ref) `a_d` gets the default
+`F_d(U) = a_d .* U`. Runs inside kernels.
 """
-@inline flux(eq::HyperbolicPDE, u::State) = error("`flux` not implemented for $(typeof(eq))")
+@inline flux(eq::HyperbolicPDE, u::State) = _flux(transport_speeds(eq, 1), eq, u)
+@inline _flux(::Nothing, eq, u) = error("`flux` not implemented for $(typeof(eq))")
+@inline _flux(::StaticVector, eq::HyperbolicPDE{D, M, T}, u::State) where {D, M, T} =
+    Flux{D, M, T}(ntuple(@inline(d -> transport_speeds(eq, d) .* u), Val(D)))
 
 """
-    max_eigenvalue(eq::HyperbolicPDE{D, M, T}, U::State{M, T}, d::Int)
+    max_eigenvalue(eq::HyperbolicPDE{D, M, T}, U::State{M, T}, d::Int) -> T
 
-Calculates the maximum absolute wave speed of the system along a specific spatial axis.
-
-# Arguments
-- `eq::HyperbolicPDE`: The physical equation system.
-- `U::State{M, T}`: The local conservative state.
-- `d::Int`: The spatial dimension index.
-
-# Returns
-- A scalar of type `T` representing the highest observed eigenvalue for that dimension.
+The largest absolute wave speed (eigenvalue of the flux Jacobian `∂F_d/∂U`) at the state `U` along axis `d`: the
+dissipation of [`RusanovFlux`](@ref) and the CFL step. Required, with two derived defaults: `maximum(abs.(a_d))` for an
+equation that gives its [`transport_speeds`](@ref) `a_d` (an equation with a precomputed bound may still override it, it
+is cheaper), and `abs(wave_speed(eq, U, d))` for a scalar equation (`M = 1`) that gives its [`wave_speed`](@ref). Runs
+inside kernels.
 """
-@inline max_eigenvalue(eq::HyperbolicPDE, u::State, dim::Int) = error("`max_eigenvalue` not implemented for $(typeof(eq))")
+@inline max_eigenvalue(eq::HyperbolicPDE, u::State, dim::Int) = _max_eigenvalue(transport_speeds(eq, dim), eq, u, dim)
+@inline _max_eigenvalue(a::StaticVector, eq, u, dim::Int) = maximum(abs, a)
+@inline _max_eigenvalue(::Nothing, eq::HyperbolicPDE{D, 1}, u::State, dim::Int) where {D} = abs(wave_speed(eq, u, dim))
+@inline _max_eigenvalue(::Nothing, eq, u, dim::Int) = error("`max_eigenvalue` not implemented for $(typeof(eq))")
 
 """
     is_admissible(eq::HyperbolicPDE, U::State) -> Bool
@@ -78,39 +79,30 @@ largest wave speed:
   mean interface state of the pair, so the frame itself has no state-independent speeds);
 - `UpwindFlux` with `M = 1` takes `|a_{1,d}|` instead of the secant speed;
 - the default of the shifted bound [`max_eigenvalue`](@ref)`(eq, U, d, shift)` is the exact `maximum(|a_d − shift|)`;
+- the defaults of [`flux`](@ref) (`a_d .* U`) and of [`max_eigenvalue`](@ref)`(eq, U, d)` (`maximum(abs.(a_d))`) follow
+  from the speeds, so a linear diagonal transport implements `transport_speeds` instead of them (it may still override
+  `max_eigenvalue` with a precomputed bound, which is cheaper than the maximum over the components);
 - the block pipeline tabulates the speeds of every block once ([`block_transport_speeds`](@ref)) and its flux pass
   reads them from that table.
 
-The rest of the contract stays the equation's own: `flux` (it must be `a_d .* U`), `max_eigenvalue(eq, U, d)` (the CFL
-step), `velocity`. Called inside kernels (with a constant `d` after inlining: unroll over the axes with `ntuple(…, Val(D))`).
+Called inside kernels (with a constant `d` after inlining: unroll over the axes with `ntuple(…, Val(D))`).
 """
 @inline transport_speeds(eq::HyperbolicPDE, d::Int) = nothing
 
 """
-    prim2cons(eq::HyperbolicPDE, U::State)
+    prim2cons(eq::HyperbolicPDE, V::State) -> State
 
-Converts a state vector from primitive to conservative variables. Defaults to identity mapping if not overridden.
-
-# Arguments
-- `eq::HyperbolicPDE`: The physical equation system.
-- `U::State`: The primitive state vector.
-
-# Returns
-- The transformed conservative `State`.
+The conservative state of the primitive state `V`; the inverse of [`cons2prim`](@ref). Optional: the default is the
+identity (an equation whose primitive and conservative variables agree needs no method). HyperCloudCore itself never
+calls it (a physics package uses it for initial data given in primitive variables).
 """
 @inline prim2cons(eq::HyperbolicPDE, u::State) = u
 
 """
-    cons2prim(eq::HyperbolicPDE, W::State)
+    cons2prim(eq::HyperbolicPDE, U::State) -> State
 
-Converts a state vector from conservative to primitive variables. Defaults to identity mapping if not overridden.
-
-# Arguments
-- `eq::HyperbolicPDE`: The physical equation system.
-- `W::State`: The conservative state vector.
-
-# Returns
-- The transformed primitive `State`.
+The primitive state of the conservative state `U`; the inverse of [`prim2cons`](@ref). Optional: the default is the
+identity. Read by [`MOODNAD`](@ref) with `primitive = true`. Runs inside kernels.
 """
 @inline cons2prim(eq::HyperbolicPDE, u::State) = u
 
@@ -120,24 +112,34 @@ Converts a state vector from conservative to primitive variables. Defaults to id
 The characteristic speed `∂F_d/∂U` of a scalar equation (`M = 1`) at the state `U` along axis `d`, with its sign: the
 speed the schemes upwind with. Read by the upwind divergences ([`TiwariAlgorithm`](@ref), [`PraveenAlgorithm`](@ref)),
 [`WENO`](@ref) (both for `M = 1` only) and by [`UpwindFlux`](@ref) for `M = 1` (where the secant of the flux has lost
-its digits); a system (`M > 1`) does not need it. Optional: only for these schemes. Runs inside kernels.
+its digits); a system (`M > 1`) does not need it. Optional: only for these schemes; a scalar equation that gives it gets
+the defaults of [`max_eigenvalue`](@ref)`(eq, U, d) = |wave_speed(eq, U, d)|` and of [`fluid_velocity`](@ref) (the
+speeds along all axes). The default is the speed of a scalar linear transport that gives its
+[`transport_speeds`](@ref) (`a_d[1]`). Runs inside kernels.
 
 On a moving grid the frames ([`ALEFrame`](@ref), [`LagrangianFrame`](@ref)) subtract the frame velocity, and a block
 equation gives the speed of a block with [`block_wave_speed`](@ref).
 
 It replaces the deprecated `velocity(eq, U, d)`, the `M × M` flux Jacobian of which every scheme read only the entry
-`[1, 1]`. An equation that still implements `velocity` keeps working for now: the default is `velocity(eq, U, d)[1, 1]`
-(with a deprecation warning when the stepper is built).
+`[1, 1]`. An equation that still implements `velocity` keeps working for now: the default without transport speeds is
+`velocity(eq, U, d)[1, 1]` (with a deprecation warning when the stepper is built).
 """
-@inline wave_speed(eq::HyperbolicPDE, u::State, d::Int) = velocity(eq, u, d)[1, 1]
+@inline wave_speed(eq::HyperbolicPDE, u::State, d::Int) = _wave_speed(transport_speeds(eq, d), eq, u, d)
+@inline _wave_speed(a::StaticVector{1}, eq, u, d::Int) = @inbounds a[1]
+@inline _wave_speed(a, eq, u, d::Int) = velocity(eq, u, d)[1, 1]
 
 """
     fluid_velocity(eq::HyperbolicPDE{D, M, T}, U::State{M, T}) -> Space{D, T}
 
-The material (transport) velocity of the state. Only required by Lagrangian-type grid movers
-(`LagrangianMover`, `ScaledLagrangianMover`).
+The material (transport) velocity of the state: what the Lagrangian grid movers ([`LagrangianMover`](@ref),
+[`ScaledLagrangianMover`](@ref)) move a particle with, and the frame velocity of [`LagrangianFrame`](@ref). Optional:
+only for these movers. A scalar equation (`M = 1`) moves along its characteristics: the default is
+`(wave_speed(eq, U, 1), …, wave_speed(eq, U, D))` ([`wave_speed`](@ref)); a system implements it (the Euler equations:
+`m / ρ`; a discrete-velocity model: the velocity of its moments). Runs inside kernels.
 """
-@inline fluid_velocity(eq::HyperbolicPDE, u::State) = error("`fluid_velocity` not implemented for $(typeof(eq))")
+@inline fluid_velocity(eq::HyperbolicPDE, u::State) = _fluid_velocity(eq, u)
+@inline _fluid_velocity(eq::HyperbolicPDE{D, 1, T}, u::State) where {D, T} = Space{D, T}(ntuple(@inline(d -> wave_speed(eq, u, d)), Val(D)))
+@inline _fluid_velocity(eq, u) = error("`fluid_velocity` not implemented for $(typeof(eq))")
 
 """
     nonadvective_rate(eq, U::State, G) -> State
@@ -172,8 +174,8 @@ kernels; `eq` may be `nothing`.
 
 The specific (per mass) physical entropy of the state `U`, the quantity that satisfies a minimum principle for the
 equation: for an ideal gas `log(p / ρ^γ)` (any increasing function of it serves the principle; the tolerance of the
-criterion is in its units). Read by [`MOODsmin`](@ref). Optional: an equation with such an entropy adds this method and
-[`has_specific_entropy`](@ref)`(eq) = true` (the stepper refuses `MOODsmin` otherwise). It is a property of the
+criterion is in its units). Read by [`MOODsmin`](@ref). Optional: an equation with such an entropy adds this method (the
+stepper refuses `MOODsmin` otherwise, see [`has_specific_entropy`](@ref)). It is a property of the
 equation (the Euler equations have one), not of every entropy: a scalar conservation law has convex entropies
 ([`entropy_density`](@ref)) but no minimum principle of this kind. Runs inside kernels; a state without an entropy
 (negative density or pressure) gives `NaN`.
@@ -186,27 +188,29 @@ specific_entropy(eq, U::State) = throw(ArgumentError("`specific_entropy` is not 
 The mathematical entropy of the state `U` per volume, the convex function whose production an entropy solution keeps
 non-positive: for an ideal gas `−ρ log(p / ((γ − 1) ρ^γ))`, the entropy of eMOOD's indicator. Read by
 [`MOODsprod`](@ref), whose threshold is in its units. Any convex entropy of the equation serves, e.g. `u² / 2` for a
-scalar conservation law. Optional: an equation adds this method and [`has_entropy_density`](@ref)`(eq) = true` (the
-stepper refuses `MOODsprod` otherwise). Runs inside kernels; `NaN` for a state without an entropy.
+scalar conservation law. Optional: an equation adds this method (the stepper refuses `MOODsprod` otherwise, see
+[`has_entropy_density`](@ref)). Runs inside kernels; `NaN` for a state without an entropy.
 """
 entropy_density(eq, U::State) = throw(ArgumentError("`entropy_density` is not implemented for this equation"))
 
 """
     has_specific_entropy(eq) -> Bool
 
-`true` for an equation that implements [`specific_entropy`](@ref), which [`MOODsmin`](@ref) needs (default: `false`).
-Checked when the stepper is built. Replaces, with [`has_entropy_density`](@ref), the deprecated `has_entropy`: the
-default is `true` for an equation that still declares `has_entropy(eq) = true`.
+Whether the equation implements [`specific_entropy`](@ref), which [`MOODsmin`](@ref) needs. Checked when the stepper is
+built (host-only). Nothing to declare: the default is `true` for an equation with a method of `specific_entropy` for its
+state type `State{M, T}`; a method declares it explicitly where that is not found (e.g. `eq` not a `HyperbolicPDE`).
+Replaces, with [`has_entropy_density`](@ref), the deprecated `has_entropy`: the default is also `true` for an equation
+that still declares `has_entropy(eq) = true`.
 """
-has_specific_entropy(eq) = _declares_entropy(eq)
+has_specific_entropy(eq) = _declares_entropy(eq) || _implements(specific_entropy, eq)
 
 """
     has_entropy_density(eq) -> Bool
 
-`true` for an equation that implements [`entropy_density`](@ref), which [`MOODsprod`](@ref) needs (default: `false`).
-Checked when the stepper is built; see [`has_specific_entropy`](@ref) for the deprecated `has_entropy`.
+Whether the equation implements [`entropy_density`](@ref), which [`MOODsprod`](@ref) needs: derived from its methods as
+[`has_specific_entropy`](@ref) (host-only).
 """
-has_entropy_density(eq) = _declares_entropy(eq)
+has_entropy_density(eq) = _declares_entropy(eq) || _implements(entropy_density, eq)
 
 """
     shock_sensor(eq, U::State, G) -> (div_u, grad_p)
@@ -214,20 +218,44 @@ has_entropy_density(eq) = _declares_entropy(eq)
 The divergence of the velocity and the normalised pressure gradient `Σ_d |∂_d p| / p` of the state `U` with the gradient
 `G` (`G[d]` is `∂U/∂x_d`, e.g. the coefficients a scheme caches), the two quantities of GP-MOOD's
 compressibility–shock detection. Both are dimensional (a rate, an inverse length). [`ShockOnly`](@ref) asks its
-criterion where `div_u < −σ_v` or `grad_p > σ_p`. Optional: an equation that has one adds the method and
-[`has_shock_sensor`](@ref)`(eq) = true`. Runs inside kernels.
+criterion where `div_u < −σ_v` or `grad_p > σ_p`. Optional: an equation that has one adds the method (see
+[`has_shock_sensor`](@ref)). Runs inside kernels.
 """
 shock_sensor(eq, U::State, G) = throw(ArgumentError("`shock_sensor` is not implemented for this equation"))
-"`true` for an equation that implements [`shock_sensor`](@ref) (default: `false`)."
-has_shock_sensor(eq) = false
+"""
+    has_shock_sensor(eq) -> Bool
+
+Whether the equation implements [`shock_sensor`](@ref), which [`ShockOnly`](@ref) needs: derived from its methods as
+[`has_specific_entropy`](@ref), for a method whose gradient argument `G` is untyped (one that types `G` declares
+`has_shock_sensor(eq) = true`). Host-only.
+"""
+has_shock_sensor(eq) = _implements(shock_sensor, eq, Any)
+
+# Whether `f` has a method for the argument types `S` other than its generic one (the method for `G`). Host-only.
+_overrides(f, S::Type{<:Tuple}, G::Type{<:Tuple}) = which(f, S) !== which(f, G)
+# Whether the equation implements the optional hook `f(eq, U::State{M, T}, rest...)` (the traits above). Host-only.
+_state_type(::HyperbolicPDE{D, M, T}) where {D, M, T} = State{M, T}
+_state_type(eq) = State
+_implements(f, eq, rest::Type...) = _overrides(f, Tuple{typeof(eq), _state_type(eq), rest...}, Tuple{Any, State, rest...})
 
 """
     stress_moments_type(eq) -> Type{SVector{K, T}} or nothing
 
-The type of [`stress_moments`](@ref) of the equation, `nothing` (the default) for an equation without them: its fluid
-exerts no load on a free body ([`free_body`](@ref)), which then moves under gravity and contact alone.
+The type of [`stress_moments`](@ref) of the equation, `nothing` for an equation without them: its fluid exerts no load
+on a free body ([`free_body`](@ref)), which then moves under gravity and contact alone. Nothing to declare: the default
+is the type of `stress_moments(eq, U)` (or of [`block_stress_moments`](@ref) for a block equation that only has
+those) at the zero state, for an equation that implements them (the moments are linear in the state, so the zero state
+is as good as any), else `nothing`. Host-only.
 """
 stress_moments_type(eq) = nothing
+function stress_moments_type(eq::HyperbolicPDE{D, M, T}) where {D, M, T}
+    U = zero(State{M, T})
+    _implements(stress_moments, eq) && return typeof(stress_moments(eq, U))
+    nb = num_blocks(eq)
+    _overrides(block_stress_moments, Tuple{typeof(eq), Vector{State{M, T}}, Int, Int, Int}, Tuple{Any, Any, Int, Int, Int}) &&
+        return typeof(block_stress_moments(eq, fill(U, nb), 1, nb, 1))
+    return nothing
+end
 
 """
     stress_moments(eq, U::State) -> SVector{K, T}
@@ -312,9 +340,10 @@ Executes the local implicit solve: `U_out - dt_coeff * S(U_out) = U_in`.
 """
     update_size!(interp::DivergenceInterpolator, N_particles::Int)
 
-Dynamically resizes internal evaluation buffers (like cached gradients) to match the particle grid capacity.
+Grows the scheme's per-particle buffers (e.g. MUSCL's cached gradients) to `N_particles`; called by the stepper once per
+step. Optional: the default is a no-op, for a scheme without per-particle buffers.
 """
-@inline update_size!(::DivergenceInterpolator, ::Int) = error("`update_size!` not implemented!")
+@inline update_size!(::DivergenceInterpolator, ::Int) = nothing
 
 """
     update_content!(interp::DivergenceInterpolator, i::Int, f_i::State, nb_slice::OrdinalRange, pg::ParticleGrid, U::AbstractVector{State}, ib::InteractionBuffer)
@@ -382,10 +411,11 @@ order_reach(g::DivergenceInterpolator, s::MOODStrategy) =
 
 """
     has_cached_gradients(interp) -> Bool
-    cached_gradients(interp) -> AbstractVector{SVector{B_LEN, State}}
 
-Trait for schemes that keep per-particle reconstruction coefficients between the pre-gather and
-flux passes (MUSCL). `MOODu2` uses the second-order coefficients `D+1 … 2D` for its curvature test.
+Trait for schemes that keep per-particle reconstruction coefficients between the pre-gather and flux passes (MUSCL),
+which they return by [`cached_gradients`](@ref) (default: `false`). `MOODu2` uses the second-order coefficients
+`D+1 … 2D` for its curvature test, `MOODu3`, `MOODk` and `ShockOnly` the first derivatives. Read inside kernels (a
+compile-time branch), so it is declared rather than derived.
 """
 @inline has_cached_gradients(::DivergenceInterpolator) = false
 

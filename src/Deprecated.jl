@@ -5,9 +5,6 @@
 
 export velocity, block_velocity, has_entropy, _extract_order, _divergence_degree, _order_reach
 
-# Whether `f` has a method for the argument types `S` other than its generic one (the method for `G`). Host-only.
-_overrides(f, S::Type{<:Tuple}, G::Type{<:Tuple}) = which(f, S) !== which(f, G)
-
 # -------------------------------------------------------------------------
 # velocity → wave_speed
 # -------------------------------------------------------------------------

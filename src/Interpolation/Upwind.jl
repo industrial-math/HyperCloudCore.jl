@@ -83,8 +83,6 @@ struct UpwindDivergence{D, M, T, MAX_ORDER, DIV_ORDER, B_LEN, INTERPS, Algorithm
     flux::NF
 end
 
-@inline update_size!(::UpwindDivergence, ::Int) = nothing
-@inline update_content!(::UpwindDivergence, args...) = nothing
 @inline scheme_order(::UpwindDivergence{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
 
 function UpwindDivergence(

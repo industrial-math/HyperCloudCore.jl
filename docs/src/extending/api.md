@@ -10,24 +10,64 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 
 ## A new PDE (`HyperbolicPDE{D, M, T}`)
 
-| Method | Required | Used by |
-|---|---|---|
-| `flux(eq, U) -> Flux{D,M,T}` | always | all schemes |
-| `max_eigenvalue(eq, U, d) -> T` | always | Rusanov flux, CFL estimate |
-| `wave_speed(eq, U, d) -> T` | for Upwind (Tiwari, Praveen), WENO, `UpwindFlux` (scalar equations, `M = 1`) | the signed speed `∂F_d/∂U` (replaces the deprecated `velocity`) |
-| `fluid_velocity(eq, U) -> Space{D,T}` | for Lagrangian movers | `LagrangianMover`, `ScaledLagrangianMover` |
-| `max_eigenvalue(eq, U, d, shift) -> T` | optional | exact relative wave speed on moving grids (default: from `transport_speeds` if given, else `max_eigenvalue(eq, U, d) + \|shift\|`) |
-| `transport_speeds(eq, d) -> State{M,T}` | optional | a linear diagonal transport `F_d = a_d .* U` (discrete-velocity models): per-component dissipation `\|a_{k,d}\|` in `RusanovFlux`/`UpwindFlux`/`AlignedRusanovFlux` (relative speeds in the moving frames), the exact shifted bound; block equations: `block_transport_speeds(eq, d, b)`, tabulated by the block stepper (default: `nothing`) |
-| `is_admissible(eq, U) -> Bool` | optional | MOOD's physical admissibility detection (default: all components finite) |
-| `nonadvective_rate(eq, U, G) -> State` | optional | what the equation does to a state besides transporting it: the tolerance of `MOODu3` (default: zero) |
-| `state_scale(eq, U) -> State` | optional | the scale of each component: the cap of that tolerance, what `MOODu3` takes for a jump or for noise (default: `abs.(U)`) |
-| `specific_entropy(eq, U) -> Real`, `has_specific_entropy(eq)` | optional | the specific entropy of a state, the quantity of a minimum principle (`MOODsmin`) |
-| `entropy_density(eq, U) -> Real`, `has_entropy_density(eq)` | optional | a convex entropy per volume (`MOODsprod`, the indicator of eMOOD) |
-| `shock_sensor(eq, U, G) -> (div u, Σ_d \|∂_d p\| / p)`, `has_shock_sensor(eq)` | optional | the divergence of the velocity and the normalised pressure gradient, for `ShockOnly` (the detection of GP-MOOD) |
-| `stress_moments_type(eq)`, `stress_moments(eq, U) -> SVector`, `wall_traction(eq, m, wall) -> Space` | optional | the load of the fluid on a free body (`free_body`): moments of the state that are linear in it, and the force per area on a wall from them (`p n`; the momentum flux in the wall's frame for a kinetic model). Block states: `block_stress_moments(eq, Y, N, nb, p)` |
-| `prim2cons`, `cons2prim` | optional | conversions (identity by default) |
+An equation implements two methods, `flux` and `max_eigenvalue`; everything else is optional and only needed by the
+feature in the middle column. Two structures derive even the required ones: a scalar equation (`M = 1`) gives its
+signed speed and gets its wave speed bound and its transport velocity from it, a linear diagonal transport (a
+discrete-velocity model) gives its per-component speeds and gets its flux and its bounds from them.
 
-Write PDE-dependent code against these methods rather than against fields of `eq`. On moving grids the schemes receive the PDE wrapped in an `ALEFrame`, and only the API methods are forwarded through that wrapper.
+| Method | Needed for | Default |
+|---|---|---|
+| `flux(eq, U) -> Flux{D,M,T}` | always | `a_d .* U` from `transport_speeds`, else none |
+| `max_eigenvalue(eq, U, d) -> T` | always: Rusanov flux, CFL step | `maximum(abs.(a_d))` from `transport_speeds`; `\|wave_speed(eq, U, d)\|` for `M = 1`; else none |
+| `wave_speed(eq, U, d) -> T` | scalar equations (`M = 1`) with the upwind divergences (Tiwari, Praveen), WENO, `UpwindFlux` | none (replaces the deprecated `velocity`) |
+| `transport_speeds(eq, d) -> State{M,T}` | a linear diagonal transport `F_d = a_d .* U`: per-component dissipation `\|a_{k,d}\|` in `RusanovFlux`/`UpwindFlux`/`AlignedRusanovFlux` (relative speeds in the moving frames), the defaults of `flux` and of both bounds | `nothing` (no such structure) |
+| `fluid_velocity(eq, U) -> Space{D,T}` | Lagrangian movers (`LagrangianMover`, `ScaledLagrangianMover`, `LagrangianFrame`) | `(wave_speed(eq, U, d))_d` for `M = 1`, else none |
+| `max_eigenvalue(eq, U, d, shift) -> T` | moving grids: the bound `max \|λ − shift\|` in the frame of the particle | exact from `transport_speeds`, else `max_eigenvalue(eq, U, d) + \|shift\|` (safe, more dissipative) |
+| `is_admissible(eq, U) -> Bool` | MOOD's physical admissibility detection (PAD) | all components finite |
+| `nonadvective_rate(eq, U, G) -> State` | the tolerance of `MOODu3`: what the equation does to a state besides transporting it | zero |
+| `state_scale(eq, U) -> State` | `MOODu3`: the scale of each component (the cap of that tolerance, jumps, noise) | `abs.(U)` |
+| `cons2prim(eq, U)`, `prim2cons(eq, V)` | `MOODNAD` with `primitive = true` reads `cons2prim`; `prim2cons` is for the physics package's initial data | identity |
+| `specific_entropy(eq, U) -> Real` | `MOODsmin` (the minimum principle of the specific entropy) | none; `has_specific_entropy(eq)` is derived from the method |
+| `entropy_density(eq, U) -> Real` | `MOODsprod` (eMOOD's entropy production) | none; `has_entropy_density(eq)` is derived from the method |
+| `shock_sensor(eq, U, G) -> (div u, Σ_d \|∂_d p\| / p)` | `ShockOnly` (GP-MOOD's detection) | none; `has_shock_sensor(eq)` is derived from a method with an untyped `G` |
+| `stress_moments(eq, U) -> SVector`, `wall_traction(eq, m, wall) -> Space` | the load of the fluid on a free body (`free_body`): moments linear in the state, the force per area on a wall from them | none; `stress_moments_type(eq)` is derived from the moments' type (`nothing`: no load) |
+
+So a scalar conservation law writes `flux` and `wave_speed` (plus the exact shifted bound for moving grids), a system
+`flux`, `max_eigenvalue` and what its features need (`fluid_velocity`, the shifted bound, `is_admissible`, …), and a
+discrete-velocity model `transport_speeds` with `fluid_velocity` and `is_admissible` (and `max_eigenvalue` if it has
+a precomputed bound, cheaper than the maximum over the components). The traits `has_specific_entropy`,
+`has_entropy_density`, `has_shock_sensor` and `stress_moments_type` are evaluated on the host when a stepper or a body
+is built; a package declares them only where the derivation cannot see its method (an equation that is not a
+`HyperbolicPDE`, a sensor with a typed gradient argument). `has_cached_gradients` of a scheme is read inside kernels
+and stays declared.
+
+Write PDE-dependent code against these methods rather than against fields of `eq`. On moving grids the schemes
+receive the PDE wrapped in an `ALEFrame` or a `LagrangianFrame`, which forward `flux` (relative to the frame),
+`max_eigenvalue` (as the shifted bound), `wave_speed` (shifted), `transport_speeds` (`ALEFrame` only), `prim2cons` and
+`cons2prim`; the MOOD criteria and the sources always get the equation itself.
+
+## A block equation
+
+A block equation (see [Block States](@ref)) is a `HyperbolicPDE{D, W, T}` whose state type is one block of `W`
+components. Every `HyperbolicPDE` is one with a single block, so all block hooks have defaults that reproduce the
+equation's own; an equation of several blocks implements:
+
+| Method | Needed for | Default |
+|---|---|---|
+| `num_blocks(eq) -> Int` | always | `1` |
+| `block_transport_speeds(eq, d, b) -> State{W,T}` | a discrete-velocity block: per-component dissipation, tabulated once by the stepper | `transport_speeds(eq, d)` |
+| `block_flux(eq, U, b) -> Flux{D,W,T}` | always | `a_{b,d} .* U` from `block_transport_speeds`, else `flux(eq, U)` |
+| `block_max_eigenvalue(eq, U, d, b) -> T` | always: the CFL step, Rusanov without speeds | `max_eigenvalue(eq, U, d)` |
+| `block_max_eigenvalue(eq, U, d, b, shift) -> T` | moving grids | `block_max_eigenvalue(eq, U, d, b) + \|shift\|` |
+| `block_wave_speed(eq, U, d, b) -> T` | blocks of one component with the speed-based schemes | `wave_speed(eq, U, d)` |
+| `block_is_admissible(eq, U, b) -> Bool` | MOOD's PAD per block | `is_admissible(eq, U)` |
+| `admissible_partial_type(eq)`, `block_admissible_partial(eq, Y, N, nb, blocks, p)`, `finalize_admissible(eq, partial)` | MOOD's PAD across the blocks (positivity of the moments), additive over block ranges | `nothing`: no cross-block check; gives `block_admissible` |
+| `fluid_velocity_partial_type(eq)`, `block_fluid_velocity_partial(eq, Y, N, nb, blocks, p)`, `finalize_fluid_velocity(eq, partial)` | Lagrangian movers on blocks | `nothing`; gives `block_fluid_velocity` |
+| `block_stress_moments(eq, Y, N, nb, p) -> SVector` | free bodies on blocks (with `wall_traction`) | none |
+| `wall_reduction_type(op, eq)`, `block_wall_reduce`, `block_wall_apply` | a `MirrorBC` operator that needs all blocks of a ghost | `nothing`: the operator acts block by block |
+
+`block_admissible(eq, Y, N, nb, p)` and `block_fluid_velocity(eq, Y, N, nb, p)` follow from the additive forms, which a
+state split over devices (`BlockDevices`) needs anyway; implement those rather than the whole forms.
 
 ## A new source term
 
@@ -35,8 +75,14 @@ Write PDE-dependent code against these methods rather than against fields of `eq
 |---|---|
 | `AbstractExplicitSourceTerm` | `evaluate_source(st, U, i, pg, t)` |
 | `AbstractImplicitSourceTerm` | `evaluate_source(st, U, i, pg, t)`, `implicit_solve(st, U_in, γ, i, pg, t)` |
+| `AbstractExplicitBlockSource` (block equations, wrapped in a `BlockSourceTerm`) | `reduction_type(st)`, `block_reduce(st, p, Y, N, nb, pg, t, dt_coeff)` or its additive form, `block_source(st, U, b, params, p, pg, t)` |
+| `AbstractImplicitBlockSource` | the above and `block_implicit_solve(st, U, b, params, dt_coeff, p, pg, t)` |
 
-`implicit_solve` must return the solution $U$ of $U - \gamma S(U) = U_{\text{in}}$ for the particle `i`.
+`implicit_solve` must return the solution $U$ of $U - \gamma S(U) = U_{\text{in}}$ for the particle `i`; an implicit term
+implements `evaluate_source` too, for the stages of an IMEX tableau without an implicit diagonal. The additive form of
+a block source's reduction is `reduction_partial_type(st)`, `block_partial(st, p, Y, N, nb, blocks, pg, t)` and
+`finalize_reduction(st, p, partial, pg, t, dt_coeff)`: a source that gives it gets `block_reduce` and runs on a state
+split over devices (see `AbstractBlockSource` on [Block States](@ref)).
 
 ## A new spatial scheme (`DivergenceInterpolator`)
 
@@ -44,8 +90,8 @@ Write PDE-dependent code against these methods rather than against fields of `eq
 |---|---|---|
 | `(interp)(eq, i, f_i, nb_slice, pg, U, ib, strategy::MOODStrategy) -> State` | always | $\nabla\cdot F$ at particle `i` |
 | `scheme_order(interp) -> Int` | always | maximum consistency order (replaces the deprecated `_extract_order`) |
-| `update_size!(interp, N)` | always (may be a no-op) | grow internal per-particle buffers |
-| `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` | optional | pre-gather pass (e.g. cache gradients) |
+| `update_size!(interp, N)` | optional | grow internal per-particle buffers (default: no-op) |
+| `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` | optional | pre-gather pass, e.g. cache gradients (default: no-op) |
 | `prepare_geometry!(interp, pg)` | optional | refresh geometry-dependent caches before a right-hand side (default: no-op) |
 | `uses_slot_buffers(interp) -> Bool` | optional | `false` if the scheme never writes the per-slot flux buffers (default `true`) |
 | `divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order; replaces `_divergence_degree`) |
@@ -65,10 +111,12 @@ Define the optional hooks **after** the scheme's type, next to the scheme; the t
 
 See [Multi-Dimensional Optimal Order Detection (MOOD)](@ref) for the signatures of the criterion functor, `_get_interface_orders` and the forcing (`forces_neighbours`, `forced_order`).
 
-## A new grid mover, boundary condition or weight function
+## A new grid mover, boundary condition, wall or weight function
 
 - **Grid mover:** `grid_velocity(mover, eq, p, U, pg, t) -> Space{D,T}`; see [Moving Grids (ALE)](@ref).
 - **Boundary condition:** functor `(bc)(pg, rhos_buffer, tag, ts, eq, t)`; see [Boundary Conditions](@ref).
+- **Wall operator of a `MirrorBC`:** functor `(op)(eq, U, wall::WallPoint)` (and `(op)(eq, U, wall, U_wall)` with
+  `uses_wall_state(op) = true`); a conservative wall closes its pairs through the hooks on [Wall Faces](@ref).
 - **Weight function:** functor on the squared distance plus `get_cutoff`; see [MLS Weight Functions](@ref).
 
 ## Reference
