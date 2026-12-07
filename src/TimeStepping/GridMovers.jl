@@ -96,8 +96,6 @@ end
     velocity(a.eq, U, d) - a.w[d] * SMatrix{M, M, T}(I)
 @inline prim2cons(a::ALEFrame, U::State) = prim2cons(a.eq, U)
 @inline cons2prim(a::ALEFrame, W::State) = cons2prim(a.eq, W)
-@inline evaluate_nc_jump(a::ALEFrame{D, M, T}, f_L::Flux{D, M, T}, f_R::Flux{D, M, T}, dist_k::Space{D, T}) where {D, M, T} =
-    evaluate_nc_jump(a.eq, f_L, f_R, dist_k)
 
 # -------------------------------------------------------------------------
 # Lagrangian frame: the conservative form on a cloud that moves with the fluid
@@ -145,8 +143,6 @@ end
 @inline prim2cons(fr::LagrangianFrame, U::State) = prim2cons(fr.eq, U)
 @inline cons2prim(fr::LagrangianFrame, W::State) = cons2prim(fr.eq, W)
 @inline is_admissible(fr::LagrangianFrame, U::State) = is_admissible(fr.eq, U)
-@inline evaluate_nc_jump(fr::LagrangianFrame{D, M, T}, f_L::Flux{D, M, T}, f_R::Flux{D, M, T}, dist_k::Space{D, T}) where {D, M, T} =
-    evaluate_nc_jump(fr.eq, f_L, f_R, dist_k)
 
 """
     ale_volume_term(eq, U_i, U_ij, U_ji) -> Flux{D, M, T}

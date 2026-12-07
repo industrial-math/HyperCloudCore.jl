@@ -167,7 +167,6 @@ Source term evaluated implicitly via stiff solvers during IMEX integration.
 
 # API Requirements
 - Must implement `implicit_solve(st::AbstractImplicitSourceTerm, f_i, dt, i, pg, t) -> State{M, T}`.
-- May implement `pre_solve_update!(st, current_Y_i, pg, t)` for global pre-computations (default: nothing).
 """
 abstract type AbstractImplicitSourceTerm <: AbstractSourceTerm end
 

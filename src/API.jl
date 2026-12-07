@@ -1,8 +1,7 @@
 export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, velocity, fluid_velocity
 export nonadvective_rate, state_scale, specific_entropy, entropy_density, has_entropy, shock_sensor, has_shock_sensor
 export stress_moments_type, stress_moments, block_stress_moments, wall_traction
-export evaluate_nc_jump
-export pre_solve_update!, evaluate_source, implicit_solve
+export evaluate_source, implicit_solve
 export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, _extract_order, _divergence_degree, _order_reach
 export has_cached_gradients, cached_gradients
 
@@ -213,29 +212,6 @@ neither absorbs nor emits mass. Host side (evaluated per point of a body's surfa
 """
 wall_traction(eq, m, wall) = throw(ArgumentError("`wall_traction` is not implemented for this equation"))
 
-"""
-    evaluate_nc_jump(eq::HyperbolicPDE, f_L, f_R, dist_k)
-
-Evaluates the non-conservative path integral jump across an interface. Has to be overwritten explicitly for non-conservative PDEs.
-
-# Arguments
-- `eq::HyperbolicPDE`: The physical equation system.
-- `f_L::Flux`, `f_R::Flux`: The reconstructed left and right interface states, one `State` per spatial direction
-  (as passed to the numerical flux).
-- `dist_k::Space`: The spatial distance vector between the two points.
-
-# Returns
-- A `Flux{D, M, T}` representing the path-dependent non-conservative jump. Defaults to strictly zero.
-"""
-@inline function evaluate_nc_jump(
-    eq::HyperbolicPDE{D, M, T,}, f_L::Flux{D, M, T}, f_R::Flux{D, M, T}, dist_k::Space{D, T}
-) where {D, M, T}
-    return Flux{D, M, T}(ntuple(Val(D)) do d
-        zero(State{M, T})
-    end)
-end
-
-
 # =========================================================================
 # 2. SOURCE TERM API
 # =========================================================================
@@ -260,13 +236,6 @@ Evaluates volumetric source terms (both explicit and implicit).
 
 @inline evaluate_source(::AbstractImplicitSourceTerm, U, p_idx, pg, t) = error("`evaluate_source` not implemented!")
 @inline evaluate_source(::NoImplicitSource, U, p_idx, pg, t) = zero(U)
-
-"""
-    pre_solve_update!(st::AbstractImplicitSourceTerm, Y_stage, pg::ParticleGrid, t::Real)
-
-Executes global state updates or reductions prior to the implicit solve step. Defaults to a no-op.
-"""
-pre_solve_update!(::AbstractImplicitSourceTerm, Y_stage, pg, t::Real) = nothing
 
 """
     implicit_solve(st::AbstractImplicitSourceTerm, U_in::State, dt_coeff::Real, p_idx::Int, pg::ParticleGrid, t::Real)

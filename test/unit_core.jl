@@ -21,9 +21,6 @@
         @test prim2cons(eq, u) == u
         @test cons2prim(eq, u) == u
 
-        f_L = SVector{1}((SVector{1, Float64}(1.0),))
-        f_R = SVector{1}((SVector{1, Float64}(2.0),))
-        @test evaluate_nc_jump(eq, f_L, f_R, SVector{1, Float64}(0.5))[1][1] == 0.0
     end
 
     @testset "Sources" begin
@@ -33,7 +30,6 @@
         @test evaluate_source(NoExplicitSource(), u, 1, nothing, 0.0) == zero(u)
         @test evaluate_source(NoImplicitSource(), u, 1, nothing, 0.0) == zero(u)
         @test implicit_solve(NoImplicitSource(), u, 0.1, 1, nothing, 0.0) == u
-        @test pre_solve_update!(DummyImplicitSource(), nothing, nothing, 0.0) === nothing
     end
 
     @testset "Interpolator defaults" begin

@@ -15,7 +15,6 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 | `flux(eq, U) -> Flux{D,M,T}` | always | all schemes |
 | `max_eigenvalue(eq, U, d) -> T` | always | Rusanov flux, CFL estimate |
 | `velocity(eq, U, d) -> SMatrix{M,M,T}` | for Upwind (Tiwari, Praveen), WENO, `UpwindFlux` | advection speed / Jacobian |
-| `evaluate_nc_jump(eq, f_L, f_R, dist) -> Flux` | for non-conservative PDEs | MUSCL, Upwind Classic |
 | `fluid_velocity(eq, U) -> Space{D,T}` | for Lagrangian movers | `LagrangianMover`, `ScaledLagrangianMover` |
 | `max_eigenvalue(eq, U, d, shift) -> T` | optional | exact relative wave speed on moving grids |
 | `is_admissible(eq, U) -> Bool` | optional | MOOD's physical admissibility detection (default: all components finite) |
@@ -33,7 +32,7 @@ Write PDE-dependent code against these methods rather than against fields of `eq
 | Kind | Methods |
 |---|---|
 | `AbstractExplicitSourceTerm` | `evaluate_source(st, U, i, pg, t)` |
-| `AbstractImplicitSourceTerm` | `evaluate_source(st, U, i, pg, t)`, `implicit_solve(st, U_in, γ, i, pg, t)`; optional `pre_solve_update!(st, Y, pg, t)` |
+| `AbstractImplicitSourceTerm` | `evaluate_source(st, U, i, pg, t)`, `implicit_solve(st, U_in, γ, i, pg, t)` |
 
 `implicit_solve` must return the solution $U$ of $U - \gamma S(U) = U_{\text{in}}$ for the particle `i`.
 

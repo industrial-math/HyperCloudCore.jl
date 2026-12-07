@@ -41,8 +41,7 @@ abstract type NonLinearPraveenAlgorithm <: UpwindAlgorithm end
 Upwind algorithm `:Classic` of [`UpwindDivergence`](@ref), for any number of components and dimension. For every
 neighbour `j` the numerical flux `F*_ij` of the scheme's flux function is evaluated between the unreconstructed
 states `U_i` and `U_j` (left and right per direction by the sign of `(x_j - x_i)_d`), and the divergence is
-`2 𝒟_i[F*_ij - F(U_i) + nc_jump_ij]`, with the MLS divergence fit `𝒟_i` and the PDE's non-conservative jump
-(`evaluate_nc_jump`). The fit has an intercept, so the divergence is zero for a particle with fewer than `D + 1`
+`2 𝒟_i[F*_ij - F(U_i)]`, with the MLS divergence fit `𝒟_i`. The fit has an intercept, so the divergence is zero for a particle with fewer than `D + 1`
 neighbours.
 """
 abstract type ClassicAlgorithm <: UpwindAlgorithm end 
@@ -71,7 +70,7 @@ Upwind divergence interpolator for evaluating flux derivatives in hyperbolic PDE
     (upwind::UpwindDivergence)(eq, i, f_i, nb_slice, pg, U, ib, strategy) -> State{M, T}
 
 Evaluates the divergence at particle `i`. The behavior dispatched depends on the underlying `Algorithm`:
-- **Classic Algorithm**: Computes interface fluxes via standard Riemann solver logic and non-conservative jump evaluation. Dynamically degrades interpolation order based on neighbor count.
+- **Classic Algorithm**: Computes interface fluxes via standard Riemann solver logic. Dynamically degrades interpolation order based on neighbor count.
 - **Tiwari Algorithm**: Evaluates one-sided directional stencils masked by the advection velocity sign, calculating the divergence dimension-by-dimension. A direction whose upwind side has fewer than `D` neighbours (a grid edge without ghost layers on the inflow side) contributes zero: the particle keeps its value along that direction, a frozen-inflow condition, rather than a fit on downwind data.
 - **Praveen Algorithm**: Uses a strictly first-order, stateless approach computing upwind fluxes via local moment matrices and edge normal/tangential velocities.
 
@@ -154,9 +153,7 @@ function (upwind::UpwindDivergence{D, M, T, MAX_ORDER, DIV_ORDER, B_LEN, INTERPS
         
         f_L, f_R, F_L, F_R = sort_flux(f_i, f_j, F_i, F_j, dist_k)
         F_num = upwind.flux(f_L, f_R, F_L, F_R, eq)
-        nc_jump = evaluate_nc_jump(eq, f_L, f_R, dist_k)
-        
-        ib.df_flux[global_idx] = F_num - F_i + nc_jump
+        ib.df_flux[global_idx] = F_num - F_i
     end
     
     div_idx = DIV_ORDER == 0 ? p_order : min(DIV_ORDER, p_order)

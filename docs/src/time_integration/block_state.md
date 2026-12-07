@@ -221,7 +221,6 @@ block_max_eigenvalue
 block_admissible
 block_velocity
 block_is_admissible
-block_nc_jump
 block_data
 block_fluid_velocity
 wall_reduction_type
