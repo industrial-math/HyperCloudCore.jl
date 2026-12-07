@@ -616,14 +616,14 @@ end
         below = MAX_ORDER == 1 || eff_order_i < MAX_ORDER || orders[j_idx] < MAX_ORDER   # K = 1: every edge
         dir   = _dissipation_direction(muscl.flux, w_k, dist_k, below)
         # (a pair with the ghost of a wall that closes its pairs: the wall's emission on the ghost's side)
-        fij, fji = _wall_states(muscl.flux, eq, pg, U, i, j_idx, wall_i, fij, fji, w_k, dir)
+        fij, fji, wall_k = _wall_states(muscl.flux, eq, pg, U, i, j_idx, wall_i, fij, fji, w_k, dir)
 
         F_ij = flux(eq, fij)
         F_ji = flux(eq, fji)
 
         f_L, f_R, F_L, F_R = sort_flux(fij, fji, F_ij, F_ji, dir)
         F_num   = muscl.flux(f_L, f_R, F_L, F_R, eq)
-        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, w_k, dir, F_num, f_L, f_R)
+        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, wall_k, w_k, dir, F_num, f_L, f_R)
 
         dwv = _frame_dw(eq, f_i, fij, fji)                                   # w_ij − w_i (zero outside the Lagrangian frame)
         # the volume term (w_ij − w_i) ⊗ U_i of the point-value form; a frame that tracks the volume rate carries the

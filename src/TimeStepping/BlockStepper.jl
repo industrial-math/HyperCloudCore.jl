@@ -996,7 +996,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
                     foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
         end
         walls isa WallFaces && foreach_particle(_wall_gather_body!, backend, N,
-            (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, stages.work.dirty, full, walls.tgt, walls.first))
+            (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, stages.work.dirty, full))
     end
     if walls isa WallFaces
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
@@ -1492,20 +1492,23 @@ end
 # -------------------------------------------------------------------------
 # Wall faces on blocks (`WallFaces`): what the flux pass of a block reads and stores
 # -------------------------------------------------------------------------
-# The half fluxes of a particle are reduced over its blocks before the flux pass (`_wall_before_flux!`)
-@inline _wall_half(w::WallFaces, eq::BlockOf, i, Ui, role::UInt8) = @inbounds w.half[i]
-@inline _unblock(eq::BlockOf) = eq.eq
-@inline _wall_local(w::WallFaces{F, EMIT, true}, eq::BlockOf, pg, i, Ui, half, role::UInt8) where {F, EMIT} = @inbounds w.loc[i]
-@inline _wall_zero(w::WallFaces{F, false}, eq::BlockOf) where {F} = (zero(eltype(w.slot)), zero(eltype(w.out)), zero(eltype(w.out)))
+# The half fluxes of a particle are reduced over its blocks before the flux pass (`_wall_before_flux!`); a block's
+# conserved quantity is that of its species: its mass enters the species' entry, its emission is scaled by the species'
+# density
+@inline function _mass_vec(eq::BlockOf, U, ::Val{L}) where {L}
+    s = wall_block_species(eq.eq, eq.b)
+    m = wall_mass(eq, U)
+    return SVector{L, typeof(m)}(ntuple(l -> l == s ? m : zero(m), Val(L)))
+end
+@inline _scale(eq::BlockOf, U, s) = (@inbounds s[wall_block_species(eq.eq, eq.b)]) * U
+@inline _mask(eq::BlockOf, χ) = @inbounds χ[wall_block_species(eq.eq, eq.b)]
+@inline _wall_zero(w::WallFaces{F, false}, eq::BlockOf) where {F} = (zero(eltype(w.slot)), zero(eltype(w.out)))
 # (a block: its residual into the slot's array, gathered per species after the launch; what the particle sends is
 # the same for every block and stored by one of them)
 @inline _wall_zero(b::_BandFaces, eq::BlockOf) = zero(eltype(b.w.slot))
 @inline _wall_store!(b::_BandFaces, eq::BlockOf, i, r) = (@inbounds b.w.slot[i] = r; nothing)
 @inline function _wall_store!(w::WallFaces{F, false}, eq::BlockOf, i, acc) where {F}
     @inbounds w.slot[i] = acc[1]
-    if eq.b == w.first
-        @inbounds w.out[i] = acc[2]
-        @inbounds w.tgt[i] = acc[3]
-    end
+    eq.b == w.first && (@inbounds w.out[i] = acc[2])
     return nothing
 end
