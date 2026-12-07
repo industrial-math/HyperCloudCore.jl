@@ -490,6 +490,25 @@ end
 # -------------------------------------------------------------------------
 _scheme_flux(::Any) = nothing
 
+# Wall faces work through MUSCL's flux pass and the closure after it: inside another scheme the wrapped flux ran as an
+# ordinary flux and the walls were silently not conservative
+function _check_wall_scheme(interp)
+    (hasproperty(interp, :flux) && getproperty(interp, :flux) isa WallFaces && !(interp isa MUSCL)) &&
+        throw(ArgumentError("wall faces (`wall_faces`, conservative walls) need a MUSCL scheme: the closure runs in its flux pass; " *
+                            "got $(nameof(typeof(interp)))"))
+    return nothing
+end
+# A grid whose conditions close their wall pairs with a scheme whose flux has no wall faces: the walls are the ordinary
+# ghost walls (warned once; checked when the scheme's geometry changes)
+_warn_unwrapped_walls(::WallFaces, pg) = nothing
+function _warn_unwrapped_walls(::Any, pg)
+    geom = pg.geometry
+    (hasproperty(geom, :bc_map) && any(closes_wall_pairs, values(geom.bc_map))) &&
+        @warn "The grid has boundary conditions that close their wall pairs, but the scheme's flux has no wall faces: the " *
+              "walls are not conservative. Wrap the flux with `wall_faces(flux, eq, pg)`." maxlog = 1
+    return nothing
+end
+
 # Sizes the per-particle arrays, classifies the particles and tabulates the partners' face vectors of the band's slots
 # (geometry: once per cloud); called before a flux pass (`prepare_geometry!`, after the scheme's slot weights `dw`)
 _prepare_wall_faces!(::Any, pg, dw) = nothing

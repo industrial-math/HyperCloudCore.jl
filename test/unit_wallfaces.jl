@@ -149,6 +149,11 @@ end
         fL = Flux{1, 8, Float64}((State{8, Float64}(ntuple(k -> 1.0 + 0.1k, 8)),)); fR = Flux{1, 8, Float64}((State{8, Float64}(ntuple(k -> 2.0 - 0.1k, 8)),))
         FL = flux(eq_f, fL[1]); FR = flux(eq_f, fR[1])
         @test w(fL, fR, FL, FR, eq_f) == AlignedRusanovFlux()(fL, fR, FL, FR, eq_f)
+        # misuse: the faces inside another scheme (no closure: they ran as an ordinary flux) are refused; a scheme without
+        # them on a grid whose walls close their pairs is warned (ordinary ghost walls, not conservative)
+        @test_throws ArgumentError GeneralRKTimeStepper(eq_f, UpwindDivergence(Float64, 1, 8, 1, :Classic, w), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        plain = scheme(8, RusanovFlux())
+        @test_logs (:warn, r"no wall faces") match_mode = :any prepare_geometry!(plain, full_grid(true))
     end
 
     @testset "The content of a closed tube: to round-off with the faces and the closure, standard pipeline" begin
