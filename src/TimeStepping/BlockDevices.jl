@@ -24,11 +24,11 @@ struct BlockPart{PG <: ParticleGrid, TS <: BlockTimeStepper, BS <: BlockState, F
     bs::BS
     activate::F
     scratch::Dict{DataType, Any}    # the exchange array per partial type (a `Growable`, on the part's storage)
-    rows::Dict{Int, Any}            # per wall tag: the gathered mirrored ghost rows of all blocks and the ghost map
+    rows::Dict{Any, Any}            # per wall tag (or group of tags): the gathered mirrored ghost rows of all blocks and the ghost map
 end
 function BlockPart(pg::ParticleGrid{D, W, T}, ts::BlockTimeStepper{D, W, T}, bs::BlockState{W, T}; activate = nothing) where {D, W, T}
     ts.blocks == bs.blocks || throw(ArgumentError("BlockPart: the stepper runs the blocks $(ts.blocks), the state holds $(bs.blocks)"))
-    return BlockPart(pg, ts, bs, activate, Dict{DataType, Any}(), Dict{Int, Any}())
+    return BlockPart(pg, ts, bs, activate, Dict{DataType, Any}(), Dict{Any, Any}())
 end
 @inline _activate(pt::BlockPart) = (pt.activate === nothing || pt.activate(); nothing)
 # `f(pt)` on every part with its device made current: concurrently, one task per part, when every part has its own device
@@ -67,8 +67,9 @@ end
 
 A block state of the block equation `eq` split over devices: `parts` hold consecutive block ranges that cover
 `1:num_blocks(eq)` in order, each on its device (its storage) with the whole cloud, its stepper and its state. A step
-runs the phases of [`BlockTimeStepper`](@ref) in lockstep over the parts and exchanges, through host buffers, the
-per-particle partial sums of the reductions, the MOOD flags and the mirrored ghost rows of the kinetic walls:
+is the step of [`BlockTimeStepper`](@ref) (the same code, over a list of parts) in lockstep over the parts, and
+exchanges, through host buffers, the per-particle partial sums of the reductions, the MOOD flags and the mirrored ghost
+rows of the kinetic walls:
 
 - the sources give their reduction in the additive form ([`reduction_partial_type`](@ref)), the frame velocity of a
   Lagrangian mover in [`fluid_velocity_partial_type`](@ref), the cross-block admissibility of MOOD in
@@ -76,22 +77,24 @@ per-particle partial sums of the reductions, the MOOD flags and the mirrored gho
   are formed in block order on the host;
 - the MOOD flag pass runs per part, the flags are OR-ed over the parts, the drop pass runs on every part (the same
   orders everywhere), as does every host-side decision;
-- a kinetic wall: the mirrored ghost rows of all blocks are gathered per tag (`nb × ghosts` states, exchanged per
-  application), and every part runs the operator's reduction (`block_wall_reduce`, unchanged) and its application on
-  them, so the walls are those of the single stepper bit for bit.
+- a kinetic wall: the mirrored ghost rows of all blocks are gathered per tag, or per group of walls with the same
+  condition object as the single stepper groups them (`nb × ghosts` states, exchanged per application), and every
+  part runs the operator's reduction (`block_wall_reduce`, unchanged) and its application on them, so the walls are
+  those of the single stepper bit for bit.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts); the exchanges in between run on the host.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`: every part moves its own positions and orders). Not supported on a split state: moving
-boundary pieces, the particle adaptivity and the reordering (host events of the single stepper). The result agrees
+boundary pieces, free bodies, the particle adaptivity and the reordering (host events of the single stepper), the wall
+faces and the MOOD diagnostics. The result agrees
 with the single stepper to round-off (the partial sums are added in a different order).
 """
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
     parts::Vector{P}
     host::Dict{Any, Any}            # host exchange buffers: a partial type → (recv, acc); `(:max, T)` → those of `_exchange_max!`; a wall tag → the ghost rows
-    ghosts::Dict{Int, Any}          # per wall tag: (the ghost indices, the geometry version they belong to)
+    ghosts::Dict{Any, Any}          # per wall tag (or group of tags): (the ghost indices, the geometry version they belong to)
 end
 function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart}
     isempty(parts) && throw(ArgumentError("BlockDevices: no parts"))
@@ -107,19 +110,21 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     p1 = first(parts)
     for pt in parts
         pt.ts.pde === eq || pt.ts.pde == eq || throw(ArgumentError("BlockDevices: every part's stepper must be built for the equation"))
-        (pt.ts.inner.num_stages == p1.ts.inner.num_stages && pt.ts.inner.tableau == p1.ts.inner.tableau &&
+        (pt.ts.stages.num_stages == p1.ts.stages.num_stages && pt.ts.stages.tableau == p1.ts.stages.tableau &&
          length(pt.ts.explicit_sources) == length(p1.ts.explicit_sources) && length(pt.ts.implicit_sources) == length(p1.ts.implicit_sources)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the tableau and the sources"))
         isempty(pt.bs.blocks) && throw(ArgumentError("BlockDevices: a part holds no blocks ($(pt.bs.blocks))"))
         # (the drop passes run per part and the flags are exchanged: parts with another criterion, strategy or check
         # form gave a MOOD that was silently skipped on some parts, and mixed `mood_substeps` crashed the compiler)
-        (typeof(pt.ts.inner.mood) == typeof(p1.ts.inner.mood) && pt.ts.inner.mood == p1.ts.inner.mood &&
-         _checks_substeps(pt.ts.inner) == _checks_substeps(p1.ts.inner)) ||
+        (typeof(pt.ts.stages.mood) == typeof(p1.ts.stages.mood) && pt.ts.stages.mood == p1.ts.stages.mood &&
+         _checks_substeps(pt.ts.stages) == _checks_substeps(p1.ts.stages)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the MOOD settings (criterion, strategy, `mood_substeps`)"))
         # (the wall faces' closure sums over the blocks of one state: on a part it saw its own blocks as all of them)
-        _scheme_flux(pt.ts.inner.divergence_interpolator) isa WallFaces &&
+        _scheme_flux(pt.ts.stages.divergence_interpolator) isa WallFaces &&
             throw(ArgumentError("BlockDevices: wall faces (`wall_faces`, conservative walls) are not available on a split state"))
         has_moving_pieces(pt.pg.geometry) && throw(ArgumentError("BlockDevices: moving boundary pieces are not supported on a split state"))
+        # (the load of the gas on a body reduces over all blocks before the step: the split step left the bodies at rest)
+        has_free_bodies(pt.pg.geometry) && throw(ArgumentError("BlockDevices: free bodies are not supported on a split state"))
         mood_diagnostics(pt.ts) === nothing ||
             throw(ArgumentError("BlockDevices: the MOOD diagnostics are not available on a split state (build the steppers without `diagnostics`)"))
     end
@@ -137,12 +142,12 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         reduction_partial_type(st.term) === nothing &&
             throw(ArgumentError("BlockDevices: the source $(typeof(st.term)) gives no additive form of its reduction (`reduction_partial_type`)"))
     end
-    if !(p1.ts.inner.mood.criterion isa NoMOOD) && admissible_partial_type(eq) === nothing && _overrides_block_admissible(eq)
+    if !(p1.ts.stages.mood.criterion isa NoMOOD) && admissible_partial_type(eq) === nothing && _overrides_block_admissible(eq)
         throw(ArgumentError("BlockDevices: $(typeof(eq)) implements `block_admissible` without its additive form (`admissible_partial_type`), which a split state needs"))
     end
     _lagrangian_type(p1.pg.mover) && fluid_velocity_partial_type(eq) === nothing &&
         throw(ArgumentError("BlockDevices: a Lagrangian mover on a split state needs the additive form of `block_fluid_velocity` (`fluid_velocity_partial_type`)"))
-    return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Int, Any}())
+    return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
 end
 # Whether an equation implements `block_admissible` itself (the default is `true`, additive form or not)
 function _overrides_block_admissible(eq::HyperbolicPDE{D, W, T}) where {D, W, T}
@@ -261,19 +266,6 @@ end
     finalize_admissible(eq, sums[p]) || (triggered[p] = true)
     return nothing
 end
-# The local flags of the inadmissible count: a block of the part not admissible (the cross-block check is exchanged)
-@inline function _local_inadmissible_body!(p, flags, is_boundary, eq, Y, N, nb, off)
-    if is_boundary[p]
-        flags[p] = false
-        return nothing
-    end
-    ok = true
-    for b in 1:nb
-        ok &= block_is_admissible(eq, Y[(b - 1) * N + p], b + off)
-    end
-    flags[p] = !ok
-    return nothing
-end
 # The gathered mirrored ghost rows of all blocks of a wall tag (`rows[(b − 1) ng + j]`: block `b` of the `j`-th ghost)
 # seen as the block-major scratch of the whole state (`x[(b − 1) N + g]`, `gmap[g] = j`); a bits kernel argument
 struct _GhostRows{A, M}
@@ -296,16 +288,16 @@ Adapt.adapt_structure(to, x::_GhostRows) = _GhostRows(adapt(to, x.rows), adapt(t
     return nothing
 end
 
-# The ghosts of a tag (host indices), cached by the geometry version of the first part's grid, with the per-part
-# device copies of the index list and of the map particle → position in the list
-function _ghost_list!(devs::BlockDevices, tag::Int, N::Int)
+# The ghosts of a tag or a group of tags (host indices), cached by the geometry version of the first part's grid, with
+# the per-part device copies of the index list and of the map particle → position in the list
+function _ghost_list!(devs::BlockDevices, tag, N::Int)
     pg1 = first(devs.parts).pg
     v   = pg1.meta.geometry_version
     cached = get(devs.ghosts, tag, nothing)
     cached !== nothing && cached[2] == v && return cached[1]::Vector{Int}
     isb  = Array(view(pg1.core.is_boundary, 1:N))
     tags = Array(view(pg1.core.tags, 1:N))
-    list = findall(i -> isb[i] && tags[i] == tag, 1:N)
+    list = findall(i -> isb[i] && tags[i] in tag, 1:N)       # (`in` an integer: equality)
     gmap = zeros(Int, N)
     for (j, g) in enumerate(list)
         gmap[g] = j
@@ -319,14 +311,8 @@ function _ghost_list!(devs::BlockDevices, tag::Int, N::Int)
     devs.ghosts[tag] = (list, v)
     return list
 end
-# The mirrored ghost rows of all blocks of `tag`, gathered from the parts' scratches and given to every part
-function _gather_ghost_rows!(devs::BlockDevices{D, W, T}, tag::Int, N::Int; wall_state::Bool = false) where {D, W, T}
-    _gather_ghost_rows!(devs, tag, N, :rows, 1, 4, pt -> parent(pt.ts.ghost_scratch))
-    wall_state && _gather_ghost_rows!(devs, tag, N, :rows_w, 5, 6, pt -> parent(pt.ts.ghost_scratch_w))
-    return nothing
-end
 # One scratch (`get(pt)`) gathered into the parts' rows arrays at `slot_all` / `slot_local` of `pt.rows[tag]`
-function _gather_ghost_rows!(devs::BlockDevices{D, W, T}, tag::Int, N::Int, key::Symbol, slot_all::Int, slot_local::Int, get::F) where {D, W, T, F}
+function _gather_ghost_rows!(devs::BlockDevices{D, W, T}, tag, N::Int, key::Symbol, slot_all::Int, slot_local::Int, get::F) where {D, W, T, F}
     list = _ghost_list!(devs, tag, N)
     ng   = length(list)
     nb   = num_blocks(devs.pde)
@@ -351,63 +337,31 @@ function _gather_ghost_rows!(devs::BlockDevices{D, W, T}, tag::Int, N::Int, key:
     end
     return nothing
 end
-_ghost_rows(pt::BlockPart, tag::Int, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRows(parent(r[1]), parent(r[3]), N, ng))
-_ghost_rows_w(pt::BlockPart, tag::Int, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRows(parent(r[5]), parent(r[3]), N, ng))
+_ghost_rows(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRows(parent(r[1]), parent(r[3]), N, ng))
+_ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRows(parent(r[5]), parent(r[3]), N, ng))
 
 # =========================================================================
-# THE STEP IN LOCKSTEP OVER THE PARTS
+# THE STEP: the phases of the block step in lockstep over the parts (`_step_parts!`, BlockStepper.jl), with the
+# exchanges below where a phase reduces over all blocks of a particle
 # =========================================================================
-function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
-    eq    = devs.pde
-    parts = devs.parts
-    _foreach_part(parts) do pt
-        _block_step_begin!(pt.ts, eq, pt.pg, pt.bs, time, dt)
-    end
-    p1     = first(parts)
-    inner1 = p1.ts.inner
-    s      = inner1.num_stages
-    bt     = inner1.tableau
-    moving = _block_moving(p1.pg)
-    for i in 1:s
-        if i == 1
-            _devices_form_candidate!(devs, 1, dt, time)
-        else
-            _devices_checkpoint!(devs, i, dt, time)
-            if moving
-                _foreach_part(parts) do pt
-                    _block_stage_geometry!(pt.ts, pt.pg, i, time, time + bt.c_t[i] * dt)
-                end
-            end
-        end
-        _devices_rhs!(devs, i, time + bt.c_t[i] * dt, true)
-    end
-    _devices_checkpoint!(devs, s + 1, dt, time)
-    _foreach_part(parts) do pt
-        _block_step_end!(pt.ts, eq, pt.pg, pt.bs, time, dt)
-    end
-    return nothing
-end
-
-# The stage array of checkpoint / stage `i` of a part
-@inline _part_stage(pt::BlockPart, i::Int) = (inner = pt.ts.inner; i > inner.num_stages ? inner.rho_cand : inner.Y_stages[i])
+(devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T} = _step_parts!(devs, devs.parts, devs.pde, time, dt)
 
 # The reduction of source `n` (explicit or implicit) at the stage array of index `i`: the partials over every part's
 # blocks, the sum, the parameters on every part
-function _devices_reduce!(devs::BlockDevices{D, W, T}, which::Symbol, n::Int, i::Int, t_i, dt_coeff) where {D, W, T}
-    N  = first(devs.parts).pg.meta.N
+function _reduce_source!(devs::BlockDevices, parts, which::Val, n::Int, i::Int, t_i, dt_coeff)
+    N  = first(parts).pg.meta.N
     nb = num_blocks(devs.pde)
-    src(pt) = which === :implicit ? pt.ts.implicit_sources[n] : pt.ts.explicit_sources[n]
-    P = reduction_partial_type(src(first(devs.parts)).term)
-    _foreach_part(devs.parts) do pt
-        st  = src(pt)
+    P  = reduction_partial_type(_part_source(first(parts), which, n).term)
+    _foreach_part(parts) do pt
+        st  = _part_source(pt, which, n)
         buf = _part_scratch!(pt, P, N)
         off = first(pt.bs.blocks) - 1
         foreach_particle(_block_partial_body!, get_backend(), N,
             (buf, st.term, _OffsetBlocks(parent(_part_stage(pt, i)), off * N), N, nb, pt.bs.blocks, pt.pg, pt.pg.core.is_boundary, t_i))
     end
     _exchange_sum!(devs, P, N)
-    _foreach_part(devs.parts) do pt
-        st = src(pt)
+    _foreach_part(parts) do pt
+        st = _part_source(pt, which, n)
         ensure_capacity!(st.params, N)
         foreach_particle(_block_finalize_body!, get_backend(), N,
             (st.params, st.term, pt.scratch[P], pt.pg, pt.pg.core.is_boundary, t_i, dt_coeff))
@@ -415,211 +369,75 @@ function _devices_reduce!(devs::BlockDevices{D, W, T}, which::Symbol, n::Int, i:
     return nothing
 end
 
-function _devices_form_candidate!(devs::BlockDevices{D, W, T}, i::Int, dt::T, time::Real) where {D, W, T}
-    parts  = devs.parts
-    eq     = devs.pde
-    inner1 = first(parts).ts.inner
-    s      = inner1.num_stages
-    bt     = inner1.tableau
-    N      = first(parts).pg.meta.N
-    is_final = i > s
-    t_i = is_final ? time + dt : time + bt.c_t[i] * dt
-    _foreach_part(parts) do pt
-        _launch_predictor!(pt.ts, pt.pg, N, pt.bs.nb, i, dt)
-    end
-    if !is_final && !isempty(first(parts).ts.implicit_sources)
-        a_ii = bt.a[i, i]
-        implicit = abs(a_ii) > T(1e-14)
-        for n in eachindex(first(parts).ts.implicit_sources)
-            _devices_reduce!(devs, :implicit, n, i, t_i, implicit ? dt * a_ii : zero(T))
-            _foreach_part(parts) do pt
-                src = pt.ts.implicit_sources[n]
-                if implicit
-                    _launch_implicit_step!(pt.ts, pt.pg, src, _part_stage(pt, i), pt.ts.inner.K_I_stages[i], N, pt.bs.nb, dt * a_ii, t_i, n == 1)
-                else
-                    _launch_implicit_rhs!(pt.ts, pt.pg, src, _part_stage(pt, i), pt.ts.inner.K_I_stages[i], N, pt.bs.nb, t_i, n == 1)
-                end
-            end
-        end
-    end
-    _devices_apply_bcs!(devs, i, t_i)
-    return t_i
-end
-
-# The boundary conditions of the stage array `i` on every part: a kinetic wall with the mirrored fit per part, the
-# gather of the ghost rows of all blocks, then the operator's reduction and application on every part over them; every
-# other condition per part
-function _devices_apply_bcs!(devs::BlockDevices{D, W, T}, i::Int, t) where {D, W, T}
-    parts = devs.parts
-    eq    = devs.pde
-    N     = first(parts).pg.meta.N
-    nb    = num_blocks(eq)
-    for (tag, bc) in first(parts).pg.geometry.bc_map
-        if _is_block_wall(bc, eq)
-            _foreach_part(parts) do pt
-                _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, pt.bs.nb)
-            end
-            ws = uses_wall_state(bc.op)
-            _gather_ghost_rows!(devs, tag, N; wall_state = ws)
-            ng = length(devs.ghosts[tag][1])
-            _foreach_part(parts) do pt
-                params = _wall_params!(pt.ts, bc, tag, eq)
-                ensure_capacity!(params, N)
-                rows = _ghost_rows(pt, tag, N, ng)
-                c  = pt.pg.core
-                gm = _wall_motion(pt.pg, tag, t)
-                foreach_listed(_block_wall_reduce_body!, get_backend(), _tag_list!(pt.ts, pt.pg, tag)...,
-                    (params, bc.op, eq, rows, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, tag,
-                     ws ? _ghost_rows_w(pt, tag, N, ng) : nothing))
-                _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, pt.bs.nb, params, rows)
-            end
-        else
-            _foreach_part(parts) do pt
-                _block_bc!(bc, pt.ts, pt.pg, _part_stage(pt, i), tag, eq, t, N, pt.bs.nb)
-            end
-        end
-    end
+# A kinetic wall on a split state: the mirrored ghost rows of all blocks of the tag (or group of tags), gathered from
+# the parts and given to every part
+function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
+    _gather_ghost_rows!(devs, tag, N, :rows, 1, 4, pt -> parent(pt.ts.ghost_scratch))
+    wall_state && _gather_ghost_rows!(devs, tag, N, :rows_w, 5, 6, pt -> parent(pt.ts.ghost_scratch_w))
     return nothing
 end
-
-# The right-hand side of stage `i` on every part: the frame velocity of a moving grid (exchanged for the Lagrangian
-# movers), the flux pass per part, the explicit sources with their exchanged reductions
-function _devices_rhs!(devs::BlockDevices{D, W, T}, i::Int, t_i, full::Bool) where {D, W, T}
-    parts = devs.parts
-    eq    = devs.pde
-    N     = first(parts).pg.meta.N
-    nb    = num_blocks(eq)
-    pg1   = first(parts).pg
-    if _block_moving(pg1)
-        if _lagrangian_type(pg1.mover)
-            P = fluid_velocity_partial_type(eq)
-            _foreach_part(parts) do pt
-                buf = _part_scratch!(pt, P, N)
-                foreach_particle(_velocity_partial_body!, get_backend(), N,
-                    (buf, eq, _OffsetBlocks(parent(pt.ts.inner.Y_stages[i]), (first(pt.bs.blocks) - 1) * N), N, nb, pt.bs.blocks, pt.pg.core.is_boundary))
-            end
-            _exchange_sum!(devs, P, N)
-            _foreach_part(parts) do pt
-                alpha = pt.pg.mover isa ScaledLagrangianMover ? pt.pg.mover.alpha : one(T)
-                foreach_particle(_velocity_finalize_body!, get_backend(), N,
-                    (pt.ts.grid_w, eq, pt.scratch[P], alpha, pt.pg.core.is_boundary, zero(Space{D, T})))
-            end
-        else
-            _foreach_part(parts) do pt
-                foreach_particle(_block_velocity_body!, get_backend(), N,
-                    (pt.ts.grid_w, pt.pg.mover, eq, parent(pt.ts.inner.Y_stages[i]), N, pt.bs.nb, pt.pg, pt.pg.core.is_boundary, t_i, zero(Space{D, T})))
-            end
-        end
-    end
-    _foreach_part(parts) do pt
-        _launch_flux!(pt.ts, eq, pt.pg, i, t_i, full, N, pt.bs.nb)
-    end
-    for n in eachindex(first(parts).ts.explicit_sources)
-        full && _devices_reduce!(devs, :explicit, n, i, t_i, zero(T))
-        _foreach_part(parts) do pt
-            _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, pt.bs.nb, t_i, full)
-        end
-    end
-    return nothing
+function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)
+    ng = length(devs.ghosts[tag][1])
+    return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing)
 end
 
-# The MOOD checkpoint on every part (see `_block_checkpoint!`): the same fixed point everywhere, the flags exchanged
-function _devices_checkpoint!(devs::BlockDevices{D, W, T}, i::Int, dt::T, time::Real) where {D, W, T}
-    parts  = devs.parts
-    inner1 = first(parts).ts.inner
-    N      = first(parts).pg.meta.N
-    t_prev = time + inner1.tableau.c_t[i - 1] * dt
-    reach  = order_reach(inner1.divergence_interpolator, inner1.mood.strategy)
-    full = true
-    while true
-        _devices_form_candidate!(devs, i, dt, time)
-        cand_sub = _checks_substeps(inner1)
-        if cand_sub
-            _foreach_part(parts) do pt
-                _block_form_substep!(pt.ts, pt.pg, i, dt)
-            end
-        end
-        if !_devices_detect_and_drop!(devs, i, cand_sub, full, dt)
-            inner1.mood.criterion isa NoMOOD || (inner1.work.inadmissible[] += _devices_count_inadmissible(devs, i, cand_sub))
-            return nothing
-        end
-        _foreach_part(parts) do pt
-            work = pt.ts.inner.work
-            copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
-            expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
-        end
-        _devices_rhs!(devs, i - 1, t_prev, false)
-        full = false
+# The frame velocity of a Lagrangian mover from the exchanged partials (`fluid_velocity_partial_type`); the other
+# movers do not read the state across the blocks
+function _frame_velocity!(devs::BlockDevices{D, W, T}, parts, eq, i::Int, t_i) where {D, W, T}
+    pg1 = first(parts).pg
+    _lagrangian_type(pg1.mover) || return _local_frame_velocity!(parts, eq, i, t_i)
+    N  = pg1.meta.N
+    nb = num_blocks(eq)
+    P  = fluid_velocity_partial_type(eq)
+    _foreach_part(parts) do pt
+        buf = _part_scratch!(pt, P, N)
+        foreach_particle(_velocity_partial_body!, get_backend(), N,
+            (buf, eq, _OffsetBlocks(parent(pt.ts.stages.Y_stages[i]), (first(pt.bs.blocks) - 1) * N), N, nb, pt.bs.blocks, pt.pg.core.is_boundary))
     end
+    _exchange_sum!(devs, P, N)
+    _foreach_part(parts) do pt
+        alpha = pt.pg.mover isa ScaledLagrangianMover ? pt.pg.mover.alpha : one(T)
+        foreach_particle(_velocity_finalize_body!, get_backend(), N,
+            (pt.ts.grid_w, eq, pt.scratch[P], alpha, pt.pg.core.is_boundary, zero(Space{D, T})))
+    end
+    return nothing
 end
 
 # The partials of the cross-block admissibility of the candidate `i` on every part, summed (the host sum returned)
-function _devices_admissible_sums!(devs::BlockDevices, i::Int, cand_sub::Bool, full::Bool, N::Int)
+function _devices_admissible_sums!(devs::BlockDevices, parts, i::Int, cand_sub::Bool, full::Bool, N::Int)
     eq = devs.pde
     P  = admissible_partial_type(eq)
     nb = num_blocks(eq)
-    _foreach_part(devs.parts) do pt
+    _foreach_part(parts) do pt
         buf = _part_scratch!(pt, P, N)
         foreach_particle(_admissible_partial_body!, get_backend(), N,
             (buf, eq, _OffsetBlocks(_block_candidate_array(pt.ts, i, cand_sub), (first(pt.bs.blocks) - 1) * N), N, nb, pt.bs.blocks,
-             pt.pg.core.is_boundary, parent(pt.ts.inner.work.dirty), full))
+             pt.pg.core.is_boundary, parent(_part_work(pt).dirty), full))
     end
     return _exchange_sum!(devs, P, N)
 end
-
-function _devices_detect_and_drop!(devs::BlockDevices, i::Int, cand_sub::Bool, full::Bool, dt)
-    parts  = devs.parts
-    eq     = devs.pde
-    inner1 = first(parts).ts.inner
-    inner1.mood.criterion isa NoMOOD && return false
-    N = first(parts).pg.meta.N
-    # a criterion that reads the scale of every particle's state (MOODk): the largest component over the blocks of all
-    # parts, exchanged before the flag passes
-    scaled = _needs_scale(inner1.mood.criterion)
-    if scaled
-        _foreach_part(parts) do pt
-            _state_scales!(pt.ts.inner.work, parent(_block_reference(pt.ts, i, cand_sub)), N, pt.bs.nb)
-        end
-        _exchange_max!(devs, pt -> parent(pt.ts.inner.work.scale), N)
-    end
-    _foreach_part(parts) do pt
-        _mood_reset!(pt.ts.inner.work, N)
-        _launch_flag_pass!(pt.ts, eq, pt.pg, i, cand_sub, full, N, pt.bs.nb,
-                           _mood_implicit_parts(pt.ts.inner, i, dt, !isempty(pt.ts.implicit_sources)); scales_ready = scaled,
-                           dt = _mood_check_step(pt.ts.inner, dt))
-    end
+# The cross-block admissibility of the candidates from the exchanged partials (`admissible_partial_type`; without one
+# the default `block_admissible`, `true`, holds)
+function _cross_flags!(devs::BlockDevices, parts, eq, i::Int, cand_sub::Bool, full::Bool, N::Int)
     P = admissible_partial_type(eq)
-    if P !== nothing
-        _devices_admissible_sums!(devs, i, cand_sub, full, N)
-        _foreach_part(parts) do pt
-            work = pt.ts.inner.work
-            foreach_particle(_admissible_finalize_body!, get_backend(), N,
-                (parent(work.triggered), eq, pt.scratch[P], pt.pg.core.is_boundary, parent(work.dirty), full))
-        end
+    P === nothing && return nothing
+    _devices_admissible_sums!(devs, parts, i, cand_sub, full, N)
+    _foreach_part(parts) do pt
+        work = _part_work(pt)
+        foreach_particle(_admissible_finalize_body!, get_backend(), N,
+            (parent(work.triggered), eq, pt.scratch[P], pt.pg.core.is_boundary, parent(work.dirty), full))
     end
-    _exchange_or!(devs, pt -> parent(pt.ts.inner.work.triggered), N)
-    changed = false
-    for pt in parts
-        _activate(pt)
-        changed = _mood_drop_pass!(pt.ts.inner.mood, pt.ts.inner.work, pt.pg)   # (the same on every part)
-    end
-    return changed
+    return nothing
 end
 
-# Interior particles whose candidate is not admissible: a block of any part, or the cross-block check of the summed partials
-function _devices_count_inadmissible(devs::BlockDevices, i::Int, cand_sub::Bool)
-    parts = devs.parts
-    eq    = devs.pde
-    N     = first(parts).pg.meta.N
-    N == 0 && return 0
-    _foreach_part(parts) do pt
-        foreach_particle(_local_inadmissible_body!, get_backend(), N,
-            (parent(pt.ts.inner.work.scratch), pt.pg.core.is_boundary, eq, _block_candidate_array(pt.ts, i, cand_sub), N, pt.bs.nb, first(pt.bs.blocks) - 1))
-    end
-    flags = copy(_exchange_or!(devs, pt -> parent(pt.ts.inner.work.scratch), N))
+# The count of inadmissible candidates: the flags of the blocks of every part OR-ed, the cross-block check of the summed
+# partials on the host
+_cross_in_kernel(::BlockDevices) = Val(false)
+function _count_inadmissible_flags(devs::BlockDevices, parts, eq, i::Int, cand_sub::Bool, N::Int)
+    flags = copy(_exchange_or!(devs, pt -> parent(_part_work(pt).scratch), N))
     P = admissible_partial_type(eq)
     if P !== nothing
-        sums = _devices_admissible_sums!(devs, i, cand_sub, true, N)
+        sums = _devices_admissible_sums!(devs, parts, i, cand_sub, true, N)
         isb  = Array(view(first(parts).pg.core.is_boundary, 1:N))
         for p in 1:N
             isb[p] && continue
@@ -662,7 +480,7 @@ function get_time_step(devs::BlockDevices{D, W, T}; cached_weights::Bool = true)
     dt = T(Inf)
     for pt in devs.parts
         _activate(pt)
-        dt = min(dt, get_time_step(pt.pg, devs.pde, pt.ts.inner.divergence_interpolator, pt.bs; cached_weights))
+        dt = min(dt, get_time_step(pt.pg, devs.pde, pt.ts.stages.divergence_interpolator, pt.bs; cached_weights))
     end
     return dt
 end

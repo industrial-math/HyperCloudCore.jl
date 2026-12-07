@@ -36,16 +36,17 @@ particle_buffers(pg::ParticleGrid, ::Bool) = (
 slot_buffers(pg::ParticleGrid) = (pg.neighbor.indices, pg.neighbor.weights, pg.neighbor.distances)
 fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors)
 
-particle_buffers(ts::GeneralRKTimeStepper, moving::Bool) = (
-    ts.rho_n, ts.rho_cand, (_checks_substeps(ts) ? (ts.rho_sub,) : ())..., ts.Y_stages..., ts.K_E_stages..., ts.K_I_stages...,
-    (moving ? (ts.x_n, ts.x_cand, ts.X_stages..., ts.K_X_stages..., ts.v_n, ts.v_cand, ts.V_stages..., ts.K_V_stages...) : ())...,
-    ts.work.triggered, ts.work.changed, ts.work.dirty, ts.work.scratch, ts.work.snapshot, ts.work.triggered_step,
-    (ts.work.scale === nothing ? () : (ts.work.scale,))..., _diagnostic_buffers(ts.work.diagnostics, 1)...)
+# The stage buffers from their declaration (`StageBuffers`): the state buffers `nb` entries per particle (`_Blocked`), the
+# positions and volumes of a moving grid and the MOOD masks one, the diagnostics per (particle, block)
+particle_buffers(sb::_Stages, moving::Bool) = _stage_particle_buffers(sb, moving, 1)
+_stage_particle_buffers(sb::_Stages, moving::Bool, nb::Int) = (
+    map(g -> _Blocked(g, nb), (_state_buffers(sb)..., _substep_buffers(sb)...))..., (moving ? _moving_buffers(sb) : ())...,
+    _mask_buffers(sb.work)..., _diagnostic_buffers(sb.work.diagnostics, nb)...)
 # The MOOD diagnostics: per (particle, block) and, the rejections per component, `W` entries per (particle, block)
 _diagnostic_buffers(::Nothing, nb::Int) = ()
 _diagnostic_buffers(d::MOODDiagnostics, nb::Int) =
     (map(g -> _Blocked(g, nb), _block_buffers(d))..., _Blocked(d.components, nb * d.W), _particle_buffers(d)...)
-slot_buffers(ts::GeneralRKTimeStepper) =
+slot_buffers(ts::_Stages) =
     uses_slot_buffers(ts.divergence_interpolator) ? (ts.int_buffer.df_flux, ts.int_buffer.df_scratch, ts.int_buffer.mask) : ()
 
 particle_buffers(w::MLSWeights, ::Bool) = (w.inv_moment, w.ok)
@@ -73,7 +74,7 @@ _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
 # the grid's conditions first (a full copy of the state grew outside the reservation at the first wall pass).
 function _prepare_budget!(ts::BlockTimeStepper, pg)
     _body_scratch!(ts.pde, pg)
-    _wall_budget!(_scheme_flux(ts.inner.divergence_interpolator), ts.inner.K_E_stages)
+    _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
     _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
     for (tag, bc) in pg.geometry.bc_map
         _is_block_wall(bc, ts.pde) && _wall_params!(ts, bc, tag, ts.pde)
@@ -99,25 +100,20 @@ struct _Blocked{G <: Growable}
 end
 # The scratch of the scheme (the interaction buffer, the gradient cache) is replicated for the blocks of one launch
 function particle_buffers(ts::BlockTimeStepper, moving::Bool)
-    inner, nb = ts.inner, length(ts.blocks)
+    sb, nb = ts.stages, length(ts.blocks)
     nc = _launch_width(ts, nb)
-    blocked = map(g -> _Blocked(g, nb), (inner.rho_n, inner.rho_cand, (_checks_substeps(inner) ? (inner.rho_sub,) : ())...,
-                                         inner.Y_stages..., inner.K_E_stages..., inner.K_I_stages...))
-    return (blocked...,
-            (moving ? (inner.x_n, inner.x_cand, inner.X_stages..., inner.K_X_stages..., inner.v_n, inner.v_cand, inner.V_stages...,
-                       inner.K_V_stages..., ts.grid_w) : ())...,
-            inner.work.triggered, inner.work.changed, inner.work.dirty, inner.work.scratch, inner.work.snapshot, inner.work.triggered_step,
-            (inner.work.scale === nothing ? () : (inner.work.scale,))..., _diagnostic_buffers(inner.work.diagnostics, nb)...,
+    return (_stage_particle_buffers(sb, moving, nb)...,
+            (moving ? (ts.grid_w,) : ())...,
             ts.donors,
             map(st -> st.params, (ts.explicit_sources..., ts.implicit_sources...))...,
             (isempty(ts.wall_params) ? () : (_Blocked(ts.ghost_scratch, nb), values(ts.wall_params)...))...,
             (length(parent(ts.ghost_scratch_w)) > 0 || ts.ghost_scratch_w.fixed ? (_Blocked(ts.ghost_scratch_w, nb),) : ())...,
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
-            (_scheme_flux(inner.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(inner.divergence_interpolator).slot, nc),) : ())...,
+            (_scheme_flux(sb.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(sb.divergence_interpolator).slot, nc),) : ())...,
             Iterators.flatten(_scratch_buffers(g) for g in values(ts.ghost_geom))...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
-slot_buffers(ts::BlockTimeStepper) = map(g -> _Blocked(g, _launch_width(ts, length(ts.blocks))), slot_buffers(ts.inner))
+slot_buffers(ts::BlockTimeStepper) = map(g -> _Blocked(g, _launch_width(ts, length(ts.blocks))), slot_buffers(ts.stages))
 particle_buffers(bs::BlockState, ::Bool) = (_Blocked(bs.data, bs.nb), _Blocked(bs.cfl, bs.nb))
 
 _array_bytes(a::AbstractArray) = length(a) * sizeof(eltype(a))

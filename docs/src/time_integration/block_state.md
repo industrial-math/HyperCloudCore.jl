@@ -44,12 +44,17 @@ block-major order (block ``b`` of particle ``i`` at index ``(b - 1) N + i``): ev
 vector over the particles, the layout devices want. The width ``W`` is a compile-time constant, the block
 count a run-time number.
 
-[`BlockTimeStepper`](@ref) owns a `GeneralRKTimeStepper` for ``W`` components and runs its stage kernels
-block by block on the views of the block state, with the equation wrapped as `BlockOf(eq, b)`: the grid,
-the neighbour search, the MLS weights and the scheme's pre-pass are shared by all blocks. The stage
-functions of `GeneralRKTimeStepper` take their state arrays as arguments for that reason (the boundary
-conditions receive the reference state of the step start the same way, `apply_boundary_conditions!`);
-the stepper's own step advances any state array, `pg.rhos` by default.
+[`BlockTimeStepper`](@ref) runs the stage kernels of `GeneralRKTimeStepper` for ``W`` components block by block
+on the views of the block state, with the equation wrapped as `BlockOf(eq, b)`: the grid, the neighbour search, the
+MLS weights and the scheme's pre-pass are shared by all blocks. Both steppers hold the same stage buffers
+(`ts.stages`, a `HyperCloudCore.StageBuffers`: the scheme, MOOD and its scratch, the static tableau, the options and
+the buffers, the state buffers of the block stepper sized to ``n_b N``); the buffers are declared once with their
+sizing class (per particle and block, per particle on a moving grid, per neighbour slot), which `update_size!` and
+the memory budget both read. The kernels of `GeneralRKTimeStepper` take their state arrays as arguments for that
+reason (the boundary conditions receive the reference state of the step start the same way,
+`apply_boundary_conditions!`); the stepper's own step advances any state array, `pg.rhos` by default.
+[`build_block_timestepper`](@ref) builds the block stepper from a builder context (the options of
+`build_timestepper`, no memory reservation: the stepper is reserved with its state).
 
 ```julia
 eq  = MyDVM(...)                                   # a HyperbolicPDE{D, W, T} with num_blocks(eq) = nb
@@ -57,7 +62,7 @@ pg  = ParticleGrid(geom, dxs, weight, W)           # W components per particle
 bs  = BlockState(eq, pg)
 set_block_states!((x, b) -> initial_block(x, b), bs, pg)
 ts  = BlockTimeStepper(eq, MUSCL(T, D, W, 2, VenkatakrishnanLimiter(), RusanovFlux()), RK3_SSP_Tableau(T))
-dt  = 0.3 * get_time_step(pg, eq, ts.inner.divergence_interpolator, bs)
+dt  = 0.3 * get_time_step(pg, eq, ts.stages.divergence_interpolator, bs)
 ts(eq, pg, bs, t, dt)
 f_b = block_view(bs, b)                            # the states of block b
 ```
@@ -168,8 +173,11 @@ one node with several GPUs, each holding the whole cloud and a range of blocks, 
 part ([`BlockPart`](@ref)) is a grid on its device, a [`BlockTimeStepper`](@ref) and a [`BlockState`](@ref) built for
 its block range (the `blocks` keyword of both), and a callable that makes the device current. The flux of a block
 depends on that block alone, so the right-hand side needs no exchange; what couples the blocks are per-particle
-reductions, and the step runs the phases of the single stepper in lockstep over the parts, exchanging their
-**partial sums** through host buffers (summed in block order, `(D + 2) N` numbers at a time):
+reductions. Both run **one block step over a list of parts and an exchange object**: the stepper of a whole state is
+the one part, whose exchanges do nothing (its reductions read all blocks in one kernel, `block_reduce`,
+`block_admissible`, and nothing goes through the host); a split state runs the same phases in lockstep over its
+parts and exchanges their **partial sums** through host buffers (summed in block order, `(D + 2) N` numbers at a
+time):
 
 - the sources, in the additive form of [`reduction_partial_type`](@ref), [`block_partial`](@ref) (the contribution
   of a block range, which adds up over ranges: the moments of those velocities) and [`finalize_reduction`](@ref)
@@ -180,14 +188,16 @@ reductions, and the step runs the phases of the single stepper in lockstep over 
   ([`admissible_partial_type`](@ref), [`block_admissible_partial`](@ref), [`finalize_admissible`](@ref)), each with
   the same fallback to the direct form;
 - the MOOD flags, OR-ed over the parts before the drop pass that every part runs (the same orders everywhere);
-- for a kinetic wall, the mirrored ghost rows of all blocks, gathered per tag (`nb × ghosts` states, the ghosts
-  being few) and read through the same indices as the whole scratch: every part then runs the operator's reduction
-  and application on them unchanged, so the walls are those of the single stepper bit for bit (no additive form of a
-  wall is needed; a specular reflection's flux balance reads the whole distribution twice);
+- for a kinetic wall, the mirrored ghost rows of all blocks, gathered per tag or per group of walls with the same
+  condition object, as the single stepper groups them (`nb × ghosts` states, the ghosts being few), and read through
+  the same indices as the whole scratch: every part then runs the operator's reduction and application on them
+  unchanged, so the walls are those of the single stepper bit for bit (no additive form of a wall is needed; a
+  specular reflection's flux balance reads the whole distribution twice);
 - [`host_reduction`](@ref) gives a user's per-particle partial (a snapshot's moments) summed over the parts.
 
-An equation that implements `block_admissible` without the additive form is refused, as are moving boundary pieces,
-the particle adaptivity and the reordering (host events of the single stepper). The result agrees with the single stepper to round-off (the partials are added in a different order).
+An equation that implements `block_admissible` without the additive form is refused, as are moving boundary pieces, free bodies,
+the particle adaptivity and the reordering (host events of the single stepper), the wall faces (their closure sums
+over all blocks of a state) and the MOOD diagnostics (recorded per stepper, with no reading of the parts as one). The result agrees with the single stepper to round-off (the partials are added in a different order).
 Checked with host parts: two and three parts of a four-block transport with the implicit mean relaxation, with
 inflow and outflow, with MOOD u1 and the cross-block admissibility (the same flags and orders on every part), with
 a Lagrangian mover and with reflecting walls whose operator reads the mirror partner's block from another part,
