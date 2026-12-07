@@ -89,12 +89,14 @@ Volume of the region. Analytic for [`Cuboid`](@ref), [`Ball`](@ref) and their tr
 copies. Every other shape is integrated on a lattice of about `samples` cubic cells over its bounding box, each
 cell counted with the volume fraction `clamp(1/2 - φ/h, 0, 1)` of its centre's signed distance (exact for a
 wall parallel to a cell face, second order otherwise: relative errors below 1e-5 in 2-D and 1e-3 in 3-D at
-the default for piecewise smooth boundaries). Define a method for shapes whose volume is known.
+the default for piecewise smooth boundaries). A shape whose bounding box is empty or flat (an intersection of
+disjoint or touching pieces) has volume 0. Define a method for shapes whose volume is known.
 """
 function shape_volume(s::AbstractShape{D, T}; samples::Int = 2_000_000) where {D, T}
     mins, maxs = bounding_box(s)
     all(isfinite, mins) && all(isfinite, maxs) || throw(ArgumentError("shape_volume: the shape is unbounded"))
     L  = maxs .- mins
+    all(>(zero(T)), L) || return zero(T)                   # an empty or flat box (disjoint or touching intersections)
     h0 = (prod(L) / samples)^(1 / D)                      # cubic cells: the fraction below assumes one width
     ns = ntuple(d -> max(2, ceil(Int, L[d] / h0)), Val(D))
     h  = Space{D, T}(ntuple(d -> L[d] / ns[d], Val(D)))
@@ -552,7 +554,9 @@ end
 `t = 0` the motion should be the identity). A domain built from a shape with moving pieces moves their ghost
 particles with them every stage, removes interior particles they cover and refills the region they leave
 (see the docs on moving boundaries). The static methods (`signed_distance(m, x)` etc.) evaluate the piece at
-`t = 0`; [`at_time`](@ref) gives the shape at a time. A moving piece must not contain another one. A motion in
+`t = 0`; [`at_time`](@ref) gives the shape at a time. The motion is evaluated at `t ≥ 0` only (also by the
+differences that give the piece's acceleration, [`wall_acceleration`](@ref), which are one-sided near `t = 0`), so it
+may be undefined before (a `sqrt(t)` ramp). A moving piece must not contain another one. A motion in
 another float type than the shape (`rotating(1.0)` on a Float32 shape) is converted to the shape's type.
 """
 struct Moving{D, T, S <: AbstractShape{D, T}, F} <: AbstractShape{D, T}
@@ -664,7 +668,8 @@ end
 
 The acceleration of the boundary piece of `shape` nearest to `x` at time `t` (zero for a static piece): that of
 the body point at `x`, `c̈ + (Ω̇ + Ω²) (x - c)` for the pose `(c, R, v = ċ, Ω)`, with `c̈` and `Ω̇` by central
-differences of the pose in `t` (step `∛eps(T)`; exact for the built-in uniform motions). A `MirrorBC` operator
+differences of the pose in `t` (step `δ = ∛eps(T) max(1, |t|)`; exact for the built-in uniform motions), one-sided
+(second order, `t`, `t + δ`, `t + 2δ`) for `0 ≤ t < δ`, so that a motion is never evaluated before `t = 0`. A `MirrorBC` operator
 receives it in the [`WallPoint`](@ref).
 """
 function wall_acceleration(s::AbstractShape{D, T}, x::Space{D, T}, t) where {D, T}
@@ -676,9 +681,15 @@ function wall_acceleration(s::AbstractShape{D, T}, x::Space{D, T}, t) where {D, 
     return a + (Ωdot + m.Ω * m.Ω) * (x - m.c)
 end
 
-# Time derivatives of a piece's pose: (c̈, Ω̇) at `t` by central differences (exact for the uniform motions)
+# Time derivatives of a piece's pose: (c̈, Ω̇) at `t` by central differences (exact for the uniform motions). A motion
+# is only evaluated at t ≥ 0 (it may be undefined before, e.g. a `sqrt(t)` ramp): within a step of `t = 0` the
+# difference is one-sided (second order, also exact for the uniform motions)
 function _pose_derivatives(pc::Moving{D, T}, t::T) where {D, T}
     δ = cbrt(eps(T)) * max(one(T), abs(t))
+    if zero(T) <= t < δ
+        m0, m1, m2 = pose(pc, t), pose(pc, t + δ), pose(pc, t + 2δ)
+        return (4 * m1.v - 3 * m0.v - m2.v) / (2δ), (4 * m1.Ω - 3 * m0.Ω - m2.Ω) / (2δ)
+    end
     mp, mm = pose(pc, t + δ), pose(pc, t - δ)
     return (mp.v - mm.v) / (2δ), (mp.Ω - mm.Ω) / (2δ)
 end

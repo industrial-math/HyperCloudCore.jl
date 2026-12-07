@@ -303,8 +303,10 @@ particle management does one at the end of a call). The search of one round of e
 for a few dozen changed particles; with up to eight rounds per call it was most of the cost of the management on
 flows whose active region is small (a 3-D blast: 77 %).
 
-Host grids in the row-major layout only; returns `false` without changing anything otherwise, or when the slot
-buffers are frozen (`reserve!`) and too small: the caller then searches in full.
+Host grids in the row-major layout only: returns `false` without changing anything on other grids. It also returns
+`false` when the slot buffers are frozen (`reserve!`) and too small; by then the cell list (`pg.bins`) has been rebuilt
+for the new particle set and the counts of the marked particles written (`pg.neighbor.counts`, `pg.shared.bit_buffer`),
+but no list or slot range has changed. The caller then searches in full, which rebuilds all of them.
 """
 function _repair_neighbours!(pg::ParticleGrid{D, M, T}, new_index::Vector{Int}, dirty::Vector{Int}) where {D, M, T}
     nd = pg.neighbor

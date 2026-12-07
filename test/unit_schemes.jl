@@ -1811,7 +1811,7 @@ end
     @testset "max_events" begin
         pg, _ = clustered_cloud_2d()
         @test length(HyperCloudCore._detect_events(pg, ParticleAdaptivity(Float64; exclude_reduced_order = false, max_events = 1), kmax)) == 1
-        @test_throws AssertionError ParticleAdaptivity(Float64; max_events = 0)
+        @test_throws ArgumentError ParticleAdaptivity(Float64; max_events = 0)
     end
 
     @testset "Rounds: a call serves the events the spacing kept apart" begin
@@ -1832,7 +1832,7 @@ end
             rep2 = adapt_particles!(pg, ParticleAdaptivity(Float64; exclude_reduced_order = false, volume_estimator = est), kmax)
             @test rep2.inserted + rep2.removed == 0                        # nothing left for a second call
         end
-        @test_throws AssertionError ParticleAdaptivity(Float64; max_rounds = 0)
+        @test_throws ArgumentError ParticleAdaptivity(Float64; max_rounds = 0)
         @test ParticleAdaptivity(Float64).max_rounds == 8
     end
 
@@ -1972,7 +1972,7 @@ end
         @test HyperCloudCore._clearance(ad0, Val(2)) == 0.7
         @test HyperCloudCore._max_gap(ad0, Val(3)) ≈ 1.6 * sqrt(1.5) && HyperCloudCore._clearance(ad0, Val(3)) ≈ 0.7 * sqrt(1.5)
         @test HyperCloudCore._max_gap(ParticleAdaptivity(Float64; max_gap = 1.8), Val(3)) == 1.8
-        @test_throws AssertionError ParticleAdaptivity(Float64; max_gap = 0.9)
+        @test_throws ArgumentError ParticleAdaptivity(Float64; max_gap = 0.9)
     end
 
     @testset "MLS volumes of single particles are those of the sweep over the region" begin

@@ -354,10 +354,25 @@ end
         pg.core.positions[3] = Space{1, Float64}(NaN)                                  # a search with a non-finite particle runs
         pg.neighbor(pg)
         @test pg.meta.N == 20
+        # ... and so does the reordering (the Morton keys threw InexactError from UInt32(NaN)); the particles stay a permutation
+        for D in (2, 3)
+            pgr = ParticleGrid(get_rectangular_domain(Float64, ntuple(_ -> 0.0, D), ntuple(_ -> 1.0, D)), ntuple(_ -> 0.25, D),
+                               ExponentialWeightFunction(1.0, 0.6), 1)
+            N = pgr.meta.N
+            pgr.core.positions[3] = Space{D, Float64}(ntuple(d -> d == 1 ? NaN : 0.5, D))
+            pgr.core.positions[7] = Space{D, Float64}(ntuple(d -> isodd(d) ? Inf : -Inf, D))
+            for i in 1:N; pgr.core.tags[i] = i; end
+            pgr.reorder(pgr)
+            @test sort(pgr.core.tags[1:N]) == 1:N
+            @test count(i -> any(isnan, pgr.core.positions[i]), 1:N) == 1
+        end
     end
 
     @testset "Small periodic domains do not duplicate neighbours" begin
         geom = get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true)
+        # a period below 2R lists only the nearest image (one-sided stencils): warned once, at the grid's construction
+        @test_logs (:warn, r"shorter than twice the stencil radius") match_mode = :any ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, 0.6), 1)
+        @test_logs ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, 0.6), 1)                                     # once
         for R in (0.45, 0.6)                                   # two and one coarse bins along the axis
             pg = ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, R), 1)
             nb = pg.neighbor
@@ -366,6 +381,53 @@ end
             @test all(i -> !(i in view(nb.indices, nb.ranges[i])), 1:pg.meta.N)
             @test all(i -> length(nb.ranges[i]) == count(j -> j != i && (dd = pg.core.positions[j][1] - pg.core.positions[i][1]; abs(dd - round(dd)) <= R + 1e-12), 1:pg.meta.N), 1:pg.meta.N)
         end
+    end
+
+    @testset "Periodic lengths that are not a multiple of the spacing are warned" begin
+        # L = 1, dx = 0.3: three points at 0, 0.3, 0.6 and a gap of 0.4 across the seam
+        geom = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); is_periodic = (true, false))
+        pg = @test_logs (:warn, r"not a multiple of the spacing 0\.3.*gap of 0\.4.*0\.333") match_mode = :any ParticleGrid(
+            geom, (0.3, 0.25), ExponentialWeightFunction(1.0, 0.45), 1)
+        @test sort(unique(round.(first.(pg.core.positions[1:pg.meta.N]); digits = 12))) == [0.0, 0.3, 0.6]   # (unchanged)
+        @test_logs ParticleGrid(geom, (0.3, 0.25), ExponentialWeightFunction(1.0, 0.45), 1)                       # once
+        @test_logs ParticleGrid(geom, (0.25, 0.3), ExponentialWeightFunction(1.0, 0.45), 1)       # a commensurate axis, or a wall: quiet
+    end
+
+    @testset "A domain without a shape: the tag function must agree with is_interior" begin
+        BCD = Dict{Int, AbstractBoundaryCondition}
+        inside(x) = all(0 .<= x .<= 1)
+        good = GeometricDomain(Val(:rectangular), SVector(0.0, 0.0), SVector(1.0, 1.0), SVector(false, false), inside,
+                               x -> inside(x) ? 0 : 1, BCD())
+        pg = ParticleGrid(good, (0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
+        @test pg.meta.N_interior == 121
+        # a tag 0 at the ghost-band corner made those outside points interior (6 of them)
+        corner = GeometricDomain(Val(:rectangular), SVector(0.0, 0.0), SVector(1.0, 1.0), SVector(false, false), inside,
+                                 x -> (x[1] < 0 && x[2] < 0) || inside(x) ? 0 : 1, BCD())
+        @test_throws ArgumentError ParticleGrid(corner, (0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
+        # a boundary tag at interior points (the wall rows) is inconsistent as well
+        rows = GeometricDomain(Val(:rectangular), SVector(0.0, 0.0), SVector(1.0, 1.0), SVector(false, false), inside,
+                               x -> all(0 .< x .< 1) ? 0 : 1, BCD())
+        @test_throws ArgumentError ParticleGrid(rows, (0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
+    end
+
+    @testset "Adaptivity and sweep refuse invalid input" begin
+        @test_throws ArgumentError ParticleAdaptivity(; samples_per_dx = 0)                   # (a BoundsError later)
+        @test_throws ArgumentError ParticleAdaptivity(; min_gap = -0.1)
+        @test_throws ArgumentError ParticleAdaptivity(; min_gap = 1.0)
+        @test_throws ArgumentError ParticleAdaptivity(; max_gap = 0.9)
+        @test_throws ArgumentError ParticleAdaptivity(; clearance = -0.5)
+        @test_throws ArgumentError ParticleAdaptivity(; max_events = 0)
+        @test_throws ArgumentError ParticleAdaptivity(; max_rounds = 0)
+        @test ParticleAdaptivity(Float32; min_gap = 0, clearance = 0).min_gap === 0f0
+        pg32 = ParticleGrid(get_rectangular_domain(Float32, (0f0,), (1f0,); is_periodic = true), (0.05f0,),
+                            ExponentialWeightFunction(1f0, 0.125f0), 1)
+        # rules for another float type: a clear error (a bare MethodError before)
+        @test_throws ArgumentError adapt_particles!(pg32, ParticleAdaptivity(), 1)
+        @test_throws MethodError adapt_particles!(pg32, ParticleAdaptivity(Float32), 1.5)
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; samples_per_dx = 0)
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; clearance = -0.25)
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; min_gap = 0)
+        @test sweep_boundaries!(pg32, 0f0, 0.1f0, 1).inserted == 0                              # no moving pieces: nothing to do
     end
 
     @testset "Narrow ghost band equals the brute-force selection" begin
@@ -709,6 +771,24 @@ end
     n = boundary_normal(TestParaboloid(), SVector(1.0, 1.0))
     @test n ≈ SVector(-2.0, 1.0) / sqrt(5) atol = 1e-6
     @test boundary_tag(TestParaboloid(), SVector(1.0, 1.0)) == 1
+
+    # an empty or flat intersection has volume 0 (a DomainError / InexactError of the lattice integration before), and a
+    # domain on an empty one says so (it reported "mins must not exceed maxs")
+    @test shape_volume(intersect(Cuboid((0.0, 0.0), (1.0, 1.0)), Cuboid((2.0, 0.0), (3.0, 1.0)))) == 0
+    @test shape_volume(intersect(Cuboid((0.0, 0.0), (1.0, 1.0)), Ball((1.5, 0.5), 0.5))) == 0                # touching
+    @test_throws r"empty" GeometricDomain(intersect(Cuboid((0.0, 0.0), (1.0, 1.0)), Cuboid((2.0, 0.0), (3.0, 1.0))))
+
+    # A motion is evaluated at t ≥ 0 only: the acceleration at t = 0 is a one-sided difference (a sqrt(t) ramp threw a
+    # DomainError from motion(-δ) at the first boundary condition), second order and exact for uniform acceleration
+    Id2, Z2 = SMatrix{2, 2}(1.0, 0.0, 0.0, 1.0), zero(SMatrix{2, 2, Float64, 4})
+    ramp = Moving(Ball((0.0, 0.0), 0.1), t -> RigidMotion(SVector(t * sqrt(t), 0.0), Id2, SVector(1.5 * sqrt(t), 0.0), Z2))
+    @test all(isfinite, wall_acceleration(ramp, SVector(0.2, 0.0), 0.0))
+    @test wall_acceleration(ramp, SVector(0.2, 0.0), 1.0) ≈ SVector(0.75, 0.0) rtol = 1e-6                 # central
+    acc = Moving(Ball((0.0, 0.0), 0.1), t -> RigidMotion(SVector(t^2 / 2, 0.0), Id2, SVector(t, 0.0), Z2))
+    @test wall_acceleration(acc, SVector(0.2, 0.0), 0.0) ≈ SVector(1.0, 0.0) rtol = 1e-8
+    @test wall_acceleration(acc, SVector(0.2, 0.0), 1e-7) ≈ SVector(1.0, 0.0) rtol = 1e-8
+    spin = Moving(Ball((0.0, 0.0), 0.1), rotating(2.0))                                                        # uniform: Ω̇ = 0
+    @test norm(HyperCloudCore._pose_derivatives(spin, 0.0)[2]) < 1e-8
 end
 
 # A fluid that is a pressure field (the load on a body from a known field): one component, the traction p n
@@ -764,6 +844,14 @@ HyperCloudCore.wall_traction(::_PressureFluid, m::SVector{1, Float64}, wall) = m
         @test_throws ArgumentError free_body(L; density = 1, fit_degree = 2)
         @test_throws ArgumentError free_body(HalfSpace((1.0,), (1.0,)); density = 1.0)      # unbounded: no mass of its own
         @test free_body(HalfSpace((1.0,), (1.0,)); mass = 2.0, center = (1.0,)).motion.mass == 2.0
+        # without rotation no inertia is needed: a 2-D piston given mass and centre (threw "the shape is unbounded")
+        pist = free_body(Tagged(HalfSpace((1.0, 0.0), (1.0, 0.0)), 2); mass = 20.0, center = (1.0, 0.5), rotate = false).motion
+        @test pist.mass == 20.0 && pist.com == SVector(1.0, 0.5) && !pist.rotate
+        @test_throws ArgumentError free_body(Tagged(HalfSpace((1.0, 0.0), (1.0, 0.0)), 2); mass = 20.0, center = (1.0, 0.5))
+        # invalid input: a zero or indefinite inertia (it divided by zero), a negative clearance
+        @test_throws ArgumentError free_body(Ball((0.5, 0.5), 0.1); mass = 1.0, center = (0.5, 0.5), inertia = 0.0)
+        @test_throws ArgumentError free_body(Ball((0.0, 0.0, 0.0), 0.1); mass = 1.0, center = (0.0, 0.0, 0.0), inertia = [1.0 0 0; 0 -1.0 0; 0 0 1.0])
+        @test_throws ArgumentError free_body(Ball((0.5, 0.5), 0.1); mass = 1.0, center = (0.5, 0.5), inertia = 1.0, clearance = -0.1)
         @test_throws ArgumentError free_body(Cuboid((0.0, 0.0), (1.0, 1.0)) - Moving(Ball((0.5, 0.5), 0.1), translating((1.0, 0.0))); density = 1)
     end
 
@@ -815,6 +903,17 @@ HyperCloudCore.wall_traction(::_PressureFluid, m::SVector{1, Float64}, wall) = m
         Rk, Wk = t3.R[end], t3.W[end]                                                        # (at the last knot)
         @test norm(Rk * t3.inertia * Rk' * Wk - L0) < 1e-12
         @test Rk' * Rk ≈ I && norm(Wk - SVector(1.0, 0.2, 0.1)) > 0.05
+        # Float32, small steps at a late time (dt < 64 eps t): every step is a knot of its own (the round-off tolerance
+        # took each step's start for the previous knot and replaced it: 1 knot, v = -5e-5 instead of -5e-3)
+        g32 = free_body(Tagged(HalfSpace((1f0,), (1f0,)), 2); mass = 1f0, center = (1f0,), gravity = (-1f0,)).motion
+        dt32 = 5f-5
+        for k in 0:99
+            advance_body!(g32, 10f0 + k * dt32, dt32, zero(SVector{1, Float32}), SVector{0, Float32}())
+        end
+        @test length(g32.times) == 101 && isapprox(g32.V[end][1], -100 * dt32; rtol = 1e-4)
+        @test body_state(g32, 10f0 + 50 * dt32).velocity[1] ≈ -51 * dt32 rtol = 1e-4
+        advance_body!(g32, 10f0 + 99 * dt32, dt32, zero(SVector{1, Float32}), SVector{0, Float32}())   # retaken: replaced
+        @test length(g32.times) == 101 && isapprox(g32.V[end][1], -100 * dt32; rtol = 1e-4)
     end
 
     @testset "The load of the fluid: a pressure field on a disc and on the L" begin
@@ -857,7 +956,7 @@ HyperCloudCore.wall_traction(::_PressureFluid, m::SVector{1, Float64}, wall) = m
         # the box and the other piece at its pose, without the body
         @test signed_distance(rest, SVector(0.5, 0.8)) ≈ -0.2                               # (the nearest wall: the lid)
         @test signed_distance(rest, SVector(0.3, 0.2)) > 0 && signed_distance(rest, SVector(0.2, 0.2)) < 0
-        @test HyperCloudCore._surroundings(GeometricDomain(complement(body); mins = (0.0, 0.0), maxs = (1.0, 1.0)), body, 0.0) === nothing
+        @test HyperCloudCore._surroundings(GeometricDomain(complement(body); is_periodic = true, mins = (0.0, 0.0), maxs = (1.0, 1.0)), body, 0.0) === nothing
         @test HyperCloudCore._fluid_side(geom.shape, body) == -1 && HyperCloudCore._fluid_side(geom.shape, other) == -1
         @test HyperCloudCore._fluid_side(box, body) == 0
         # the clearance: a step that would end closer than 0.05 to the lid is shortened along the lid's normal
@@ -895,6 +994,25 @@ HyperCloudCore.wall_traction(::_PressureFluid, m::SVector{1, Float64}, wall) = m
         yc = body_state(bs, 0.4).center[2]
         @test 0.2 < yc < 0.2 + (0.1 * sqrt(2) - 0.12) + 3e-3 && all(v -> iszero(v), bs.Vc)
         @test maximum(v -> v[2], bs.V) > 0.05 && abs(bs.V[end][2]) < 1e-9 && abs(body_state(bs, 0.4).angle - 2.0) < 1e-9
+        # the seam of a union is no wall: a ball moving along a channel of two touching boxes passes it (it stopped
+        # 0.12 before), and the real walls still count next to the seam
+        ball = Ball((0.5, 0.5), 0.1)
+        bm   = free_body(ball; mass = 1.0, center = (0.5, 0.5), rotate = false, clearance = 0.12).motion
+        sb   = body_surface(ball, 0.0125)
+        chan = union(Cuboid((0.0, 0.0), (1.0, 1.0)), Cuboid((1.0, 0.0), (2.0, 1.0)))
+        R0, W0 = SMatrix{2, 2}(1.0I), SVector(0.0)
+        @test HyperCloudCore._keep_clearance(bm, sb, chan, SVector(0.8, 0.5), R0, SVector(1.0, 0.0), W0, 0.1)[1] == SVector(1.0, 0.0)
+        @test HyperCloudCore._keep_clearance(bm, sb, union(Cuboid((0.0, 0.0), (1.1, 1.0)), Cuboid((1.0, 0.0), (2.0, 1.0))),
+                                             SVector(0.8, 0.5), R0, SVector(1.0, 0.0), W0, 0.1)[1] == SVector(1.0, 0.0)   # overlapping
+        whole = Cuboid((0.0, 0.0), (2.0, 1.0))
+        for x0 in (0.5, 0.95, 1.0)                                         # the lid: 0.12 kept, at the seam as elsewhere
+            Vs = first(HyperCloudCore._keep_clearance(bm, sb, chan, SVector(x0, 0.5), R0, SVector(0.0, 3.0), W0, 0.1))
+            @test Vs ≈ first(HyperCloudCore._keep_clearance(bm, sb, whole, SVector(x0, 0.5), R0, SVector(0.0, 3.0), W0, 0.1)) atol = 1e-3
+            @test isapprox(Vs[2], 2.8; atol = 0.02)
+        end
+        # a real wall of a union where its pieces meet (a step) still counts
+        step = union(Cuboid((0.0, 0.0), (1.0, 1.0)), Cuboid((1.0, 0.0), (2.0, 0.55)))
+        @test HyperCloudCore._keep_clearance(bm, sb, step, SVector(0.8, 0.75), R0, SVector(1.0, 0.0), W0, 0.1)[1][1] < 0.9
         # the repulsion: nothing out of range, away from the wall within it, stronger when closer
         rep = PointRepulsion(2e-4, 0.1; range = 0.08, spacing = 0.025)
         @test_throws ArgumentError PointRepulsion(1.0, 0.0; range = 1.0)
@@ -1002,7 +1120,12 @@ end
     end
     # unbounded shapes need the box
     @test_throws ArgumentError GeometricDomain(HalfSpace((0.0, 0.0), (1.0, 0.0)))
-    g2 = GeometricDomain(HalfSpace((0.5, 0.0), (1.0, 0.0)); mins = (0.0, 0.0), maxs = (1.0, 1.0))
+    # ... on the periodic axes; on the others the region must end inside the box (a half space the box only cuts, a box
+    # open along a non-periodic axis continued into the ghost band: interior particles there without a condition)
+    @test_throws ArgumentError GeometricDomain(HalfSpace((0.5, 0.0), (1.0, 0.0)); mins = (0.0, 0.0), maxs = (1.0, 1.0))
+    @test_throws ArgumentError GeometricDomain(Cuboid((0.0, 0.0), (1.0, 1.0); open = (true, false)); mins = (0.0, 0.0), maxs = (1.0, 1.0))
+    g2 = GeometricDomain(intersect(HalfSpace((0.5, 0.0), (1.0, 0.0)), Cuboid((0.0, 0.0), (1.0, 1.0); open = (false, true)));
+                         is_periodic = (false, true), mins = (0.0, 0.0), maxs = (1.0, 1.0))
     @test g2.mins == SVector(0.0, 0.0) && g2.get_tag(SVector(0.7, 0.5)) == 1 && g2.is_interior(SVector(0.3, 0.5))
     # ... and they can be gridded: the volume is that of the shape within the box, computed once (it used to
     # integrate over the unbounded shape: an ArgumentError, or Inf for an open box)
@@ -1022,6 +1145,16 @@ end
     @test gl.mins == SVector(-2.0, -2.0) && isapprox(domain_volume(gl), π; rtol = 1e-4)
     # boundary tags are positive (a tag 0 marked ghosts interior)
     @test_throws ArgumentError Tagged(Cuboid((0.0, 0.0), (1.0, 1.0)), 0)
+    # Periodicity against the shape: a shape bounded along a periodic axis is refused (a periodic disc coupled
+    # opposite sides through the minimum image: 392 interior pairs); a region bounded by half spaces that ends inside
+    # the box is fine; the particles of a region that leaves the box between the probes of the constructor are refused
+    @test_throws ArgumentError get_spherical_domain(Float64, (0.0, 0.0), 1.0; is_periodic = true)
+    @test_throws ArgumentError GeometricDomain(Cuboid((0.0, 0.0), (1.0, 1.0)); is_periodic = (true, false))
+    tri = intersect(HalfSpace((0.0, 0.0), (0.0, -1.0)), HalfSpace((0.0, 0.0), (-1.0, 1.0)), HalfSpace((1.0, 0.0), (1.0, 1.0)))
+    @test domain_volume(GeometricDomain(tri; mins = (0.0, 0.0), maxs = (1.0, 0.5))) ≈ 0.25 rtol = 1e-4
+    gs = GeometricDomain(union(Cuboid((0.0, 0.0), (1.0, 1.0)), Cuboid((0.05, 0.0), (0.15, 1.0); open = (false, true)));
+                         mins = (0.0, 0.0), maxs = (1.0, 1.0))                                   # a column through the box
+    @test_throws ArgumentError ParticleGrid(gs, (0.05, 0.05), ExponentialWeightFunction(1.0, 0.125), 1)
     # A shape string with an anonymous function (a tag map, a motion) builds and its functions can be called from the
     # world the build runs in (the closure is defined by `Core.eval` in a newer world: a MethodError "method too new")
     function string_shape_world()

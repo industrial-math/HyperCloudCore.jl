@@ -52,6 +52,7 @@ Executes a proximity-optimized spatial reordering of the entire particle grid to
   outside the grid, such as a stepper's `mood_flags`, keep the old order until they are next written; `extra` are
   further per-particle arrays (of length at least `N`) permuted along, e.g. the blocks of a block state.
 - 3-D keys have 10 bits per axis: beyond 1024 particles per axis, particles in the same key cell keep their order.
+- Non-finite positions (a blown-up run) are sorted into a fixed key cell (the first for NaN), as the binning does.
 """
 function (rd::ReorderData{D})(pg::ParticleGrid{D}; extra = ()) where {D}
     N = pg.meta.N
@@ -69,8 +70,13 @@ function (rd::ReorderData{D})(pg::ParticleGrid{D}; extra = ()) where {D}
     # 2. Extract domain boundaries from the bins (removed from meta)
     mins = pg.bins.mins
     extents = pg.bins.maxs .- mins
-    # Integer key in 0:top of coordinate `x` on axis `d` (scaled in the grid's float type)
-    key(x, d, top) = UInt32(clamp(floor((x - mins[d]) / extents[d] * oftype(x, top)), 0, top))
+    # Integer key in 0:top of coordinate `x` on axis `d` (scaled in the grid's float type). A non-finite position (a
+    # blown-up run) gets the key 0 (NaN) or an end key (±Inf), as the binning does (`_bin_coordinate`), instead of an
+    # `InexactError` from `UInt32(NaN)`.
+    function key(x, d, top)
+        r = floor((x - mins[d]) / extents[d] * oftype(x, top))
+        return UInt32(ifelse(isnan(r), zero(r), clamp(r, zero(r), oftype(r, top))))
+    end
 
     # 3. Sort using the Morton Curve
     if D == 1

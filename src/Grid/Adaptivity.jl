@@ -18,12 +18,15 @@ export ParticleAdaptivity, adapt_particles!, is_wall
 # exact. All of this is the particle analogue of swept-region remapping in ALE finite volumes.
 
 """
-    ParticleAdaptivity(; max_gap = nothing, min_gap = 0.5, clearance = nothing, samples_per_dx = 2,
-                         exclude_reduced_order = true, max_events = typemax(Int), max_rounds = 8,
-                         volume_estimator = nothing)
+    ParticleAdaptivity(T = Float64; max_gap = nothing, min_gap = 0.5, clearance = nothing, samples_per_dx = 2,
+                       exclude_reduced_order = true, max_events = typemax(Int), max_rounds = 8,
+                       volume_estimator = nothing)
 
 Rules for keeping a moving point cloud well-spaced. Lengths are multiples of the particle spacing
-`dx = minimum(pg.meta.dx)`.
+`dx = minimum(pg.meta.dx)`. `T` is the float type of the grid the rules are used on (`ParticleAdaptivity(Float32;
+...)` for a Float32 grid; [`adapt_particles!`](@ref) refuses other types). Invalid values (`min_gap` outside
+`[0, 1)`, `max_gap ≤ 1`, a negative `clearance`, `samples_per_dx`, `max_events` or `max_rounds` below 1) are an
+`ArgumentError`.
 - **Insertion**: a neighbour pair `(i, j)` farther apart than `max_gap·dx` whose midpoint has no
   particle within `clearance·dx` gets a new particle at the midpoint.
 - **Merge**: a neighbour pair closer than `min_gap·dx` is replaced by one particle at the midpoint.
@@ -72,11 +75,15 @@ function ParticleAdaptivity(::Type{T} = Float64; max_gap = nothing, min_gap = 0.
                             samples_per_dx::Int = 2, exclude_reduced_order::Bool = true,
                             max_events::Int = typemax(Int), max_rounds::Int = 8,
                             volume_estimator::Union{Nothing, VolumeEstimator} = nothing) where {T}
-    @assert min_gap < 1 && (max_gap === nothing || max_gap > 1) "need min_gap < 1 < max_gap (in units of dx)"
+    (0 <= min_gap < 1 && (max_gap === nothing || max_gap > 1)) ||
+        throw(ArgumentError("ParticleAdaptivity: need 0 ≤ min_gap < 1 < max_gap (in units of dx), got min_gap = $min_gap, max_gap = $max_gap"))
+    (clearance === nothing || clearance >= 0) ||
+        throw(ArgumentError("ParticleAdaptivity: clearance must be ≥ 0 (in units of dx), got $clearance"))
+    samples_per_dx >= 1 || throw(ArgumentError("ParticleAdaptivity: samples_per_dx must be at least 1, got $samples_per_dx"))
+    max_events >= 1 || throw(ArgumentError("ParticleAdaptivity: max_events must be at least 1, got $max_events"))
+    max_rounds >= 1 || throw(ArgumentError("ParticleAdaptivity: max_rounds must be at least 1, got $max_rounds"))
     max_gap   === nothing && (max_gap = NaN)              # (by the dimension of the grid, `_max_gap`)
     clearance === nothing && (clearance = NaN)
-    @assert max_events >= 1 "max_events must be at least 1"
-    @assert max_rounds >= 1 "max_rounds must be at least 1"
     return ParticleAdaptivity{T, typeof(volume_estimator)}(T(max_gap), T(min_gap), T(clearance), samples_per_dx,
                                                          exclude_reduced_order, max_events, max_rounds, volume_estimator)
 end
@@ -324,6 +331,13 @@ function adapt_particles!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, 
     # (the copy is kept between the calls and not inferred here: the work is behind a function barrier)
     hg = on_host ? pg : (@_adapt_time :to_host pg _event_grid(pg))
     return _adapt_events!(pg, hg, ad, max_order, escaped, has_candidates, states, own_volumes, gc0)
+end
+
+# Rules built for another float type than the grid's (the Float64 default on a Float32 grid): a clear error instead of
+# a MethodError
+function adapt_particles!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{S}, args...; kwargs...) where {D, M, T, S}
+    S === T && throw(MethodError(adapt_particles!, (pg, ad, args...)))
+    throw(ArgumentError("adapt_particles!: the ParticleAdaptivity is for $S, the grid is $T; build it with ParticleAdaptivity($T; ...)"))
 end
 
 function _adapt_events!(pg::ParticleGrid{D, M, T}, hg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, max_order::Int,
