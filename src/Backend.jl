@@ -264,7 +264,8 @@ arguments are those of the per-particle launch, with the per-block ones marked:
 
 - `PerBlock``(a)`: a block-major array (`nb N` elements, block `b` at `(b − 1) N + 1 … b N`); the body
   gets the view of block `b`;
-- `PerBlockEq``(eq)`: the body gets `BlockOf(eq, b + block_offset)`;
+- `PerBlockEq``(eq[, table])`: the body gets `BlockOf(eq, b + block_offset)`, with a table of the blocks' transport speeds
+  `BlockOf(eq, b + block_offset, table[b + block_offset])`;
 - `PerBlockIndex``()`: the body gets `b + block_offset`;
 - `PerSlot``(x, stride)`: scratch of one launch slot (an `InteractionBuffer`, an interpolator with
   per-particle caches): the body gets `x` with its arrays shifted by `(c − 1) stride` (`_slot_view`), so the
@@ -323,7 +324,7 @@ end
 struct PerBlock{A}
     a::A
 end
-"An equation argument of `foreach_block`: the body gets `BlockOf(eq, b)`, or `BlockOf(eq, b, table[b])` with a table of the blocks' constants."
+"An equation argument of `foreach_block`: the body gets `BlockOf(eq, b)`, or `BlockOf(eq, b, table[b])` with a table of the blocks' transport speeds."
 struct PerBlockEq{EQ, B}
     eq::EQ
     table::B

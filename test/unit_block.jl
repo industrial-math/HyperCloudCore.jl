@@ -123,19 +123,24 @@ end
 
 
 
-# The discrete transport with its block speeds as the blocks' constants (`block_data`): the flux pass reads them from the
-# stepper's table (`block_flux` with the data), the other passes compute them (`block_flux` without)
-struct TabulatedTransport{D, W, T, EQ <: DiscreteTransport{D, W, T}} <: HyperbolicPDE{D, W, T}
+# The discrete transport with its speeds declared (`transport_speeds`; per block `block_transport_speeds`): the numerical
+# fluxes dissipate every component with its own speed (`DiscreteTransport` bounds them all by the largest), and the block
+# stepper tabulates the speeds of every block for its flux pass (the other passes compute them)
+struct SpeedTransport{D, W, T, EQ <: DiscreteTransport{D, W, T}} <: HyperbolicPDE{D, W, T}
     eq::EQ
 end
-TabulatedTransport(eq::DiscreteTransport{D, W, T}) where {D, W, T} = TabulatedTransport{D, W, T, typeof(eq)}(eq)
-HyperCloudCore.num_blocks(g::TabulatedTransport) = HyperCloudCore.num_blocks(g.eq)
-HyperCloudCore.block_data(g::TabulatedTransport{D, W, T}, b::Int) where {D, W, T} =
-    SVector{W, Space{D, T}}(ntuple(k -> g.eq.speeds[(b - 1) * W + k], Val(W)))
-@inline HyperCloudCore.block_flux(g::TabulatedTransport, U::State, b::Int) = HyperCloudCore.block_flux(g.eq, U, b)
-@inline HyperCloudCore.block_flux(g::TabulatedTransport{D, W, T}, U::State{W, T}, b::Int, v::SVector{W, Space{D, T}}) where {D, W, T} =
-    Flux{D, W, T}(ntuple(d -> State{W, T}(ntuple(k -> (@inbounds v[k][d]) * U[k], Val(W))), Val(D)))
-@inline HyperCloudCore.block_max_eigenvalue(g::TabulatedTransport, U::State, d::Int, b::Int) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b)
+SpeedTransport(eq::DiscreteTransport{D, W, T}) where {D, W, T} = SpeedTransport{D, W, T, typeof(eq)}(eq)
+HyperCloudCore.num_blocks(g::SpeedTransport) = HyperCloudCore.num_blocks(g.eq)
+@inline HyperCloudCore.block_transport_speeds(g::SpeedTransport{D, W, T}, d::Int, b::Int) where {D, W, T} =
+    State{W, T}(ntuple(k -> (@inbounds g.eq.speeds[(b - 1) * W + k][d]), Val(W)))
+@inline HyperCloudCore.block_flux(g::SpeedTransport, U::State, b::Int) = HyperCloudCore.block_flux(g.eq, U, b)
+@inline HyperCloudCore.block_max_eigenvalue(g::SpeedTransport, U::State, d::Int, b::Int) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b)
+# one block: the standard form
+const SpeedTransport1{D, W, T} = SpeedTransport{D, W, T, <:DiscreteTransport{D, W, T, 1}}
+@inline HyperCloudCore.transport_speeds(g::SpeedTransport1, d::Int) = HyperCloudCore.block_transport_speeds(g, d, 1)
+@inline flux(g::SpeedTransport1, U::State) = flux(g.eq, U)
+@inline max_eigenvalue(g::SpeedTransport1, U::State, d::Int) = max_eigenvalue(g.eq, U, d)
+@inline fluid_velocity(g::SpeedTransport1, U::State) = fluid_velocity(g.eq, U)
 
 # A block equation with a cross-block admissibility: the mean over all components must stay above 1.5 (and the standard
 # form of it), for the PAD of MOOD on blocks
@@ -463,15 +468,68 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
         @test err < 0.05                     # (a coarse 16² grid and a limiter clipping the extrema: the convergence check is the 1-D one)
     end
 
-    @testset "Tabulated block constants (block_data): the flux pass reads the stepper's table" begin
+    @testset "Linear diagonal transport (transport_speeds): per-component dissipation, frames, the block table" begin
         speeds = [(1.0, 0.5), (-0.5, 1.0), (0.3, -0.7), (-1.0, -0.25)]
-        eq_p = DiscreteTransport(Val(2), speeds)
-        eq_t = TabulatedTransport(eq_p)
-        @test block_data(eq_p, 1) === nothing
+        eq_p = DiscreteTransport(Val(2), speeds)                   # two blocks of two, the generic dissipation
+        eq_t = SpeedTransport(eq_p)                                # the same with its speeds
+        eq_1 = SpeedTransport(DiscreteTransport(Val(4), speeds))   # one block of four: the standard form
+        # the hand computation: the exact upwind flux of every component, max(a, 0) f_L + min(a, 0) f_R with a = v_k,d − w_d
+        upwind(fL, fR, w, ks) = Flux{2, length(ks), Float64}(ntuple(d -> State{length(ks), Float64}(ntuple(length(ks)) do j
+            c = speeds[ks[j]][d] - w[d]
+            max(c, 0) * fL[d][j] + min(c, 0) * fR[d][j]
+        end), 2))
+        fL = Flux{2, 4, Float64}((State{4, Float64}(1.0, 2.0, 0.5, 1.5), State{4, Float64}(0.7, 1.1, 1.3, 0.9)))
+        fR = Flux{2, 4, Float64}((State{4, Float64}(1.2, 1.5, 0.8, 1.0), State{4, Float64}(0.4, 1.6, 1.0, 1.2)))
+        F(eq, f) = Flux{2, length(f[1]), Float64}(ntuple(d -> flux(eq, f[d])[d], 2))
+        @test transport_speeds(eq_1, 2) == State{4, Float64}(0.5, 1.0, -0.7, -0.25)
+        @test transport_speeds(eq_p, 1) === nothing && transport_speeds(BlockOf(eq_p, 2), 1) === nothing
+        for nf in (RusanovFlux(), UpwindFlux(), AlignedRusanovFlux())
+            @test nf(fL, fR, F(eq_1, fL), F(eq_1, fR), eq_1) ≈ upwind(fL, fR, (0.0, 0.0), 1:4) atol = 1e-15
+        end
+        # (the generic flux dissipates every component with the largest speed, 1.0 along both axes)
+        Fg = RusanovFlux()(fL, fR, F(eq_1.eq, fL), F(eq_1.eq, fR), eq_1.eq)
+        @test all(d -> Fg[d] ≈ 0.5 * (F(eq_1, fL)[d] + F(eq_1, fR)[d] - (fR[d] - fL[d])), 1:2)
+        # the ALE frame: the relative speeds, the exact shifted bound from them (the default of `max_eigenvalue(eq, U, d, shift)`)
+        w = SVector(0.4, -0.3)
+        a = ALEFrame(eq_1, w)
+        @test transport_speeds(a, 1) == State{4, Float64}(1.0, -0.5, 0.3, -1.0) .- 0.4
+        @test RusanovFlux()(fL, fR, F(a, fL), F(a, fR), a) ≈ upwind(fL, fR, w, 1:4) atol = 1e-15
+        @test max_eigenvalue(a, fL[1], 1) ≈ 1.4 && max_eigenvalue(a, fL[1], 2) ≈ 1.3
+        @test max_eigenvalue(a, fL[1], 2) == max_eigenvalue(ALEFrame(eq_1.eq, w), fL[1], 2)    # (the test transport's own exact bound)
+        # the Lagrangian frame: the relative speeds to the frame velocity of the mean interface state of the pair, per axis
+        lf = LagrangianFrame(eq_1, 0.5)
+        Fl = RusanovFlux()(fL, fR, F(lf, fL), F(lf, fR), lf)
+        Fl_generic = RusanovFlux()(fL, fR, F(lf, fL), F(lf, fR), LagrangianFrame(eq_1.eq, 0.5))
+        for d in 1:2
+            w_d = 0.5 * fluid_velocity(eq_1, 0.5 * (fL[d] + fR[d]))[d]
+            @test Fl[d] ≈ 0.5 * (F(lf, fL)[d] + F(lf, fR)[d] - abs.(transport_speeds(eq_1, d) .- w_d) .* (fR[d] - fL[d]))
+            @test Fl[d] != Fl_generic[d]
+        end
+        # one component: UpwindFlux takes the transport speed (equal states: the secant path would need `velocity`)
+        s1 = SpeedTransport(DiscreteTransport(Val(1), [(-0.7,)]))
+        g = Flux{1, 1, Float64}((State{1, Float64}(1.0),)); h = Flux{1, 1, Float64}((State{1, Float64}(3.0),))
+        G(eq, f) = Flux{1, 1, Float64}((flux(eq, f[1])[1],))
+        @test UpwindFlux()(g, g, G(s1, g), G(s1, g), s1)[1] == G(s1, g)[1]
+        @test UpwindFlux()(g, h, G(s1, g), G(s1, h), s1)[1][1] ≈ -0.7 * 3.0                # (from the right)
+        a1 = ALEFrame(s1, SVector(-1.0))
+        @test UpwindFlux()(g, h, G(a1, g), G(a1, h), a1)[1][1] ≈ 0.3 * 1.0                 # (relative speed +0.3: from the left)
+        # blocks: the speeds of a block, the stepper's table, the flux and the dissipation from a row of it
+        tab = HyperCloudCore._block_table(eq_t, Array)
+        @test HyperCloudCore._block_table(eq_p, Array) === nothing
+        @test tab == [SVector(transport_speeds(BlockOf(eq_t, b), 1), transport_speeds(BlockOf(eq_t, b), 2)) for b in 1:2]
+        @test tab[2] == SVector(State{2, Float64}(0.3, -1.0), State{2, Float64}(-0.7, -0.25))
         U = State{2, Float64}(1.5, -0.5)
-        @test flux(BlockOf(eq_t, 2, block_data(eq_t, 2)), U) == flux(BlockOf(eq_t, 2), U) == HyperCloudCore.block_flux(eq_p, U, 2)
-        @test HyperCloudCore._block_arg(HyperCloudCore.PerBlockEq(eq_t, [block_data(eq_t, b) for b in 1:2]), 1, 1, 10, 1).data == block_data(eq_t, 2)
-        ic(x, k) = 1 + 0.2 * sin(2π * (x[1] + 0.5 * x[2]) + 0.3k)
+        @test flux(BlockOf(eq_t, 2, tab[2]), U) == flux(BlockOf(eq_t, 2), U) == HyperCloudCore.block_flux(eq_p, U, 2)
+        @test HyperCloudCore._block_arg(HyperCloudCore.PerBlockEq(eq_t, tab), 1, 1, 10, 1).speeds == tab[2]
+        bL = Flux{2, 2, Float64}(ntuple(d -> State{2, Float64}(fL[d][3], fL[d][4]), 2))
+        bR = Flux{2, 2, Float64}(ntuple(d -> State{2, Float64}(fR[d][3], fR[d][4]), 2))
+        for wb in (BlockOf(eq_t, 2), BlockOf(eq_t, 2, tab[2]))
+            @test RusanovFlux()(bL, bR, F(wb, bL), F(wb, bR), wb) ≈ upwind(bL, bR, (0.0, 0.0), 3:4) atol = 1e-15
+            ab = ALEFrame(wb, w)
+            @test RusanovFlux()(bL, bR, F(ab, bL), F(ab, bR), ab) ≈ upwind(bL, bR, w, 3:4) atol = 1e-15
+        end
+        # runs: the blocks reproduce the standard form (both per component), the table on every backend
+        ic(x, k) = 1 + 0.2 * sin(2π * (x[1] + x[2]) + 0.3k)                # (periodic on the unit square)
         function run(eq, backend; streamed = false)
             set_backend!(backend)
             try
@@ -480,26 +538,37 @@ HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = 
                 set_block_states!((x, b) -> State{2, Float64}(ic(x, 2b - 1), ic(x, 2b)), bs, pg)
                 interp = MUSCL(Float64, 2, 2, 2, VenkatakrishnanLimiter(:hard), RusanovFlux(); streamed)
                 ts = BlockTimeStepper(eq, interp, RK2_SSP_Tableau(Float64))
-                advance!((t, d) -> ts(eq, pg, bs, t, d), 0.05, 0.3 / 16 / 2)
-                return ts, bs
+                t = advance!((t, d) -> ts(eq, pg, bs, t, d), 0.05, 0.3 / 16 / 2)
+                return ts, bs, pg, t
             finally
                 set_backend!(PolyesterBackend())
             end
         end
-        ts_p, bs_p = run(eq_p, PolyesterBackend())
-        ts_t, bs_t = run(eq_t, PolyesterBackend())
+        ts_p, bs_p, pg, t = run(eq_p, PolyesterBackend())
+        ts_t, bs_t, _, _  = run(eq_t, PolyesterBackend())
         @test ts_p.block_table === nothing
-        @test ts_t.block_table == [block_data(eq_t, b) for b in 1:2]
+        @test ts_t.block_table == tab
         n = bs_p.nb * bs_p.N[]
-        @test parent(bs_t.data)[1:n] == parent(bs_p.data)[1:n]                # bit for bit
+        pg_f = block_pg_2d(16, 4)
+        for i in 1:pg_f.meta.N
+            pg_f.rhos[i] = State{4, Float64}(ntuple(k -> ic(pg_f.core.positions[i], k), 4))
+        end
+        ts_f = GeneralRKTimeStepper(eq_1, MUSCL(Float64, 2, 4, 2, VenkatakrishnanLimiter(:hard), RusanovFlux()), MOOD(NoMOOD()),
+                                    RK2_SSP_Tableau(Float64))
+        advance!((t, d) -> ts_f(eq_1, pg_f, t, d), 0.05, 0.3 / 16 / 2)
+        @test block_vs_full(bs_t, view(pg_f.rhos, 1:pg_f.meta.N)) < 1e-14
+        # the per-component dissipation is closer to the exact solution f_k(x − v_k t) than the generic one
+        err(bs) = sum(abs(block_view(bs, b)[i][k] - ic(x - SVector(speeds[2(b - 1) + k]) * t, 2(b - 1) + k))
+                      for b in 1:2, (i, x) in enumerate(view(pg.core.positions, 1:pg.meta.N)), k in 1:2) / (4 * pg.meta.N)
+        @test err(bs_t) < err(bs_p)
         # the KernelAbstractions CPU backend: the table as a kernel argument, the split passes of MUSCL
-        _, bs_k = run(eq_t, KABackend(HyperCloudCore.KA.CPU()))
-        @test maximum(maximum(abs.(parent(bs_k.data)[j] - parent(bs_p.data)[j])) for j in 1:n) < 1e-12
+        _, bs_k, _, _ = run(eq_t, KABackend(HyperCloudCore.KA.CPU()))
+        @test maximum(maximum(abs.(parent(bs_k.data)[j] - parent(bs_t.data)[j])) for j in 1:n) < 1e-12
         # streamed: the pre-pass with the blocks of a particle along the warp (`slots_fastest`), the same numbers either way
-        _, bs_ps = run(eq_t, PolyesterBackend(); streamed = true)
-        _, bs_ks = run(eq_t, KABackend(HyperCloudCore.KA.CPU()); streamed = true)
+        _, bs_ps, _, _ = run(eq_t, PolyesterBackend(); streamed = true)
+        _, bs_ks, _, _ = run(eq_t, KABackend(HyperCloudCore.KA.CPU()); streamed = true)
         HyperCloudCore._SLOTS_GATHER[] = false
-        _, bs_kp = try run(eq_t, KABackend(HyperCloudCore.KA.CPU()); streamed = true) finally HyperCloudCore._SLOTS_GATHER[] = true end
+        _, bs_kp, _, _ = try run(eq_t, KABackend(HyperCloudCore.KA.CPU()); streamed = true) finally HyperCloudCore._SLOTS_GATHER[] = true end
         @test maximum(maximum(abs.(parent(bs_ks.data)[j] - parent(bs_ps.data)[j])) for j in 1:n) < 1e-12
         @test parent(bs_ks.data)[1:n] == parent(bs_kp.data)[1:n]                # the layout changes nothing
     end

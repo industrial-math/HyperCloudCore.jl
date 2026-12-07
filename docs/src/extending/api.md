@@ -16,7 +16,8 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 | `max_eigenvalue(eq, U, d) -> T` | always | Rusanov flux, CFL estimate |
 | `wave_speed(eq, U, d) -> T` | for Upwind (Tiwari, Praveen), WENO, `UpwindFlux` (scalar equations, `M = 1`) | the signed speed `∂F_d/∂U` (replaces the deprecated `velocity`) |
 | `fluid_velocity(eq, U) -> Space{D,T}` | for Lagrangian movers | `LagrangianMover`, `ScaledLagrangianMover` |
-| `max_eigenvalue(eq, U, d, shift) -> T` | optional | exact relative wave speed on moving grids |
+| `max_eigenvalue(eq, U, d, shift) -> T` | optional | exact relative wave speed on moving grids (default: from `transport_speeds` if given, else `max_eigenvalue(eq, U, d) + \|shift\|`) |
+| `transport_speeds(eq, d) -> State{M,T}` | optional | a linear diagonal transport `F_d = a_d .* U` (discrete-velocity models): per-component dissipation `\|a_{k,d}\|` in `RusanovFlux`/`UpwindFlux`/`AlignedRusanovFlux` (relative speeds in the moving frames), the exact shifted bound; block equations: `block_transport_speeds(eq, d, b)`, tabulated by the block stepper (default: `nothing`) |
 | `is_admissible(eq, U) -> Bool` | optional | MOOD's physical admissibility detection (default: all components finite) |
 | `nonadvective_rate(eq, U, G) -> State` | optional | what the equation does to a state besides transporting it: the tolerance of `MOODu3` (default: zero) |
 | `state_scale(eq, U) -> State` | optional | the scale of each component: the cap of that tolerance, what `MOODu3` takes for a jump or for noise (default: `abs.(U)`) |

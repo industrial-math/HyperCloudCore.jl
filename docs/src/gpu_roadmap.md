@@ -295,8 +295,8 @@ and reading the stack frames and the allocas of the LLVM module.
   The common pre-pass dropped to 162 registers and no stack.
 - **Run-time indices into the equation.** The node speeds of a discrete-velocity block came from a run-time index
   into the node tables of the equation, a kernel argument. That copied the whole equation (about 1 KB for the
-  orifice mixture) to local memory in every work-item. A block equation now gives such constants through
-  [`block_data`](@ref): the stepper tabulates them once, and the flux pass reads them from that table. The common
+  orifice mixture) to local memory in every work-item. A block equation now gives the speeds through
+  [`block_transport_speeds`](@ref): the stepper tabulates them once, and the flux pass reads them from that table. The common
   flux kernel has 8 bytes of stack left, and its time fell from 152 to 42 ms per orifice step.
 
 The streamed pre-pass also runs with the blocks of one particle along the warp (`foreach_block(…; slots_fastest)`):

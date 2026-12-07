@@ -29,10 +29,13 @@ whose method is typed on the equation itself is refused at the start of the step
 
 [`BlockOf`](@ref)`(eq, b)` is block `b` as an ordinary PDE: `flux` and `max_eigenvalue` forward to the block
 functions with the block index as a run-time field, so a single compiled kernel serves every block.
-Constants a block's flux needs (the node velocities of a discrete-velocity block) can be given by
-[`block_data`](@ref)`(eq, b)`: the stepper tabulates them once, and the flux pass gets `BlockOf(eq, b, data)` and
-calls `block_flux(eq, U, b, data)` with them read from the table. On a GPU, computing them in the kernel with a
-run-time index into tables inside the equation copied the whole equation to local memory in every thread.
+A block whose flux is a linear diagonal transport (a discrete-velocity block: every component moves with its node
+velocity) gives its per-component speeds by [`block_transport_speeds`](@ref)`(eq, d, b)`, the block form of
+[`transport_speeds`](@ref): the numerical fluxes then dissipate every component with its own speed (also in the ALE
+frame of a moving grid, with the relative speed). The stepper tabulates the speeds of all blocks once, and the flux
+pass gets `BlockOf(eq, b, speeds)` and reads the speeds, and the flux `speeds[d] .* U`, from that table. On a GPU,
+computing them in the kernel with a run-time index into tables inside the equation copied the whole equation to local
+memory in every thread.
 
 ## The block state and the stepper
 
@@ -221,7 +224,7 @@ block_max_eigenvalue
 block_admissible
 block_wave_speed
 block_is_admissible
-block_data
+block_transport_speeds
 block_fluid_velocity
 wall_reduction_type
 block_wall_reduce

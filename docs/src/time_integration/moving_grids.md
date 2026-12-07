@@ -105,7 +105,7 @@ fluid_velocity(eq, U) -> Space{D, T}                       # Lagrangian movers o
 max_eigenvalue(eq, U, d, shift) -> T                       # optional, recommended
 ```
 
-The default of the four-argument `max_eigenvalue` is the safe bound $\max|\lambda_d| + |w_d|$. That keeps the scheme stable but gives it more dissipation than the relative speed calls for. Override it with the exact $\max_k |\lambda_{d,k} - w_d|$ to obtain the full benefit of a Lagrangian frame; this matters for Rusanov fluxes in particular.
+The default of the four-argument `max_eigenvalue` is the safe bound $\max|\lambda_d| + |w_d|$. That keeps the scheme stable but gives it more dissipation than the relative speed calls for. Override it with the exact $\max_k |\lambda_{d,k} - w_d|$ to obtain the full benefit of a Lagrangian frame; this matters for Rusanov fluxes in particular. An equation with linear diagonal transport ([`transport_speeds`](@ref)) gets the exact value by default, and its Rusanov flux dissipates every component with its own relative speed $|a_{k,d} - w_d|$ in both frames.
 
 ## Limitations
 

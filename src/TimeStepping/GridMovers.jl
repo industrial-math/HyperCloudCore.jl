@@ -93,6 +93,10 @@ end
 end
 @inline max_eigenvalue(a::ALEFrame, U::State, d::Int) = max_eigenvalue(a.eq, U, d, a.w[d])
 @inline wave_speed(a::ALEFrame, U::State, d::Int) = wave_speed(a.eq, U, d) - a.w[d]
+# (a linear diagonal transport stays one in the frame, with the relative speeds; `nothing` stays `nothing`)
+@inline transport_speeds(a::ALEFrame, d::Int) = _relative_speeds(transport_speeds(a.eq, d), @inbounds a.w[d])
+@inline _relative_speeds(::Nothing, w) = nothing
+@inline _relative_speeds(a::StaticVector, w) = a .- w
 @inline prim2cons(a::ALEFrame, U::State) = prim2cons(a.eq, U)
 @inline cons2prim(a::ALEFrame, W::State) = cons2prim(a.eq, W)
 
