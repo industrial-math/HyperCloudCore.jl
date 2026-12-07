@@ -31,7 +31,7 @@ For scalar equations ($M = 1$) the dissipation coefficient is the Rankine–Hugo
 s_d = \left| \frac{F_d(U_R) - F_d(U_L)}{U_R - U_L} \right| ,
 ```
 
-falling back to $|{\tt velocity}(eq, U_L, d)|$ when $|U_R - U_L| < 10^{-14}$. For systems ($M > 1$) a proper upwind flux would need a characteristic decomposition, so `UpwindFlux` dispatches to `RusanovFlux` instead.
+falling back to $|{\tt velocity}(eq, U_L, d)|$ when $|U_R - U_L| \le \sqrt{\varepsilon}\,\max(|U_L|, |U_R|)$ with $\varepsilon$ = `eps(T)` (the secant loses its digits as the states approach each other). For systems ($M > 1$) a proper upwind flux would need a characteristic decomposition, so `UpwindFlux` dispatches to `RusanovFlux` instead.
 
 ## On moving grids
 

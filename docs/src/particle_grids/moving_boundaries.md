@@ -6,7 +6,7 @@ A piece of the domain's shape can move: `Moving(shape, motion)` turns a shape in
 plate = Moving(Tagged(Cuboid((-0.2, -0.05), (0.2, 0.05)), t -> t + 4), rotating(1.0))
 geom  = GeometricDomain(Cuboid((-1.0, -0.5), (1.0, 0.5); open = (true, false)) - plate;
                         is_periodic = (true, false), mins = (-1.0, -0.5), maxs = (1.0, 0.5),
-                        bc_map = Dict(3 => wall, 4 => wall, 5 => wall, 6 => wall, 7 => wall, 8 => wall))
+                        bc_map = Dict{Int, AbstractBoundaryCondition}(t => wall for t in 3:8))
 ```
 
 `at_time(shape, t)` is the shape with every moving piece at its pose at `t` (a static shape); `wall_velocity(shape, x, t)` and `wall_acceleration(shape, x, t)` the velocity and acceleration of the piece nearest to `x` (the acceleration by central differences of the pose). The moving pieces are looked up by **tag**: every tag of a moving piece must belong to that piece alone (give it its own tags with `Tagged`; tags up to 63), and the grid records the piece of each tag when the particles are generated. A transformation of a moving piece goes inside `Moving` (`Moving(Translated(shape, offset), motion)`): a `Moving` under `Translated` or `Rotated` would move in the wrapper's frame and is refused. A motion in another float type than its shape (`rotating(1.0)` on a Float32 shape) is converted to the shape's type.
@@ -32,7 +32,7 @@ body = free_body(Tagged(L, 5); density = 10 * ρ_gas, clearance = Δx,
 geom = GeometricDomain(Cuboid((0.0, 0.0), (1.0, 1.0)) - body; mins = (0.0, 0.0), maxs = (1.0, 1.0), bc_map = …)
 …                                                                    # time steps as usual
 body_state(body.motion)        # (time, center, rotation, angle, velocity, angular_velocity, force, torque, contact_force)
-body_history(body.motion)      # the same per time step taken, as vectors
+body_history(body.motion)      # the same without `rotation`, per time step taken, as vectors
 ```
 
 - **The motion is a record.** The motion of the piece is a [`RigidBody`](@ref): mass, inertia and centre of mass, and the trajectory as a sequence of knots, one per step. At the start of every step the stepper evaluates the load at the step's time and sets the velocities of the step with the semi-implicit Euler method, ``V^+ = V + \Delta t\,(F/M + g)``, ``\omega^+ = \omega + \Delta t\, I^{-1}\tau`` (3-D: through the angular momentum ``R I R^T \omega``, which a torque-free body keeps to round-off); over the step the body moves with them, ``X_c(t) = X_c + (t - t^n) V^+``, ``R(t) = \exp((t - t^n)\hat\omega^+) R``. The pose is therefore a function of time for everything that reads it, and the rest of this page applies unchanged: the ghosts at the stage times, the wall velocity and acceleration in the `WallPoint`, the sweep. A step that is taken again replaces the record from its start on. The body is first order in time (one load per step); the stages of the fluid see the body's motion of the step, not a motion re-evaluated per stage.

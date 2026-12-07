@@ -23,8 +23,8 @@ happened in the interval before it. It is off by default and costs nothing then:
 place of the container and the kernels are compiled without the recording. Switched on, the criteria go through all
 components of a candidate instead of leaving at the first rejected one, and one pass over the neighbour lists is added
 per step; the results of the run are the same bit for bit. The storage is per particle and block (2 `Int32`, a `UInt16`
-and 5 floats) plus an `Int32` per component, on the storage of the stepper (it is part of `memory_estimate` and
-`reserve!`).
+and 5 floats) plus an `Int32` per component, and per particle 4 `Int32` and a float (the counters of the drop pass
+and of the end of the step), on the storage of the stepper (it is part of `memory_estimate` and `reserve!`).
 
 What is recorded, by pass ([`MOODDiagnostics`](@ref), fields of [`mood_diagnostic_fields`](@ref)):
 
@@ -44,8 +44,9 @@ What is recorded, by pass ([`MOODDiagnostics`](@ref), fields of [`mood_diagnosti
 the blocks, and `MOODu3` classes a stencil by the components of the block it checks (a jump of a component of another
 block does not make it strict; `MOODk` judges every component on its own). `BlockDevices` refuses the diagnostics.
 
-The counters belong to particle indices: a change of the particle count resets them, and a run with adaptivity or
-reordering should reset after every change of the cloud.
+The counters belong to particle indices: a change of the particle count (or of the number of blocks) resets them, and
+a run with adaptivity or reordering should reset after every change of the cloud. The container also counts the steps
+and the flag passes since the reset (`d.steps[]`, `d.checks[]`).
 
 ## Reference
 

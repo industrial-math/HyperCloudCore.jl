@@ -14,7 +14,7 @@ Each particle carries a **consistency order** $k_i \in \{1, \dots, k_{\max}\}$ i
 
 ## Admissibility criteria (`MOODCriterion`)
 
-Every criterion compares the candidate value $U_i^\ast$ with the neighbourhood of the previous stage, $\{U_j\}_{j \in \nu(i) \cup \{i\}}$.
+Every criterion compares the candidate value $U_i^\ast$ with the neighbourhood of a reference state, $\{U_j\}_{j \in \nu(i) \cup \{i\}}$: the previous stage for the substeps of an SSP tableau, the state of the step start otherwise (see [The stage-wise fixed point](@ref)). Below, "the previous stage" stands for that reference.
 
 **`MOODu1(δ)`: relaxed discrete maximum principle.** For each component $m$, a particle fails if
 
@@ -108,7 +108,7 @@ The mode of the Kelvin–Helmholtz layer and the Gresho vortex are what `MOODu2`
 
 **The slip line rows measure a start-up wave, not an overshoot at the layer.** On a jittered cloud the sharp initial jump is no discrete steady state: in the first steps it emits acoustic waves (the pressure deviates by about 1 %) that travel into the plateaus at the speed of sound, and their velocity is the excess in the first number. It sits 7 to 16 spacings from the layer (`MOODu3`: 0.007 at 8 spacings at $t = 0.05$, 0.027 at 10 to 12 spacings at $t = 0.2$, 0.055 midway between the two layers at $t = 1$), while at the layer itself neither `MOODu3`, the VK limiter nor the scheme without a criterion overshoots (0 within two spacings; the scheme without a criterion 0.010 within five). The waves are resolved, so `MOODu3` leaves them alone, as it leaves the mode of a Kelvin–Helmholtz layer. What scores lower here is dissipative: at the source (`MOODu2`, which smears the layer, and the VK limiter) or on the waves themselves (`MOODsmin` drops about a third of the particles in this case). Their amplitude does not shrink under refinement (2.4 to 2.7 % at $64^2$, $128^2$ and $256^2$), as for a start-up transient of a sharp jump; a slightly smoothed initial layer is the way to keep it out of a measurement. A slip line that the first-order scheme has smeared is a resolved shear layer to the criterion, which is what lets a shear layer roll up. Positivity does not depend on the criterion (see PAD below). With a gradient limiter the cached gradients are the limited ones, so the cancellation of the rate at a weak contact (one below `jump`) is lost; MOOD schemes run without a limiter.
 
-**`MOODk(δ; relative = 0.02, relax = 1, flat = 1e-5, ratio = 1/2, smooth = 0.05, rough = 4)`: the DMP for kinetic models.** The state of a kinetic model (a discrete-velocity BGK model, a relaxation system) is one distribution sampled at discrete velocities: every component obeys a transport equation of its own, and the components are coupled only through a relaxation term. Three things make the criteria above strict on it wherever a component varies, also in smooth flow:
+**`MOODk(δ; relative = 0.02, relax = 1, flat = 1e-5, ratio = 1/2, smooth = 0.05, rough = 4, relative_wall = 0)`: the DMP for kinetic models.** The state of a kinetic model (a discrete-velocity BGK model, a relaxation system) is one distribution sampled at discrete velocities: every component obeys a transport equation of its own, and the components are coupled only through a relaxation term. Three things make the criteria above strict on it wherever a component varies, also in smooth flow:
 
 - there are no non-advective terms to take a tolerance from ([`nonadvective_rate`](@ref) is zero), so `MOODu3` is the strict principle with its smooth-extremum test;
 - the scale of a component is not its own magnitude. The tails of a distribution are orders of magnitude below its bulk, and what is noise in one component is set by the whole distribution. A jump test relative to $|f_k|$ (`MOODu3`) calls the smooth variation of a tail across a vortex a jump;
@@ -186,7 +186,7 @@ Independently of the criterion, a candidate state that is not physically admissi
 A strategy answers two questions:
 
 1. **Interface degrees** (`_get_interface_orders`): which degrees the two reconstructions use on an edge $(i, j)$. Only interface-based schemes (MUSCL) ask this question.
-2. **Forcing** (`trigger_halo!`): whether a drop at $p$ also lowers its neighbours.
+2. **Forcing** (`forces_neighbours`, `forced_order`): whether a drop at $p$ also lowers its neighbours.
 
 | Strategy | Interface degrees | Forcing |
 |---|---|---|
@@ -202,7 +202,7 @@ A strategy answers two questions:
 The stepper runs MOOD once per stage. What it checks at checkpoint $k$ (stage $k \ge 2$, or the final combination as $k = s + 1$) depends on the tableau:
 
 - **Explicit SSP tableaus** (SSP coefficient $C > 0$, [`ssp_coefficient`](@ref)): the forward Euler substep $W_{k-1} = Y_{k-1} + (\Delta t / C)\,K_{E,k-1}$ of the canonical Shu–Osher form, against the neighbourhood of $Y_{k-1}$. In that form every stage and the final update are convex combinations $Y_k = v_k U^n + \sum_j \alpha_{kj} W_j$ with $v, \alpha \ge 0$, so if every substep is admissible (and within the local bounds), so is every stage and the result, for any SSP method.
-- **Other tableaus** (classical RK4, the IMEX pairs): the stage candidate $Y_k$ itself, which has no such backing.
+- **Other tableaus** (classical RK4, the IMEX pairs): the stage candidate $Y_k$ itself, against the neighbourhood of the state of the step start $U^n$; this check has no such backing.
 
 Checking the candidates $Y_k$ of an SSP tableau, as the stepper did before, is only equivalent when every substep enters a single stage (Euler, SSP-RK2, SSP-RK3). The final update of SSPRK(5,4) reuses the substeps of stages 2 and 4 ($U^{n+1} = 0.238\,U^n + 0.287\,W_2 + 0.134\,W_4 + 0.341\,W_5$), which are only checked through $Y_3 = 0.444\,U^n + 0.556\,W_2$ and $Y_5 = 0.178\,U^n + 0.822\,W_4$; an admissible $Y_3$ does not make $W_2$ admissible. Also for SSP-RK3 the substep is the more natural object of a DMP check against $Y_{k-1}$: $Y_3 = \tfrac34 U^n + \tfrac14 W_2$ mixes in the old state. `GeneralRKTimeStepper(…; mood_substeps = false)` (builder key `:Time_mood_substeps`) restores the candidate check.
 
@@ -244,19 +244,36 @@ A criterion is a subtype of `MOODCriterion` plus a functor on the `MOOD` wrapper
 ```julia
 struct Positivity <: MOODCriterion end
 
-function (m::MOOD{<:MOODStrategy, Positivity})(interp, p, U_prev_p, nb_slice, U_cand_p, pg, f_neighbours)
+function (m::MOOD{<:MOODStrategy, Positivity})(interp, p, U_prev_p, nb_slice, U_cand_p, pg, U_prev)
     return any(<(0), U_cand_p)          # true = inadmissible
 end
 ```
 
-`f_neighbours[k]` for `k ∈ nb_slice` are the neighbour states of the previous stage.
+`U_prev` is the whole state vector the candidate is checked against (the reference of the checkpoint: $Y_{k-1}$ for the substeps of an SSP tableau, $U^n$ otherwise), indexed by particle: `U_prev[p] == U_prev_p`. `nb_slice` holds the slots of the neighbours of `p` in the neighbour lists, not particle indices. The neighbour states are read through the slot view `nbs = neighbour_states(U_prev, pg)`: `nbs[k]` for `k ∈ nb_slice` is `U_prev[pg.neighbor.indices[k]]`. A strict maximum principle, for example:
+
+```julia
+struct StrictDMP <: MOODCriterion end
+
+function (m::MOOD{<:MOODStrategy, StrictDMP})(interp, p, U_prev_p, nb_slice, U_cand_p, pg, U_prev)
+    nbs = neighbour_states(U_prev, pg)
+    lo = hi = U_prev_p
+    for k in nb_slice
+        lo = min.(lo, nbs[k])
+        hi = max.(hi, nbs[k])
+    end
+    return any(U_cand_p .< lo) || any(U_cand_p .> hi)
+end
+```
+
+The functor runs inside the kernel of the flag pass, once per checked particle, so it has to follow the [rules for kernel bodies](@ref "Rules for kernel bodies").
 
 A strategy subtypes `MOODStrategy` (or `Halo{0}` / `Halo{1}`) and may specialise
 
 ```julia
 _get_interface_orders(::MyStrategy, pg, i, j) -> (d_ij, d_ji)
-trigger_halo!(::MyStrategy, p, pg, orders, snapshot, changed)   # mark every lowered particle in `changed`
-_order_reach(::MyScheme, ::MyStrategy) -> Int                   # if the strategy widens the dependency
+forces_neighbours(::MyStrategy) = true                           # only if the strategy forces (`Halo{1}` does)
+forced_order(::MyStrategy, j, pg, triggered, snapshot) -> Int    # the order `j` is lowered to; default `snapshot[j]`
+_order_reach(::MyScheme, ::MyStrategy) -> Int                    # if the strategy widens the dependency
 ```
 
 ## Reference

@@ -40,7 +40,7 @@ Variants of the same kernel:
 | Call | Used by | Notes |
 |---|---|---|
 | `interp(nb, dists, w, df; scale)` | MUSCL reconstruction | State differences → `SVector{B, State}` |
-| `interp(nb, dists, w, df, mask; scale)` | WENO, Upwind (Tiwari) | Only neighbours with `mask[k] == true`; **no regularization** |
+| `interp(nb, dists, w, df, mask; scale)` | WENO, Upwind (Tiwari) | Only neighbours with `mask[k] == true`; the same conditional regularization (one-sided stencils are degenerate more often) |
 | `interp(nb, dists, w, dF, scratch; scale::Space)` | All divergence evaluations | Flux differences: one moment matrix for all directions, **with a constant term** (see below); returns $\sum_d \partial_d F_d$ |
 
 ## Divergence fits: weights that sum to zero

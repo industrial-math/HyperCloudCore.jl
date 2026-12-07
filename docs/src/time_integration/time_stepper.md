@@ -45,7 +45,9 @@ Keyword options:
 |---|---|---|
 | `reset_orders_per_stage` | `false` | Restore the maximum order before every stage's RHS pass. By default, orders lowered by MOOD stay lowered for the rest of the step. |
 | `full_search_per_stage` | `false` | On moving grids, rebuild the neighbour topology at every stage position instead of only refreshing distances and weights. |
-| `volume_estimator` | `ShepardVolumes()` | How `pg.core.volumes` is recomputed after each step of a moving grid; `nothing` disables it. |
+| `volume_estimator` | `ShepardVolumes()` | How `pg.core.volumes` is recomputed after each step of a moving grid; `nothing` disables it. Not run in the content form of the Lagrangian movers with MUSCL, which keeps the scheme's own volumes (see [Moving Grids (ALE)](@ref)). |
+| `storage` | `Array` | Array type of the stepper's buffers, e.g. `ROCArray` for a grid built with `device_grid` (the interpolator needs the same `storage`). |
+| `mood_substeps` | `true` | MOOD checks the forward Euler substeps of an explicit SSP tableau; `false` checks the stage candidates for every tableau (see the [MOOD page](@ref "The stage-wise fixed point")). |
 
 All buffers (per-stage states $Y_k$ and right-hand sides $K_{E,k}$, $K_{I,k}$, position stages, neighbour gather buffer, MOOD scratch) are owned by the stepper and grown on demand, so one stepper can be reused for any number of steps and grid sizes.
 
@@ -56,11 +58,11 @@ All buffers (per-stage states $Y_k$ and right-hand sides $K_{E,k}$, $K_{I,k}$, p
 1. Copy $U^n$ (and the positions $x^n$ on a moving grid). Reset every particle's order to the scheme's maximum.
 2. For each stage $k = 1, \dots, s$:
    1. **Form $Y_k$:** explicit predictor, `pre_solve_update!` for each implicit source, the diagonal implicit solve if $a_{kk} \ne 0$, then $K_{I,k}$, then boundary conditions. With a single implicit source $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$ follows from the solve itself (no second evaluation of $S_I$); with several sources, or when $a_{kk} = 0$, $S_I(Y_k)$ is evaluated. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
-   2. **MOOD checkpoint** ($k \ge 2$): test $Y_k$ against the neighbourhood of $Y_{k-1}$. Wherever it fails, lower orders, recompute $K_{E,k-1}$ only where it changed, re-form $Y_k$, and repeat until nothing fails. Details are on the [MOOD page](@ref "Multi-Dimensional Optimal Order Detection (MOOD)").
+   2. **MOOD checkpoint** ($k \ge 2$): with an explicit SSP tableau, test the forward Euler substep $W_{k-1} = Y_{k-1} + (\Delta t / C)\,K_{E,k-1}$ against the neighbourhood of $Y_{k-1}$; with any other tableau (or with `mood_substeps = false`), test $Y_k$ against the neighbourhood of $U^n$. Wherever it fails, lower orders, recompute $K_{E,k-1}$ only where it changed, re-form $Y_k$, and repeat until nothing fails. Details are on the [MOOD page](@ref "Multi-Dimensional Optimal Order Detection (MOOD)").
    3. **Move** the grid to $X_k$ (moving grids only).
    4. **Explicit RHS:** pre-gather pass (`update_content!`, every particle, boundary particles included so that both sides of a wall pair carry a reconstruction; up to about 20 % of a step in 3-D, where the ghost band is half the cloud), then flux pass (interior particles; on a domain with [moving pieces](@ref "Moving Boundaries") the moving-grid path runs with grid velocity zero, the pieces' ghosts are placed at every stage time and the cloud is swept after the step), giving $K_{E,k}$ and, on a moving grid, the grid velocities $K_{X,k}$.
-3. **Final checkpoint:** form $U^{n+1}$ (and $x^{n+1}$), apply boundary conditions, and run the MOOD fixed point against $Y_s$.
-4. Write $U^{n+1}$ to `pg.rhos`. On a moving grid, write $x^{n+1}$, run a full neighbour search and recompute the particle volumes.
+3. **Final checkpoint:** form $U^{n+1}$ (and $x^{n+1}$), apply boundary conditions, and run the MOOD fixed point in the same way: the substep $W_s$ against $Y_s$ with an explicit SSP tableau, $U^{n+1}$ against $U^n$ otherwise.
+4. Write $U^{n+1}$ to `pg.rhos`. On a moving grid, write $x^{n+1}$ and run a full neighbour search; with a grid mover, recompute the particle volumes with the `volume_estimator` (in the content form of the Lagrangian movers with MUSCL the volumes the scheme integrated during the step are written instead, and no estimator runs).
 
 Stage 1 has no MOOD check: $Y_1$ contains no explicit flux contribution yet, so no order could change it.
 
@@ -89,7 +91,7 @@ while t < tmax
 end
 ```
 
-`get_time_step` uses the grid geometry of the current step. On a moving grid, call it every step, since the geometry changes. To keep a Lagrangian cloud well-spaced, call `adapt_particles!(pg, adaptivity, _extract_order(interp))` after each step; see [Particle Volumes and Adaptivity](@ref).
+At the top level of a script the loop has to be inside a function (or write `global t += dt`): a loop there cannot assign to the global `t`. `get_time_step` uses the grid geometry of the current step. On a moving grid, call it every step, since the geometry changes. To keep a Lagrangian cloud well-spaced, call `adapt_particles!(pg, adaptivity, _extract_order(interp))` after each step; see [Particle Volumes and Adaptivity](@ref).
 
 ## Reference
 
