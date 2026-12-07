@@ -164,6 +164,7 @@ mutable struct _WallFacesHost
     passes::Int                  # closures made (a diagnostic)
     layer::Any                   # block pipeline: the list of the layer particles (a `Growable` on the faces' storage)
     nlayer::Int
+    split::Any                   # the particles away from the walls and those of the band (`_wall_split_lists!`)
 end
 
 """
@@ -274,7 +275,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     return WallFaces{typeof(flux), false, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, motion), Growable{Int32}(AT),
                                                Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{typeof(wall_half_zero(eq))}(AT), loc,
                                                Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
-                                               Growable{R}(AT), T(cap), first_block, _WallFacesHost(moving, -1, Any[], UInt[], 0, nothing, 0))
+                                               Growable{R}(AT), T(cap), first_block, _WallFacesHost(moving, -1, Any[], UInt[], 0, nothing, 0, nothing))
 end
 # The velocity of the piece of `tag` at `x` (zero for a wall at rest)
 @inline function _wall_velocity(w::WallFaces, tag::Int, x::Space{D, T}) where {D, T}
@@ -426,6 +427,40 @@ end
 
 @inline _wall_store!(::NumericalFluxFunction, eq, i, acc) = nothing
 
+# The faces as the band outside the layer sees them (`_wall_flux_pass!`): the wrapped flux for every pair (no ghost of a
+# closing wall in these stencils), and the residual of the interior pairs as the only accumulator
+struct _BandFaces{W <: WallFaces} <: NumericalFluxFunction
+    w::W
+end
+Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w))
+@inline _slot_view(b::_BandFaces, off::Int, len::Int) = _BandFaces(_slot_view(b.w, off, len))
+@inline (b::_BandFaces)(f_L, f_R, F_L, F_R, eq) = b.w.inner(f_L, f_R, F_L, F_R, eq)
+@inline _aligned_dissipation(b::_BandFaces) = _aligned_dissipation(b.w.inner)
+@inline _dissipation_direction(b::_BandFaces, w_k, dist_k, below::Bool) = _dissipation_direction(b.w.inner, w_k, dist_k, below)
+@inline _per_slot_weights(::_BandFaces) = true
+@inline _wall_particle(b::_BandFaces, eq, pg, U, i) = _wall_tag(b.w, i)           # (the tag of the nearest moving wall)
+@inline _wall_zero(b::_BandFaces, eq) = zero(eltype(b.w.resid))
+@inline _wall_states(::_BandFaces, eq, pg, U, i, j, wt, fij, fji, c, dir) = (fij, fji)
+@inline function _wall_accumulate(b::_BandFaces, r, eq, pg, i, j, k, wt, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T}
+    w = b.w
+    @inbounds if !pg.core.is_boundary[j]
+        rv = w.rev[k]                                               # as `_wall_accumulate` of the faces: the pair's defect
+        σ = rv[1]
+        if σ > zero(T)
+            Vi = pg.core.volumes[i]
+            for a in 1:D
+                r += (σ * (T(2) * Vi * c[a] + rv[a + 1])) * _relative_mass(w, eq, pg, i, j, wt, a, F_num[a], f_L, f_R)
+            end
+        end
+    end
+    return r
+end
+@inline _wall_store!(b::_BandFaces, eq, i, r) = (@inbounds b.w.resid[i] = r; nothing)   # (its outflow and target stay zero)
+@inline _wall_zero(b::_BandFaces, eq::ALEFrame) = _wall_zero(b, eq.eq)
+@inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, wt, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T} =
+    _wall_accumulate(b, r, eq.eq, pg, i, j, k, wt, c, dir, F_num, f_L, f_R)
+@inline _wall_store!(b::_BandFaces, eq::ALEFrame, i, r) = _wall_store!(b, eq.eq, i, r)
+
 # The frames of the moving-grid path. With moving walls the stepper takes that path with the frame velocity zero for
 # the interior particles (`ALEFrame(eq, 0)`): the pairs are those of the equation itself. In the Lagrangian frame the
 # pairs are not closed (`wall_faces` refuses a grid mover, but the kernels of a static run compile that branch too).
@@ -478,6 +513,7 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
     foreach(g -> fill!(parent(g), zero(eltype(g))), host.applied)     # (the factors the stages' right-hand sides hold: none on a new cloud)
     host.version = pg.meta.geometry_version
     host.layer = nothing
+    host.split = nothing
     return nothing
 end
 # The motion of the moving pieces at the time of the pass (the boundary time of the grid: the ghosts were placed there):
@@ -697,6 +733,48 @@ function _wall_layer_list!(w::WallFaces, pg::ParticleGrid)
     host.layer = g; host.nlayer = length(idx)
     return (g, length(idx))
 end
+# The flux pass in two launches: the particles away from the closing walls (role 0) with the flux the faces wrap, those
+# of the band and the layer with the faces. Their stencils hold no ghost of a closing wall, so the wrapped flux gives them
+# the same pairs; the divergence takes the scheme's own path (the cached fit, or the dynamic one) instead of the per-slot
+# weights of the faces: the same weights, summed in another order. On a device the wall-face path in every work-item cost
+# registers and local memory (the half fluxes, the local face and the accumulators held through the slot loop): the flux
+# pass of the lid cavity on a V100 took 3.6 ms per launch against 0.17 ms with ordinary walls, nearly all of it in
+# work-items of particles that have no wall pair at all.
+# The band outside the layer (role 1) runs a third launch with `_BandFaces`: no ghost of a closing wall in its stencils,
+# so it only accumulates the residual of its interior pairs, without the half fluxes, the local face and the outflow
+# that the layer's work-items hold.
+# The lists: every particle of role 0 (ghosts included: the standard pass writes their rows), the interior ones of role 0
+# (the block pipeline zeroes the ghosts' rows in a pass of its own), the band outside the layer and the layer.
+function _wall_split_lists!(w::WallFaces, pg::ParticleGrid)
+    host = w.host
+    host.split === nothing || return host.split
+    N = pg.meta.N
+    role = Array(view(parent(w.role), 1:N))
+    isb  = Array(view(parent(pg.core.is_boundary), 1:N))
+    mk(idx) = (g = Growable(similar(parent(w.role), Int, 0)); ensure_capacity!(g, max(length(idx), 1));
+               isempty(idx) || copyto!(g, 1, idx, 1, length(idx)); (g, length(idx)))
+    host.split = (plain = mk(Int[i for i in 1:N if role[i] == 0x00]), plain_interior = mk(Int[i for i in 1:N if role[i] == 0x00 && !isb[i]]),
+                  band = mk(Int[i for i in 1:N if role[i] == 0x01]), layer = _wall_layer_list!(w, pg))
+    return host.split
+end
+# The standard pipeline's flux pass with closing walls (the scheme is `args[K]`; `split`: the two paths of a device)
+function _wall_flux_pass!(body::F, backend, w::WallFaces, pg, args::Tuple, ::Val{K}, split::Bool) where {F, K}
+    lists = _wall_split_lists!(w, pg)
+    _listed_paths(body, backend, lists.plain..., _replace_at(args, Val(K), _with_flux(args[K], w.inner)), Val(K), split)
+    _listed_paths(body, backend, lists.band..., _replace_at(args, Val(K), _with_flux(args[K], _BandFaces(w))), Val(K), split)
+    _listed_paths(body, backend, lists.layer..., args, Val(K), split)
+    return nothing
+end
+function _listed_paths(body::F, backend, idx, n::Int, args::Tuple, ::Val{K}, split::Bool) where {F, K}
+    if split
+        foreach_listed(body, backend, idx, n, _replace_at(args, Val(K), _CommonPath(args[K])))
+        foreach_listed(body, backend, idx, n, _replace_at(args, Val(K), _RarePath(args[K])))
+    else
+        foreach_listed(body, backend, idx, n, args)
+    end
+    return nothing
+end
+
 # Before the flux pass of a stage state `Y` (block-major, `nb` blocks of `N`): the half fluxes of the layer particles,
 # and the residuals to accumulate anew (all of them, or those of the particles whose fluxes are recomputed)
 function _wall_before_flux!(w::WallFaces, eq, pg::ParticleGrid, Y, nb::Int, slots::Int, dirty, full::Bool)

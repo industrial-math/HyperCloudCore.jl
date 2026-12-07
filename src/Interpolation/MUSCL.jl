@@ -511,6 +511,11 @@ function _foreach_particle_paths(body::F, backend, N::Int, args::Tuple, ::Val{K}
     foreach_particle(body, backend, N, _replace_at(args, Val(K), _RarePath(args[K])))
     return nothing
 end
+# The scheme with another numerical flux, sharing every cache (gradients, weights): the flux pass of the particles away
+# from closing walls runs with the flux that `WallFaces` wraps (`_wall_flux_pass!`)
+@inline _with_flux(m::MUSCL{D, M, T, B, MO, DO, I, L, NF, VG, WG, WD, VS, SF, MC}, f::F) where {D, M, T, B, MO, DO, I, L, NF, VG, WG, WD, VS, SF, MC, F} =
+    MUSCL{D, M, T, B, MO, DO, I, L, F, VG, WG, WD, VS, SF, MC}(m.interpolators, m.limiter, f, m.gradients, m.grad_weights, m.div_weights,
+                                                                m.dweights, m.mweights, m.streamed, m.moment)
 # `args` with `args[K] = x`
 @generated function _replace_at(args::Tuple, ::Val{K}, x) where {K}
     return Expr(:tuple, (j == K ? :x : :(args[$j]) for j in 1:length(args.parameters))...)

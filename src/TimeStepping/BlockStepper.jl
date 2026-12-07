@@ -745,6 +745,13 @@ function _tag_list!(ts::BlockTimeStepper, pg::ParticleGrid, tag::Union{Int, Tupl
     ts.ghost_lists[tag] = (v, g, n, N)
     return (g, n)
 end
+# The flux pass of a block launch over the listed particles (`list = (indices, n)`)
+function _flux_listed!(backend, N::Int, blocks, args::Tuple, off::Int, list, split::Bool)
+    list[2] > 0 || return nothing
+    split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list) :
+            foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list)
+    return nothing
+end
 # The slot-fastest layout for the pre-pass of a streamed scheme (`_launch_flux!`; a switch for tests and benchmarks)
 const _SLOTS_GATHER = Ref(true)
 # The slot stride of the interaction buffer in a launch (0: the scheme does not use it)
@@ -1072,8 +1079,18 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
         args = (PerBlockEq(eq, ts.block_table), PerBlock(inner.Y_stages[i]), PerBlock(inner.K_E_stages[i]), inner.K_X_stages[i], inner.K_V_stages[i],
                 inner.V_stages[i], isb, pg.neighbor.ranges, PerSlot(inner.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), inner.mood.strategy,
                 mover, pg, inner.explicit_sources, inner.work.dirty, full, moving, t_i, zero(State{W, T}), zero(Space{D, T}))
-        split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
-                foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
+        if walls isa WallFaces
+            # (the particles away from the walls with the plain flux, those of the band with the faces: `_wall_flux_pass!`)
+            lists = _wall_split_lists!(walls, pg)
+            plain = _replace_at(args, Val(10), PerSlot((_with_flux(interp, walls.inner), ts.grad_scratch), N))
+            band  = _replace_at(args, Val(10), PerSlot((_with_flux(interp, _BandFaces(walls)), ts.grad_scratch), N))
+            _flux_listed!(backend, N, blocks, plain, off, lists.plain_interior, split)
+            _flux_listed!(backend, N, blocks, band, off, lists.band, split)
+            _flux_listed!(backend, N, blocks, args, off, lists.layer, split)
+        else
+            split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
+                    foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
+        end
         walls isa WallFaces && foreach_particle(_wall_gather_body!, backend, N,
             (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, inner.work.dirty, full, walls.tgt, walls.first))
     end
@@ -1372,6 +1389,8 @@ end
 @inline _wall_zero(w::WallFaces{F, false}, eq::BlockOf) where {F} = (zero(eltype(w.slot)), zero(eltype(w.out)), zero(eltype(w.out)))
 # (a block: its residual into the slot's array, gathered per species after the launch; what the particle sends is
 # the same for every block and stored by one of them)
+@inline _wall_zero(b::_BandFaces, eq::BlockOf) = zero(eltype(b.w.slot))
+@inline _wall_store!(b::_BandFaces, eq::BlockOf, i, r) = (@inbounds b.w.slot[i] = r; nothing)
 @inline function _wall_store!(w::WallFaces{F, false}, eq::BlockOf, i, acc) where {F}
     @inbounds w.slot[i] = acc[1]
     if eq.b == w.first
