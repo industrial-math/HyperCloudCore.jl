@@ -185,11 +185,14 @@ struct WallFaces{F <: NumericalFluxFunction, EMIT, LOC, P, L, T, VB <: AbstractV
     first::Int           # block pipeline: the block whose flux pass stores `out` (the first block of the state's range)
     host::H
 end
-@inline WallFaces{F, EMIT, LOC}(inner::F, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf, loc, slot, resid, out, zz, r2, mu,
-                                cap::T, first::Int, host::H) where {F, EMIT, LOC, T, H} =
-    WallFaces{F, EMIT, LOC, eltype(faces), length(eltype(resid)), T, typeof(closing), typeof(faces), typeof(ehalf), typeof(motion), typeof(wtag),
-              typeof(role), typeof(rev), typeof(half), typeof(lhalf), typeof(loc), typeof(slot), typeof(resid), H}(
-        inner, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf, loc, slot, resid, out, zz, r2, mu, cap, first, host)
+# (generated: inferred for concrete arguments only. Inferred for abstract ones, as a caller with a scheme of an abstract
+# type does when it adapts or rewraps the flux, the 19 type parameters cost ~150 s of compilation)
+@inline @generated function WallFaces{F, EMIT, LOC}(inner::F, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf, loc, slot,
+                                                    resid, out, zz, r2, mu, cap::T, first::Int, host::H) where {F, EMIT, LOC, T, H}
+    return :(WallFaces{F, EMIT, LOC, $(eltype(faces)), $(length(eltype(resid))), T, $closing, $faces, $ehalf, $motion, $wtag, $role, $rev,
+                       $half, $lhalf, $loc, $slot, $resid, H}(inner, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf, loc,
+                                                              slot, resid, out, zz, r2, mu, cap, first, host))
+end
 
 # The same faces in another mode, with another slot array and host part (`EMIT`: the emission mode, in which the flux
 # pass gives the emitted part of the closed pairs, scaled by `mu`)
