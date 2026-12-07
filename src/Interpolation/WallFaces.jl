@@ -1,5 +1,4 @@
-export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_half_fluxes, wall_pair_state, wall_pair_emission,
-       wall_pair_outflow, wall_mass, wall_species
+export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_mass, wall_species
 
 # =========================================================================
 # WALL FACES — pairs with the ghosts of a wall, closed by themselves
@@ -19,9 +18,16 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_half_fluxes, wa
 # `WallFaces` wraps the scheme's numerical flux and treats the two sums one by one:
 #
 # 1. A pair with a ghost of a wall that closes its pairs (`closes_wall_pairs`) is a wall face of its own: the particle's
-#    side is its own state, the ghost's side the wall's emission with the density that returns what the particle sends
-#    through this pair (`wall_pair_state`). The ghost's state enters the fluxes no more (it still enters the gradients
-#    and the stencils of the limiter and of MOOD).
+#    side is its own state U_i, the ghost's side the wall's emission E (`wall_emission`, from the physics package) with
+#    the density λ that returns what the particle sends through this pair. For a numerical flux that is linear in the
+#    states the mass flux of the pair is a + λ b with
+#        a = mass[c ⋅ F*(U_i, 0)]   (what the particle sends),      b = mass[c ⋅ F*(0, E)]   (what the wall sends),
+#    (the states sorted per axis as the pass sorts them), so λ = −a / b; a pair with a ≤ 0 or b ≥ 0 cannot be closed
+#    (the weights of a one-sided stencil can point that way) and keeps U_i on both sides. Both numbers are sums over the
+#    axes of the "half mass fluxes" mass[F*_d(U, 0)] and mass[F*_d(0, U)] of the two states, which the faces evaluate
+#    with the run's own flux once per layer particle and pass (`_wall_halves`), so the flux pass gets λ of a pair from
+#    2 D numbers per conserved quantity and side. The ghost's state enters the fluxes no more (it still enters the
+#    gradients and the stencils of the limiter and of MOOD).
 # 2. The pair defects of the interior pairs live where the volumes vary, which is next to the walls. Their sum over the
 #    band (the interior particles with a layer particle in the stencil; layer: with a ghost of a closing wall in the
 #    stencil) is handed back by scaling what the wall emits into a layer particle by 1 + μ:
@@ -31,6 +37,12 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_half_fluxes, wa
 #    have handed theirs to the layer particles of their stencil (in proportion to e). So Σ_p μ_p e_p = Σ_q r_q: the layer
 #    gets back what the band lost. The pieces do not vanish particle by particle for a consistent solution (they cancel
 #    over the depth of the layer), hence the spreading over the stencil.
+#
+# A wall that moves is closed in its own frame: a and b are the half mass fluxes of the flux of `ALEFrame(eq, w)`, w the
+# velocity of the wall's piece next to the particle, which makes the relative flux of the pair vanish. For a
+# discrete-velocity transport that is the impermeability of a diffuse wall in its frame, the velocities that hit it being
+# those with (v − w) ⋅ n > 0. The pair then carries, in the frame of the cloud, the flux of the wall's motion, by which the
+# content of the cloud changes between the sweeps of the region.
 #
 # The content is measured with the grid's volumes: they have to be a quadrature up to the wall (`MLSVolumes`). The
 # default `ShepardVolumes` give a particle on a wall a whole cell, and what is conserved with them is not the mass.
@@ -48,70 +60,52 @@ closes_wall_pairs(bc::MirrorBC) = closes_wall_pairs(bc.op)
     wall_face(op, eq) -> P
 
 The parameters of a wall face of the operator `op` for the equation `eq` (a bits type, the same for every closing
-condition of a run: one entry per boundary tag in the kernels). Implemented by the physics package for the operators
-whose [`closes_wall_pairs`](@ref) can be `true`.
+condition of a run: one entry per boundary tag in the kernels), handed to [`wall_emission`](@ref). Implemented by the
+physics package for the operators whose [`closes_wall_pairs`](@ref) can be `true`.
 """
 function wall_face end
 
 """
     wall_species(eq) -> Int
 
-The number of quantities a closed wall conserves one by one (the species of a mixture; `1` for a single gas).
+The number `L` of quantities a closed wall conserves one by one (the species of a mixture; `1` for a single gas).
 """
 function wall_species end
 
 """
-    wall_half_fluxes(eq, U::State) -> SVector
-
-What the equation needs of a particle's state to close its wall pairs (for a kinetic model the half-range mass fluxes
-along the axes, per species). Evaluated once per layer particle and handed to `wall_pair_state`, `wall_pair_emission`
-and `wall_pair_outflow`.
-
-In the block pipeline `wall_half_fluxes(eq, Y, N, nb, p)` gives them for particle `p` of the block-major state array
-`Y` (a pass over the blocks of the particle, as `block_moments`), the pair functions take `BlockOf(eq, b)` and the block
-of the state, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
-"""
-function wall_half_fluxes end
-"The conserved quantity (species) the block `b` of a block equation belongs to, see [`wall_half_fluxes`](@ref)."
-wall_block_species(eq, b::Int) = 1
-"""
-    wall_half_zero(eq) -> SVector
-
-The zero of [`wall_half_fluxes`](@ref) (its type is that of the per-particle array of the block pipeline).
-"""
-function wall_half_zero end
-
-"""
-    wall_pair_state(face, eq, U_i::State, half, c::Space, dir::Space) -> State
-
-The ghost side of the pair of particle `i` (state `U_i`, `half = wall_half_fluxes(eq, U_i)`) with a ghost of the wall
-`face`: the wall's emission with the density that makes the conserved flux of the pair vanish, `c ⋅ F*` with the
-slot weight `c` and the sorting direction `dir` of the numerical flux (the particle's side is `U_i`). Where the pair
-sends nothing (the weights of a one-sided stencil can point that way) the ghost side is `U_i`: no exchange.
-"""
-function wall_pair_state end
-
-"""
-    wall_pair_emission(face, eq, U_i::State, half, c, dir, μ::SVector) -> State
-
-The emitted part of [`wall_pair_state`](@ref) (zero where the pair sends nothing), scaled per conserved quantity
-by `μ`: what the closure adds on the ghost's side of the pair.
-"""
-function wall_pair_emission end
-
-"""
-    wall_pair_outflow(face, eq, half, c, dir) -> SVector{L}
-
-What the particle sends through the pair per conserved quantity, `c ⋅ F*(U_i, 0)` (zero where the pair is not closed).
-"""
-function wall_pair_outflow end
-
-"""
     wall_mass(eq, U::State) -> SVector{L}
 
-The conserved quantities of a state (the number densities of the species), linear in `U`.
+The conserved quantities of a state (the number densities of the species), linear in `U`; also applied to the
+components of a flux. In the block pipeline `wall_mass(BlockOf(eq, b), U)` is the scalar of the block's species
+([`wall_block_species`](@ref HyperCloudCore.wall_block_species)).
 """
 function wall_mass end
+
+"The conserved quantity (species) the block `b` of a block equation belongs to, see [`wall_mass`](@ref)."
+wall_block_species(eq, b::Int) = 1
+
+"""
+    wall_emission(face, eq, loc) -> State
+
+What the wall emits, up to its density: the closure scales it per conserved quantity by the density `λ` that returns
+what the particle sends through a pair (any normalisation; unit density by convention). `loc` is `nothing` for a wall
+at rest whose face does not depend on the gas, otherwise the local face of the particle
+([`wall_local_face`](@ref HyperCloudCore.wall_local_face)). A zero state where the wall cannot emit: its pairs are then
+not closed. Called in the flux pass (once per pair with a ghost of the wall, and for the half fluxes once per particle
+and pass), so it must not allocate.
+
+In the block pipeline `wall_emission(face, BlockOf(eq, b), loc)` gives the block `b` of the emission.
+"""
+function wall_emission end
+
+"""
+    wall_scale(eq, U::State, s::SVector{L}) -> State
+
+`U` with the components of the conserved quantity `l` scaled by `s[l]` (for a mixture: the block of every species by
+its own factor). The default for one quantity is `s[1] * U`; a standard-form equation with `L > 1` implements it. In
+the block pipeline the faces scale a block by the factor of its species themselves.
+"""
+wall_scale(eq, U::State, s::SVector{1}) = (@inbounds s[1]) * U
 
 # --- walls that move, and faces that depend on the gas -------------------------------------------------------------
 """
@@ -125,35 +119,20 @@ wall_face_local(::Any) = false
 wall_face_local(bc::MirrorBC) = wall_face_local(bc.op)
 
 """
-    wall_local_face(face, eq, U_i::State, half, w::Space) -> Q
-    wall_local_zero(eq) -> Q
+    wall_local_face(face, eq, U_i::State, w::Space) -> Q
 
 For a wall that moves or whose face depends on the gas ([`wall_face_local`](@ref HyperCloudCore.wall_face_local)): what
-the pairs of particle `i` need of the wall besides the `face` of its tag (a bits value: the wall's emission at the
-wall's velocity `w` next to the particle, the velocity of the wall's piece at the point between the particle and the
-wall's nearest ghost, and at its temperature there). `wall_local_zero` gives a value of the type for the particles
-without such a wall. The pair functions then take two more arguments,
-`wall_pair_state(face, eq, U_i, half, c, dir, local, w_pair)` (and `wall_pair_emission`, `wall_pair_outflow` alike),
-with `w_pair` the wall's velocity at the midpoint of the pair.
+[`wall_emission`](@ref) needs of the wall next to particle `i` besides the `face` of its tag (a bits value of one type
+for every particle; for a kinetic wall its Maxwellian at the velocity `w` of the wall's piece next to the particle, and
+at the temperature of the gas `U_i` where the wall takes it). Evaluated once per layer particle and pass, at the point
+between the particle and the wall's nearest ghost. The pairs of the particle with the ghosts of such walls are closed
+in the frame of `w` (`ALEFrame(eq, w)`). The faces also call it once on a zero state for the type `Q`: it must not throw
+there (a wall that cannot emit then is fine).
 
-A pair with a moving wall is closed in the frame of the wall: what the particle sends relative to the wall returns, and
-the pair carries the flux of the wall's motion, [`wall_pair_target`](@ref HyperCloudCore.wall_pair_target).
-
-In the block pipeline `wall_local_face(face, eq, Y, N, nb, p, half, w)` reduces over the blocks of particle `p`.
+In the block pipeline `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of particle `p` of the
+block-major state array `Y`.
 """
 function wall_local_face end
-"The value [`wall_local_face`](@ref HyperCloudCore.wall_local_face) has for a particle without such a wall (its type is that of the per-particle array)."
-function wall_local_zero end
-
-"""
-    wall_pair_target(face, eq, half, c, dir, local, w_pair) -> SVector{L}
-
-What the pair of a particle with a ghost of a moving wall has to carry per conserved quantity, `c ⋅ w n` with the wall's
-velocity `w` at the pair and the density `n` of the pair's interface states: the gas in front of an advancing wall is
-compressed by it, and the content `Σ V U` of the cloud changes by this flux between the sweeps of the region, which take
-the swept volume away. Zero for a wall at rest.
-"""
-function wall_pair_target end
 
 # Host-side state of the wall faces (not part of the kernel form)
 mutable struct _WallFacesHost
@@ -162,40 +141,43 @@ mutable struct _WallFacesHost
     applied::Vector{Any}         # per stage: the factor μ that the stage's right-hand side holds (same storage as `mu`)
     keys::Vector{UInt}           # the right-hand-side arrays they belong to
     passes::Int                  # closures made (a diagnostic)
-    layer::Any                   # block pipeline: the list of the layer particles (a `Growable` on the faces' storage)
+    layer::Any                   # the list of the layer particles (a `Growable` on the faces' storage)
     nlayer::Int
     split::Any                   # the particles away from the walls and those of the band (`_wall_split_lists!`)
+    blocks::Bool                 # built for the block pipeline
 end
 
 """
     WallFaces(flux, …) <: NumericalFluxFunction
 
 The numerical flux `flux` with the pairs of the walls that close their pairs treated as wall faces, and the closure for
-the pair defects next to them (see the page "Wall Faces"); built by [`wall_faces`](@ref). The factor `μ` of the closure
-is kept in `[-1, cap]` (a wall emits no less than nothing; `μ` is 0.05 on average and about 1 at most on the orifice of
-the mixture study); what the bounds cut is not handed back.
+the pair defects next to them (see the page "Wall Faces"); built by [`wall_faces`](@ref). The closure needs a flux that
+is linear in the states (the upwind transport of a discrete-velocity model; checked on the walls' emissions when the
+faces are built). The factor `μ` of the closure is kept in `[-1, cap]` (a wall emits no less than nothing; `μ` is 0.05
+on average and about 1 at most on the orifice of the mixture study); what the bounds cut is not handed back.
 
 The interior cloud is static (a grid mover is refused); the walls may move (`Moving` pieces, free bodies): the pairs of
 a moving wall are closed in the wall's frame, and its faces follow its motion (`LOC`: the grid has such a wall, or one
 whose face depends on the gas).
 """
-struct WallFaces{F <: NumericalFluxFunction, EMIT, LOC, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P},
-                 VU <: AbstractVector{UInt8}, VH <: AbstractVector, VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, VD <: AbstractVector,
-                 VL <: AbstractVector, VM <: AbstractVector, VW <: AbstractVector{Int32}, H} <: NumericalFluxFunction
+struct WallFaces{F <: NumericalFluxFunction, EMIT, LOC, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P}, VE <: AbstractVector,
+                 VM <: AbstractVector, VW <: AbstractVector{Int32}, VU <: AbstractVector{UInt8}, VD <: AbstractVector, VH <: AbstractVector,
+                 VQ <: AbstractVector, VL <: AbstractVector, VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, H} <: NumericalFluxFunction
     inner::F
     closing::VB          # per boundary tag
     loctag::VB           # per boundary tag: a face completed per particle (a moving piece, a face that depends on the gas)
     faces::VP            # per boundary tag
+    ehalf::VE            # per boundary tag: the half mass fluxes of the tag's emission (a tag without local faces)
     motion::VM           # per boundary tag: the rigid motion of the tag's piece at the time of the pass, (v, Ω, c) (zero: at rest)
     wtag::VW             # per band particle: the tag of the wall with local faces next to it (0: none), in whose frame its residual is taken
     role::VU             # per particle: 0, 1 (band), 2 (layer)
     rev::VD              # per neighbour slot of a band particle: σ and the partner's face vector 2 V_j c_ji (σ = 0: the slot does not count)
-    half::VH             # block pipeline: the half fluxes of the layer particles (reduced over the blocks before the flux pass)
-    loc::VL              # block pipeline: the local faces of the layer particles (alike)
+    half::VH             # per layer particle: the half mass fluxes of its state (`_wall_halves`, before the flux pass)
+    lhalf::VQ            # per layer particle next to a wall with local faces: those of its state and of its emission in the wall's frame
+    loc::VL              # per layer particle next to a wall with local faces: its local face
     slot::VS             # block pipeline: the residual of the block of a launch slot (per slot and particle)
     resid::VR            # r_q
     out::VR              # Σ_g a_pg
-    tgt::VR              # block pipeline: what the pairs with moving walls have to carry (stored by one block, taken off the residual)
     zz::VR               # Z_q (layer) or the handing-over sum (band outside the layer)
     r2::VR               # r̃_q
     mu::VR               # the factor the emission pass applies now
@@ -203,26 +185,27 @@ struct WallFaces{F <: NumericalFluxFunction, EMIT, LOC, P, L, T, VB <: AbstractV
     first::Int           # block pipeline: the block whose flux pass stores `out` (the first block of the state's range)
     host::H
 end
-WallFaces{F, EMIT, LOC}(inner::F, closing::VB, loctag::VB, faces::VP, motion::VM, wtag::VW, role::VU, rev::VD, half::VH, loc::VL, slot::VS, resid::VR,
-                        out, tgt, zz, r2, mu, cap::T, first::Int, host::H) where
-    {F, EMIT, LOC, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P}, VM, VW, VU <: AbstractVector{UInt8}, VD, VH, VL,
-     VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, H} =
-    WallFaces{F, EMIT, LOC, P, L, T, VB, VP, VU, VH, VS, VR, VD, VL, VM, VW, H}(inner, closing, loctag, faces, motion, wtag, role, rev, half, loc, slot,
-                                                                               resid, out, tgt, zz, r2, mu, cap, first, host)
+@inline WallFaces{F, EMIT, LOC}(inner::F, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf, loc, slot, resid, out, zz, r2, mu,
+                                cap::T, first::Int, host::H) where {F, EMIT, LOC, T, H} =
+    WallFaces{F, EMIT, LOC, eltype(faces), length(eltype(resid)), T, typeof(closing), typeof(faces), typeof(ehalf), typeof(motion), typeof(wtag),
+              typeof(role), typeof(rev), typeof(half), typeof(lhalf), typeof(loc), typeof(slot), typeof(resid), H}(
+        inner, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf, loc, slot, resid, out, zz, r2, mu, cap, first, host)
 
-# The same faces in the emission mode: the flux pass then gives the emitted part of the closed pairs, scaled by `mu`
-_emission(w::WallFaces{F, EMIT, LOC}) where {F, EMIT, LOC} =
-    WallFaces{F, true, LOC}(w.inner, w.closing, w.loctag, w.faces, w.motion, w.wtag, w.role, w.rev, w.half, w.loc, w.slot, w.resid, w.out, w.tgt, w.zz,
-                            w.r2, w.mu, w.cap, w.first, w.host)
+# The same faces in another mode, with another slot array and host part (`EMIT`: the emission mode, in which the flux
+# pass gives the emitted part of the closed pairs, scaled by `mu`)
+@inline _wall_with(w::WallFaces{F, E0, LOC}, ::Val{EMIT}, slot, host) where {F, E0, LOC, EMIT} =
+    WallFaces{F, EMIT, LOC}(w.inner, w.closing, w.loctag, w.faces, w.ehalf, w.motion, w.wtag, w.role, w.rev, w.half, w.lhalf, w.loc, slot,
+                            w.resid, w.out, w.zz, w.r2, w.mu, w.cap, w.first, host)
+_emission(w::WallFaces) = _wall_with(w, Val(true), w.slot, w.host)
 
 Adapt.adapt_structure(to, w::WallFaces{F, EMIT, LOC}) where {F, EMIT, LOC} =
-    WallFaces{F, EMIT, LOC}(w.inner, adapt(to, w.closing), adapt(to, w.loctag), adapt(to, w.faces), adapt(to, w.motion), adapt(to, w.wtag),
-                            adapt(to, w.role), adapt(to, w.rev), adapt(to, w.half), adapt(to, w.loc), adapt(to, w.slot), adapt(to, w.resid),
-                            adapt(to, w.out), adapt(to, w.tgt), adapt(to, w.zz), adapt(to, w.r2), adapt(to, w.mu), w.cap, w.first, nothing)
+    WallFaces{F, EMIT, LOC}(w.inner, adapt(to, w.closing), adapt(to, w.loctag), adapt(to, w.faces), adapt(to, w.ehalf), adapt(to, w.motion),
+                            adapt(to, w.wtag), adapt(to, w.role), adapt(to, w.rev), adapt(to, w.half), adapt(to, w.lhalf), adapt(to, w.loc),
+                            adapt(to, w.slot), adapt(to, w.resid), adapt(to, w.out), adapt(to, w.zz), adapt(to, w.r2), adapt(to, w.mu), w.cap,
+                            w.first, nothing)
 # (the faces of a launch slot of the block pipeline: the slot's residual array, see `_slot_view` of the scheme)
-@inline _slot_view(w::WallFaces{F, EMIT, LOC}, off::Int, len::Int) where {F, EMIT, LOC} =
-    WallFaces{F, EMIT, LOC}(w.inner, w.closing, w.loctag, w.faces, w.motion, w.wtag, w.role, w.rev, w.half, w.loc,
-                            (@inbounds view(w.slot, (off + 1):(off + len))), w.resid, w.out, w.tgt, w.zz, w.r2, w.mu, w.cap, w.first, w.host)
+@inline _slot_view(w::WallFaces{F, EMIT}, off::Int, len::Int) where {F, EMIT} =
+    _wall_with(w, Val(EMIT), (@inbounds view(w.slot, (off + 1):(off + len))), w.host)
 
 # The flux itself is the wrapped one
 @inline (w::WallFaces)(f_L, f_R, F_L, F_R, eq) = w.inner(f_L, f_R, F_L, F_R, eq)
@@ -236,15 +219,19 @@ _wall_op(bc::MirrorBC) = bc.op
 _wall_op(bc) = bc
 
 """
-    wall_faces(flux, eq, pg; storage = Array, cap = 4, first_block = 1) -> NumericalFluxFunction
+    wall_faces(flux, eq, pg; storage = Array, cap = 4, first_block = 1, blocks = num_blocks(eq) > 1) -> NumericalFluxFunction
 
 `flux` with the wall faces of the conditions of `pg` that close their pairs ([`WallFaces`](@ref)), or `flux` itself
 when none does. `eq` is the equation of the run (the block equation in the block pipeline), `storage` the array type
 of the per-particle arrays, `cap` the upper bound of the factor of the closure, `first_block` the first block of
-the state's range in the block pipeline.
+the state's range in the block pipeline, `blocks` whether the faces run in the block pipeline (the physics package's
+functions are then called in their block forms).
+
+Throws an `ArgumentError` when the closure cannot work: a moving grid, faces of different types, or a flux that is not
+linear in the states on the emission of a wall (`F*(E, E) = F*(E, 0) + F*(0, E)` and `F*(2E, 0) = 2 F*(E, 0)`).
 """
 function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; storage::Type{AT} = Array, cap::Real = 4,
-                    first_block::Int = 1) where {D, M, T, AT <: AbstractArray}
+                    first_block::Int = 1, blocks::Bool = num_blocks(eq) > 1) where {D, M, T, AT <: AbstractArray}
     geom = pg.geometry
     hasproperty(geom, :bc_map) || return flux
     tags = sort!([tag for (tag, bc) in geom.bc_map if closes_wall_pairs(bc)])
@@ -258,25 +245,64 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     P = typeof(first(faces))
     (isbitstype(P) && all(f -> typeof(f) === P, faces)) ||
         throw(ArgumentError("wall_faces: the faces of all closing conditions must have one bits type, got $(unique(typeof.(faces)))"))
+    L = wall_species(eq)::Int
+    H = 2D * L
     nt = last(tags)
-    closing = zeros(Bool, nt); loctag = zeros(Bool, nt); facev = fill(first(faces), nt)
+    closing = zeros(Bool, nt); loctag = zeros(Bool, nt); facev = fill(first(faces), nt); ehalf = zeros(SVector{H, T}, nt)
     moving = Tuple{Int, Int}[]
     for (tag, f, op, k) in zip(tags, faces, ops, pieces)
         tag >= 1 || throw(ArgumentError("wall_faces: boundary tags are positive, got $tag"))
         closing[tag] = true; facev[tag] = f
         loctag[tag] = k != 0 || wall_face_local(op)
         k != 0 && push!(moving, (tag, k))
+        loctag[tag] || (ehalf[tag] = _emission_halves(flux, f, eq, nothing, blocks, Val(D), Val(L), T))
     end
     motion = zeros(SVector{2D + D * D, T}, nt)
-    L = wall_species(eq)::Int
     R = SVector{L, T}
     LOC = any(loctag)
-    loc = LOC ? Growable{typeof(wall_local_zero(eq))}(AT) : Growable{Bool}(AT)
-    return WallFaces{typeof(flux), false, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, motion), Growable{Int32}(AT),
-                                               Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{typeof(wall_half_zero(eq))}(AT), loc,
-                                               Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
-                                               Growable{R}(AT), T(cap), first_block, _WallFacesHost(moving, -1, Any[], UInt[], 0, nothing, 0, nothing))
+    if LOC
+        f0 = facev[findfirst(loctag)]
+        q0 = blocks ? wall_local_face(f0, eq, zeros(State{M, T}, num_blocks(eq)), 1, num_blocks(eq), 1, zero(Space{D, T})) :
+                      wall_local_face(f0, eq, zero(State{M, T}), zero(Space{D, T}))
+        isbitstype(typeof(q0)) || throw(ArgumentError("wall_faces: the local face (`wall_local_face`) must be a bits value, got $(typeof(q0))"))
+        _emission_halves(flux, f0, eq, q0, blocks, Val(D), Val(L), T)          # (the check of the flux on the emission it gives)
+        loc = Growable{typeof(q0)}(AT); lhalf = Growable{SVector{2H, T}}(AT)
+    else
+        loc = Growable{Bool}(AT); lhalf = Growable{Bool}(AT)
+    end
+    return WallFaces{typeof(flux), false, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, ehalf), adapt(AT, motion),
+                                               Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
+                                               lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
+                                               Growable{R}(AT), T(cap), first_block,
+                                               _WallFacesHost(moving, -1, Any[], UInt[], 0, nothing, 0, nothing, blocks))
 end
+# The half mass fluxes of the emission of a face (summed over the blocks in the block pipeline), after the check that the
+# flux is linear on it
+function _emission_halves(inner, face, eq, loc, blocks::Bool, ::Val{D}, ::Val{L}, ::Type{T}) where {D, L, T}
+    h = zero(SVector{2D * L, T})
+    for b in 1:(blocks ? num_blocks(eq) : 1)
+        e = blocks ? BlockOf(eq, b) : eq
+        E = wall_emission(face, e, loc)
+        _check_linear_flux(inner, e, E)
+        h += _halves(inner, e, e, E, Val(L))
+    end
+    return h
+end
+function _check_linear_flux(inner, eq::HyperbolicPDE{D, M, T}, E::State{M, T}) where {D, M, T}
+    (all(isfinite, E) && !iszero(E)) || return nothing
+    fl(a, b) = inner(Flux{D, M, T}(ntuple(_ -> a, Val(D))), Flux{D, M, T}(ntuple(_ -> b, Val(D))), flux(eq, a), flux(eq, b), eq)
+    z = zero(E)
+    p, m = fl(E, z), fl(z, E)
+    scale = maximum(d -> maximum(abs, p[d]) + maximum(abs, m[d]), 1:D)
+    tol = sqrt(eps(T)) * max(scale, floatmin(T))
+    sum_ok   = all(d -> all(isfinite, p[d]) && all(isfinite, m[d]) && maximum(abs, fl(E, E)[d] - p[d] - m[d]) <= tol, 1:D)
+    scale_ok = all(d -> maximum(abs, fl(T(2) * E, z)[d] - T(2) * p[d]) <= tol, 1:D)
+    (sum_ok && scale_ok) ||
+        throw(ArgumentError("wall faces need a numerical flux that is linear in the states (F*(U, V) = F*(U, 0) + F*(0, V), as the upwind flux " *
+                            "of a discrete-velocity transport): $(nameof(typeof(inner))) on $(nameof(typeof(eq))) is not, on the emission of a wall"))
+    return nothing
+end
+
 # The velocity of the piece of `tag` at `x` (zero for a wall at rest)
 @inline function _wall_velocity(w::WallFaces, tag::Int, x::Space{D, T}) where {D, T}
     m = @inbounds w.motion[tag]
@@ -289,28 +315,66 @@ end
 _piece_of_tag(geom, tag::Int) = (hasproperty(geom, :piece_of_tag) && tag + 1 <= length(geom.piece_of_tag)) ? Int(geom.piece_of_tag[tag + 1]) : 0
 
 # -------------------------------------------------------------------------
+# The half mass fluxes (before the flux pass)
+# -------------------------------------------------------------------------
+# What a state sends along each axis with the numerical flux `inner` of `feq` (the equation, or its frame): per conserved
+# quantity of `meq` (2 D numbers each, species after species) mass[F*_d(U, 0)] (U the left state: what it sends along
+# +d) and mass[F*_d(0, U)] (what it sends along −d, negative)
+@inline function _halves(inner, feq::HyperbolicPDE{D, M, T}, meq, U::State{M, T}, ::Val{L}) where {D, M, T, L}
+    z  = zero(U)
+    fU = Flux{D, M, T}(ntuple(_ -> U, Val(D)))
+    fZ = Flux{D, M, T}(ntuple(_ -> z, Val(D)))
+    FU = flux(feq, U)
+    FZ = flux(feq, z)
+    Fp = inner(fU, fZ, FU, FZ, feq)
+    Fm = inner(fZ, fU, FZ, FU, feq)
+    mp = ntuple(d -> _mass_vec(meq, (@inbounds Fp[d]), Val(L)), Val(D))
+    mm = ntuple(d -> _mass_vec(meq, (@inbounds Fm[d]), Val(L)), Val(D))
+    return SVector{2D * L, T}(ntuple(Val(2D * L)) do j
+        s = (j - 1) ÷ (2D) + 1
+        r = (j - 1) % (2D)
+        @inbounds iseven(r) ? mp[r ÷ 2 + 1][s] : mm[r ÷ 2 + 1][s]
+    end)
+end
+# The conserved quantities of a state as an `SVector{L}` (a block: its species' entry, see `BlockStepper.jl`)
+@inline _mass_vec(eq, U, ::Val{L}) where {L} = wall_mass(eq, U)::SVector{L}
+
+# The standard pipeline: the half fluxes (and the local faces) of the layer particles of the stage state `U`
+function _wall_prepare_layer!(w::WallFaces, eq, pg, U)
+    w.host.blocks && throw(ArgumentError("wall faces built for the block pipeline (`blocks = true`) in a standard stepper"))
+    layer = _wall_layer_list!(w, pg)
+    foreach_listed(_wall_pre_body!, get_backend(), layer..., (w, pg, eq, U))
+    return nothing
+end
+@inline function _wall_pre_body!(p, w::WallFaces{F, EMIT, LOC, P, L}, pg, eq, U) where {F, EMIT, LOC, P, L}
+    @inbounds Ui = U[p]
+    @inbounds w.half[p] = _halves(w.inner, eq, eq, Ui, Val(L))
+    _wall_local_std!(w, pg, eq, Ui, p)
+    return nothing
+end
+@inline _wall_local_std!(w::WallFaces{F, EMIT, false}, pg, eq, Ui, p) where {F, EMIT} = nothing
+@inline function _wall_local_std!(w::WallFaces{F, EMIT, true, P, L}, pg, eq, Ui, p) where {F, EMIT, P, L}
+    tag, x = _local_wall_point(w, pg, p)
+    tag == 0 && return nothing
+    wv   = _wall_velocity(w, tag, x)
+    face = @inbounds w.faces[tag]
+    loc  = wall_local_face(face, eq, Ui, wv)
+    fr   = ALEFrame(eq, wv)
+    @inbounds w.loc[p] = loc
+    @inbounds w.lhalf[p] = vcat(_halves(w.inner, fr, eq, Ui, Val(L)), _halves(w.inner, fr, eq, wall_emission(face, eq, loc), Val(L)))
+    return nothing
+end
+
+# -------------------------------------------------------------------------
 # In the flux pass (`_flux_loop`)
 # -------------------------------------------------------------------------
-# What a particle needs for its wall pairs: its role and its half fluxes (`nothing` for another flux)
+# What a particle carries through its slot loop: its role and the tag of the wall with local faces next to it (`nothing`
+# for another flux). Everything else is read where a slot needs it.
 @inline _wall_particle(::NumericalFluxFunction, eq, pg, U, i) = nothing
-@inline function _wall_particle(w::WallFaces, eq, pg, U, i)
-    @inbounds role = w.role[i]
-    @inbounds Ui = U[i]
-    half = _wall_half(w, eq, i, Ui, role)
-    return (role, Ui, half, _wall_local(w, eq, pg, i, Ui, half, role), _wall_tag(w, i))
-end
+@inline _wall_particle(w::WallFaces, eq, pg, U, i) = ((@inbounds w.role[i]), _wall_tag(w, i))
 @inline _wall_tag(w::WallFaces{F, EMIT, false}, i) where {F, EMIT} = 0
 @inline _wall_tag(w::WallFaces{F, EMIT, true}, i) where {F, EMIT} = Int(@inbounds w.wtag[i])
-# The local face of a layer particle next to a wall that moves or whose face depends on the gas (`nothing` without
-# such walls; the block pipeline reduces it over the blocks before the flux pass, as the half fluxes)
-@inline _wall_local(w::WallFaces{F, EMIT, false}, eq, pg, i, Ui, half, role::UInt8) where {F, EMIT} = nothing
-@inline function _wall_local(w::WallFaces{F, EMIT, true}, eq, pg, i, Ui, half, role::UInt8) where {F, EMIT}
-    role == 0x02 || return wall_local_zero(eq)
-    tag, x = _local_wall_point(w, pg, i)
-    tag == 0 && return wall_local_zero(eq)
-    return wall_local_face((@inbounds w.faces[tag]), eq, Ui, half, _wall_velocity(w, tag, x))
-end
-# The nearest ghost of such a wall in the stencil of particle `i`: its tag and the midpoint of the pair (0: none)
+# The nearest ghost of a wall with local faces in the stencil of particle `i`: its tag and the midpoint of the pair (0: none)
 @inline function _local_wall_point(w::WallFaces, pg::ParticleGrid{D, M, T}, i::Int) where {D, M, T}
     pos, idx = pg.core.positions, pg.neighbor.indices
     best = T(Inf); tag = 0; x = zero(Space{D, T})
@@ -327,40 +391,55 @@ end
     return tag, x
 end
 @inline _pair_point(pg::ParticleGrid{D, M, T}, i::Int, j::Int) where {D, M, T} = @inbounds T(0.5) * (pg.core.positions[i] + pg.core.positions[j])
-# The pair functions of the physics package, with the local face where the wall has one
-@inline _pair_state(w::WallFaces{F, EMIT, false}, tag, eq, pg, i, j, Ui, half, loc, c, dir) where {F, EMIT} =
-    wall_pair_state((@inbounds w.faces[tag]), eq, Ui, half, c, dir)
-@inline _pair_state(w::WallFaces{F, EMIT, true}, tag, eq, pg, i, j, Ui, half, loc, c, dir) where {F, EMIT} =
-    (@inbounds w.loctag[tag]) ? wall_pair_state((@inbounds w.faces[tag]), eq, Ui, half, c, dir, loc, _wall_velocity(w, tag, _pair_point(pg, i, j))) :
-                                wall_pair_state((@inbounds w.faces[tag]), eq, Ui, half, c, dir)
-@inline _pair_emission(w::WallFaces{F, EMIT, false}, tag, eq, pg, i, j, Ui, half, loc, c, dir, μ) where {F, EMIT} =
-    wall_pair_emission((@inbounds w.faces[tag]), eq, Ui, half, c, dir, μ)
-@inline _pair_emission(w::WallFaces{F, EMIT, true}, tag, eq, pg, i, j, Ui, half, loc, c, dir, μ) where {F, EMIT} =
-    (@inbounds w.loctag[tag]) ? wall_pair_emission((@inbounds w.faces[tag]), eq, Ui, half, c, dir, μ, loc, _wall_velocity(w, tag, _pair_point(pg, i, j))) :
-                                wall_pair_emission((@inbounds w.faces[tag]), eq, Ui, half, c, dir, μ)
-@inline _pair_outflow(w::WallFaces{F, EMIT, false}, tag, eq, pg, i, j, half, loc, c, dir) where {F, EMIT} =
-    wall_pair_outflow((@inbounds w.faces[tag]), eq, half, c, dir)
-@inline _pair_outflow(w::WallFaces{F, EMIT, true}, tag, eq, pg, i, j, half, loc, c, dir) where {F, EMIT} =
-    (@inbounds w.loctag[tag]) ? wall_pair_outflow((@inbounds w.faces[tag]), eq, half, c, dir, loc, _wall_velocity(w, tag, _pair_point(pg, i, j))) :
-                                wall_pair_outflow((@inbounds w.faces[tag]), eq, half, c, dir)
-@inline _pair_target(w::WallFaces{F, EMIT, false}, tag, eq, pg, i, j, half, loc, c, dir) where {F, EMIT} = zero(eltype(w.out))
-@inline _pair_target(w::WallFaces{F, EMIT, true}, tag, eq, pg, i, j, half, loc, c, dir) where {F, EMIT} =
-    (@inbounds w.loctag[tag]) ? wall_pair_target((@inbounds w.faces[tag]), eq, half, c, dir, loc, _wall_velocity(w, tag, _pair_point(pg, i, j))) :
-                                zero(eltype(w.out))
-# The flux of an interior pair that enters the residual of a band particle: next to a moving wall the flux relative to
-# the wall, F* − w n* (`n*` the mean density of the two interface states). The pair defects next to a wall carry a part
-# of the boundary term: for a wall at rest that part meets a flux that vanishes at the wall, for a moving one it carries
-# its share of the flux of the wall's motion, which has to stay (a gas moving with the wall has no residual at all)
-@inline _relative_mass(w::WallFaces{F, EMIT, false}, eq, pg, i, j, wt, a, F_a, f_L, f_R) where {F, EMIT} = wall_mass(eq, F_a)
-@inline function _relative_mass(w::WallFaces{F, EMIT, true}, eq, pg::ParticleGrid{D, M, T}, i, j, wt, a, F_a, f_L, f_R) where {F, EMIT, D, M, T}
-    wt == 0 && return wall_mass(eq, F_a)
-    wv = _wall_velocity(w, wt, _pair_point(pg, i, j))
-    return wall_mass(eq, F_a) - (T(0.5) * wv[a]) * (wall_mass(eq, f_L[a]) + wall_mass(eq, f_R[a]))   # (the states are sorted per axis)
+
+# The half fluxes a pair of particle `i` with a ghost of `tag` is closed with: the particle's and the emission's, in the
+# frame of the wall where its faces are local
+@inline _pair_halves(w::WallFaces{F, EMIT, false}, i, tag) where {F, EMIT} = @inbounds (w.half[i], w.ehalf[tag])
+@inline function _pair_halves(w::WallFaces{F, EMIT, true, P, L, T}, i, tag) where {F, EMIT, P, L, T}
+    @inbounds w.loctag[tag] || return @inbounds (w.half[i], w.ehalf[tag])
+    h = @inbounds w.lhalf[i]
+    H = length(eltype(w.half))
+    return SVector{H, T}(ntuple(j -> (@inbounds h[j]), Val(H))), SVector{H, T}(ntuple(j -> (@inbounds h[H + j]), Val(H)))
 end
-# (a layer particle; the others get zeros, which are never used. The block pipeline reduces them over the blocks
-# before the flux pass, `_wall_half_body!`)
-@inline _wall_half(w::WallFaces, eq, i, Ui, role::UInt8) = role == 0x02 ? wall_half_fluxes(eq, Ui) : wall_half_zero(eq)
-@inline _unblock(eq) = eq
+# The closure of the pair of layer particle `i` with a ghost of the closing `tag` (slot weight `c`, sorting direction
+# `dir`: the particle is the left state of the axes with dir_d > 0): per conserved quantity the density λ = −a / b of the
+# emission (zero where the pair cannot be closed), whether it is open (1) and what the particle sends through it (zero
+# where open)
+@inline _pair_closure(w::WallFaces{F, EMIT, LOC, P, L}, i, tag, c, dir) where {F, EMIT, LOC, P, L} = _face_closure(_pair_halves(w, i, tag)..., c, dir, Val(L))
+@inline function _face_closure(hp, he, c::Space{D, T}, dir::Space{D, T}, ::Val{L}) where {D, T, L}
+    q = ntuple(Val(L)) do s
+        o = (s - 1) * 2D
+        a = zero(T); b = zero(T)
+        @inbounds for d in 1:D
+            if dir[d] > zero(T)
+                a += c[d] * hp[o + 2d - 1]; b += c[d] * he[o + 2d]
+            else
+                a += c[d] * hp[o + 2d];     b += c[d] * he[o + 2d - 1]
+            end
+        end
+        closed = a > zero(T) && b < zero(T)
+        (closed ? -a / b : zero(T), closed ? zero(T) : one(T), closed ? a : zero(T))
+    end
+    return SVector{L, T}(map(x -> x[1], q)), SVector{L, T}(map(x -> x[2], q)), SVector{L, T}(map(x -> x[3], q))
+end
+# The same for one pair on the host, from the states (tests and checks of a physics package): the ghost side of the pair
+# of a particle in the state `Ui` (standard form) with a ghost of the wall `face`, the densities and what the particle
+# sends; `loc` the particle's local face and `w` the wall's velocity for a wall with local faces (closed in its frame)
+function _wall_pair_ghost(inner, eq, face, Ui::State, c, dir, loc = nothing, w = nothing)
+    L = wall_species(eq)
+    feq = w === nothing ? eq : ALEFrame(eq, w)
+    E = wall_emission(face, eq, loc)
+    λ, χ, a = _face_closure(_halves(inner, feq, eq, Ui, Val(L)), _halves(inner, feq, eq, E, Val(L)), c, dir, Val(L))
+    return (all(iszero, λ) ? Ui : wall_scale(eq, E, λ) + wall_scale(eq, Ui, χ)), λ, a
+end
+# The emission of the wall of `tag` for the pairs of particle `i`
+@inline _wall_emitted(w::WallFaces{F, EMIT, false}, eq, i, tag) where {F, EMIT} = wall_emission((@inbounds w.faces[tag]), eq, nothing)
+@inline _wall_emitted(w::WallFaces{F, EMIT, true}, eq, i, tag) where {F, EMIT} =
+    (@inbounds w.loctag[tag]) ? wall_emission((@inbounds w.faces[tag]), eq, (@inbounds w.loc[i])) : wall_emission((@inbounds w.faces[tag]), eq, nothing)
+# `U` scaled per conserved quantity (a block: by the factor of its species), and the factor of the quantities of a state
+# (a block: of its species), see `BlockStepper.jl`
+@inline _scale(eq, U, s) = wall_scale(eq, U, s)
+@inline _mask(eq, χ) = χ
 
 @inline function _closing_tag(w::WallFaces, pg, j::Int)
     @inbounds begin
@@ -370,43 +449,52 @@ end
     end
 end
 
-# The two interface states of the pair of `i` with `j`
-@inline _wall_states(::NumericalFluxFunction, eq, pg, U, i, j, wall_i, fij, fji, c, dir) = (fij, fji)
+# The two interface states of the pair of `i` with `j`, and what the accumulation needs of a closed pair (`nothing` for
+# another flux): the ghost side of a pair with a ghost of a closing wall is the scaled emission, the particle's side its
+# own state (a pair that cannot be closed keeps U_i on both sides: no exchange)
+@inline _wall_states(::NumericalFluxFunction, eq, pg, U, i, j, wall_i, fij, fji, c, dir) = (fij, fji, nothing)
 @inline function _wall_states(w::WallFaces{F, false}, eq, pg, U, i, j, wall_i, fij, fji, c, dir) where {F}
     tag = _closing_tag(w, pg, j)
-    tag == 0 && return fij, fji
-    _, Ui, half, loc = wall_i
-    return Ui, _pair_state(w, tag, eq, pg, i, j, Ui, half, loc, c, dir)
+    z = zero(eltype(w.out))
+    tag == 0 && return fij, fji, (0, z, z)
+    λ, χ, a = _pair_closure(w, i, tag, c, dir)
+    @inbounds Ui = U[i]
+    all(iszero, λ) && return Ui, Ui, (tag, χ, a)
+    return Ui, _scale(eq, _wall_emitted(w, eq, i, tag), λ) + _scale(eq, Ui, χ), (tag, χ, a)
 end
 # (the emission mode: nothing but the emitted part of the closed pairs, scaled by the particle's factor)
 @inline function _wall_states(w::WallFaces{F, true}, eq, pg, U, i, j, wall_i, fij, fji, c, dir) where {F}
     z = zero(fij)
     tag = _closing_tag(w, pg, j)
-    tag == 0 && return z, z
-    _, Ui, half, loc = wall_i
-    return z, _pair_emission(w, tag, eq, pg, i, j, Ui, half, loc, c, dir, (@inbounds w.mu[i]))
+    tag == 0 && return z, z, nothing
+    λ, _, _ = _pair_closure(w, i, tag, c, dir)
+    s = λ .* (@inbounds w.mu[i])
+    all(iszero, s) && return z, z, nothing
+    return z, _scale(eq, _wall_emitted(w, eq, i, tag), s), nothing
 end
 
 # What the particle accumulates over its slots: the residual of its interior pairs (a band particle) and of its pairs
-# with the wall's ghosts (what they carry beyond what they have to: nothing for a closed pair, the flux of a pair that
-# could not be closed), what it sends through its closed pairs, and what the pairs with a moving wall have to carry
+# with the wall's ghosts that could not be closed (what they carry relative to the wall; a closed pair carries nothing
+# relative to the wall), and what it sends through its closed pairs
 @inline _wall_zero(::NumericalFluxFunction, eq) = nothing
-@inline _wall_zero(w::WallFaces{F, false}, eq) where {F} = (zero(eltype(w.resid)), zero(eltype(w.out)), zero(eltype(w.out)))
+@inline _wall_zero(w::WallFaces{F, false}, eq) where {F} = (zero(eltype(w.resid)), zero(eltype(w.out)))
 @inline _wall_zero(w::WallFaces{F, true}, eq) where {F} = nothing
 
-@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, k, wall_i, c, dir, F_num, f_L, f_R) = acc
-@inline function _wall_accumulate(w::WallFaces{F, false}, acc, eq, pg, i, j, k, wall_i, c::Space{D, T}, dir, F_num, f_L, f_R) where {F, D, T}
-    role, _, half, loc, wt = wall_i
+@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, k, wall_i, wall_k, c, dir, F_num, f_L, f_R) = acc
+@inline function _wall_accumulate(w::WallFaces{F, false}, acc, eq, pg, i, j, k, wall_i, wall_k, c::Space{D, T}, dir, F_num, f_L, f_R) where {F, D, T}
+    role, wt = wall_i
     role == 0x00 && return acc
-    r, out, tgt = acc
+    r, out = acc
     @inbounds if pg.core.is_boundary[j]
-        tag = _closing_tag(w, pg, j)
+        tag, χ, a = wall_k
         if tag != 0
-            V2  = T(2) * pg.core.volumes[i]
-            out += _pair_outflow(w, tag, _unblock(eq), pg, i, j, half, loc, c, dir)
-            tgt += V2 * _pair_target(w, tag, _unblock(eq), pg, i, j, half, loc, c, dir)
-            for a in 1:D
-                r += (V2 * c[a]) * wall_mass(eq, F_num[a])          # S_ig ⋅ F*_ig: what the pair carries
+            out += a
+            if !iszero(χ)                                           # (a pair that is not closed, for some quantity)
+                V2 = T(2) * pg.core.volumes[i]
+                m  = _mask(eq, χ)
+                for d in 1:D
+                    r += (V2 * c[d]) * (m .* _ghost_relative_mass(w, eq, pg, i, j, tag, d, F_num[d], f_L, f_R))   # S_ig ⋅ F*_ig relative to the wall
+                end
             end
         end
     else
@@ -414,18 +502,39 @@ end
         σ = rv[1]
         if σ > zero(T)
             Vi = pg.core.volumes[i]
-            for a in 1:D
-                r += (σ * (T(2) * Vi * c[a] + rv[a + 1])) * _relative_mass(w, eq, pg, i, j, wt, a, F_num[a], f_L, f_R)   # the pair's defect S_ij + S_ji
+            for d in 1:D
+                r += (σ * (T(2) * Vi * c[d] + rv[d + 1])) * _relative_mass(w, eq, pg, i, j, wt, d, F_num[d], f_L, f_R)   # the pair's defect S_ij + S_ji
             end
         end
     end
-    return (r, out, tgt)
+    return (r, out)
 end
+# The flux of an interior pair that enters the residual of a band particle: next to a moving wall the flux relative to
+# the wall, F* − w n* with the mean density n* = ½ (n_L + n_R) of the two interface states (two reconstructions of the
+# gas at the pair's midpoint). The pair defects next to a wall carry a part of the boundary term: for a wall at rest that
+# part meets a flux that vanishes at the wall, for a moving one it carries its share of the flux of the wall's motion,
+# which has to stay (a gas moving with the wall has no residual at all)
+@inline _relative_mass(w::WallFaces{F, EMIT, false}, eq, pg, i, j, wt, a, F_a, f_L, f_R) where {F, EMIT} = wall_mass(eq, F_a)
+@inline function _relative_mass(w::WallFaces{F, EMIT, true}, eq, pg::ParticleGrid{D, M, T}, i, j, wt, a, F_a, f_L, f_R) where {F, EMIT, D, M, T}
+    wt == 0 && return wall_mass(eq, F_a)
+    wv = _wall_velocity(w, wt, _pair_point(pg, i, j))
+    return wall_mass(eq, F_a) - (T(0.5) * wv[a]) * (wall_mass(eq, f_L[a]) + wall_mass(eq, f_R[a]))   # (the states are sorted per axis)
+end
+# The flux of a pair with a ghost of `tag` that could not be closed, relative to that wall (both of its states are U_i:
+# the flux relative to the wall is c ⋅ (F(U_i) − w n_i), what the flux in the wall's frame gives)
+@inline _ghost_relative_mass(w::WallFaces{F, EMIT, false}, eq, pg, i, j, tag, a, F_a, f_L, f_R) where {F, EMIT} = wall_mass(eq, F_a)
+@inline _ghost_relative_mass(w::WallFaces{F, EMIT, true}, eq, pg, i, j, tag, a, F_a, f_L, f_R) where {F, EMIT} =
+    (@inbounds w.loctag[tag]) ? _relative_mass(w, eq, pg, i, j, tag, a, F_a, f_L, f_R) : wall_mass(eq, F_a)
 # Whether the slot is skipped by the flux pass: in the emission mode every slot but those of the ghosts of a closing wall
 @inline _wall_skips(::NumericalFluxFunction, pg, j) = false
 @inline _wall_skips(w::WallFaces{F, true}, pg, j) where {F} = _closing_tag(w, pg, j) == 0
 
 @inline _wall_store!(::NumericalFluxFunction, eq, i, acc) = nothing
+@inline function _wall_store!(w::WallFaces{F, false}, eq, i, acc) where {F}
+    @inbounds w.resid[i] = acc[1]
+    @inbounds w.out[i]   = acc[2]
+    return nothing
+end
 
 # The faces as the band outside the layer sees them (`_wall_flux_pass!`): the wrapped flux for every pair (no ghost of a
 # closing wall in these stencils), and the residual of the interior pairs as the only accumulator
@@ -440,25 +549,25 @@ Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w))
 @inline _per_slot_weights(::_BandFaces) = true
 @inline _wall_particle(b::_BandFaces, eq, pg, U, i) = _wall_tag(b.w, i)           # (the tag of the nearest moving wall)
 @inline _wall_zero(b::_BandFaces, eq) = zero(eltype(b.w.resid))
-@inline _wall_states(::_BandFaces, eq, pg, U, i, j, wt, fij, fji, c, dir) = (fij, fji)
-@inline function _wall_accumulate(b::_BandFaces, r, eq, pg, i, j, k, wt, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T}
+@inline _wall_states(::_BandFaces, eq, pg, U, i, j, wt, fij, fji, c, dir) = (fij, fji, nothing)
+@inline function _wall_accumulate(b::_BandFaces, r, eq, pg, i, j, k, wt, wall_k, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T}
     w = b.w
     @inbounds if !pg.core.is_boundary[j]
         rv = w.rev[k]                                               # as `_wall_accumulate` of the faces: the pair's defect
         σ = rv[1]
         if σ > zero(T)
             Vi = pg.core.volumes[i]
-            for a in 1:D
-                r += (σ * (T(2) * Vi * c[a] + rv[a + 1])) * _relative_mass(w, eq, pg, i, j, wt, a, F_num[a], f_L, f_R)
+            for d in 1:D
+                r += (σ * (T(2) * Vi * c[d] + rv[d + 1])) * _relative_mass(w, eq, pg, i, j, wt, d, F_num[d], f_L, f_R)
             end
         end
     end
     return r
 end
-@inline _wall_store!(b::_BandFaces, eq, i, r) = (@inbounds b.w.resid[i] = r; nothing)   # (its outflow and target stay zero)
+@inline _wall_store!(b::_BandFaces, eq, i, r) = (@inbounds b.w.resid[i] = r; nothing)   # (its outflow stays zero)
 @inline _wall_zero(b::_BandFaces, eq::ALEFrame) = _wall_zero(b, eq.eq)
-@inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, wt, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T} =
-    _wall_accumulate(b, r, eq.eq, pg, i, j, k, wt, c, dir, F_num, f_L, f_R)
+@inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, wt, wall_k, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T} =
+    _wall_accumulate(b, r, eq.eq, pg, i, j, k, wt, wall_k, c, dir, F_num, f_L, f_R)
 @inline _wall_store!(b::_BandFaces, eq::ALEFrame, i, r) = _wall_store!(b, eq.eq, i, r)
 
 # The frames of the moving-grid path. With moving walls the stepper takes that path with the frame velocity zero for
@@ -470,20 +579,15 @@ end
     _wall_states(w, eq.eq, pg, U, i, j, wall_i, fij, fji, c, dir)
 @inline _wall_states(w::WallFaces{F, true}, eq::ALEFrame, pg, U, i, j, wall_i, fij, fji, c, dir) where {F} =
     _wall_states(w, eq.eq, pg, U, i, j, wall_i, fij, fji, c, dir)
-@inline _wall_accumulate(w::WallFaces{F, false}, acc, eq::ALEFrame, pg, i, j, k, wall_i, c::Space{D, T}, dir, F_num, f_L, f_R) where {F, D, T} =
-    _wall_accumulate(w, acc, eq.eq, pg, i, j, k, wall_i, c, dir, F_num, f_L, f_R)
+@inline _wall_accumulate(w::WallFaces{F, false}, acc, eq::ALEFrame, pg, i, j, k, wall_i, wall_k, c::Space{D, T}, dir, F_num, f_L, f_R) where {F, D, T} =
+    _wall_accumulate(w, acc, eq.eq, pg, i, j, k, wall_i, wall_k, c, dir, F_num, f_L, f_R)
 @inline _wall_store!(w::WallFaces{F, false}, eq::ALEFrame, i, acc) where {F} = _wall_store!(w, eq.eq, i, acc)
 @inline _wall_particle(w::WallFaces, eq::LagrangianFrame, pg, U, i) = nothing
 @inline _wall_zero(w::WallFaces{F, false}, eq::LagrangianFrame) where {F} = nothing
-@inline _wall_states(w::WallFaces{F, false}, eq::LagrangianFrame, pg, U, i, j, ::Nothing, fij, fji, c, dir) where {F} = (fij, fji)
-@inline _wall_states(w::WallFaces{F, true}, eq::LagrangianFrame, pg, U, i, j, ::Nothing, fij, fji, c, dir) where {F} = (fij, fji)
-@inline _wall_accumulate(w::WallFaces{F, false}, acc, eq::LagrangianFrame, pg, i, j, k, ::Nothing, c::Space{D, T}, dir, F_num, f_L, f_R) where {F, D, T} = acc
+@inline _wall_states(w::WallFaces{F, false}, eq::LagrangianFrame, pg, U, i, j, ::Nothing, fij, fji, c, dir) where {F} = (fij, fji, nothing)
+@inline _wall_states(w::WallFaces{F, true}, eq::LagrangianFrame, pg, U, i, j, ::Nothing, fij, fji, c, dir) where {F} = (fij, fji, nothing)
+@inline _wall_accumulate(w::WallFaces{F, false}, acc, eq::LagrangianFrame, pg, i, j, k, ::Nothing, wall_k, c::Space{D, T}, dir, F_num, f_L, f_R) where {F, D, T} = acc
 @inline _wall_store!(w::WallFaces{F, false}, eq::LagrangianFrame, i, ::Nothing) where {F} = nothing
-@inline function _wall_store!(w::WallFaces{F, false}, eq, i, acc) where {F}
-    @inbounds w.resid[i] = acc[1] - acc[3]
-    @inbounds w.out[i]   = acc[2]
-    return nothing
-end
 
 # -------------------------------------------------------------------------
 # The roles of the particles (once per geometry)
@@ -517,7 +621,7 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
     host = w.host
     _refresh_wall_motion!(w, pg)
     (host.version == pg.meta.geometry_version && length(w.role) >= N) && return nothing
-    for a in (w.role, w.wtag, w.half, w.loc, w.resid, w.out, w.tgt, w.zz, w.r2, w.mu)
+    for a in (w.role, w.wtag, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu)
         ensure_capacity!(a, N)
     end
     ensure_capacity!(w.rev, length(pg.neighbor.indices))
@@ -739,7 +843,7 @@ end
 # -------------------------------------------------------------------------
 # The block pipeline (`_launch_flux!` of the block stepper)
 # -------------------------------------------------------------------------
-# The list of the layer particles (the emission pass runs over them only)
+# The list of the layer particles (the pass of the half fluxes and the emission pass run over them only)
 function _wall_layer_list!(w::WallFaces, pg::ParticleGrid)
     host = w.host
     host.layer === nothing || return (host.layer, host.nlayer)
@@ -752,16 +856,16 @@ function _wall_layer_list!(w::WallFaces, pg::ParticleGrid)
     host.layer = g; host.nlayer = length(idx)
     return (g, length(idx))
 end
-# The flux pass in two launches: the particles away from the closing walls (role 0) with the flux the faces wrap, those
-# of the band and the layer with the faces. Their stencils hold no ghost of a closing wall, so the wrapped flux gives them
-# the same pairs; the divergence takes the scheme's own path (the cached fit, or the dynamic one) instead of the per-slot
-# weights of the faces: the same weights, summed in another order. On a device the wall-face path in every work-item cost
-# registers and local memory (the half fluxes, the local face and the accumulators held through the slot loop): the flux
-# pass of the lid cavity on a V100 took 3.6 ms per launch against 0.17 ms with ordinary walls, nearly all of it in
-# work-items of particles that have no wall pair at all.
-# The band outside the layer (role 1) runs a third launch with `_BandFaces`: no ghost of a closing wall in its stencils,
-# so it only accumulates the residual of its interior pairs, without the half fluxes, the local face and the outflow
-# that the layer's work-items hold.
+# The flux pass in three launches: the particles away from the closing walls (role 0) with the flux the faces wrap, those
+# of the band outside the layer with `_BandFaces` and those of the layer with the faces. The stencils of the first two
+# hold no ghost of a closing wall, so the wrapped flux gives them the same pairs; the divergence of the particles away
+# from the walls takes the scheme's own path (the cached fit, or the dynamic one) instead of the per-slot weights of the
+# faces: the same weights, summed in another order. On a device the wall-face path in every work-item cost registers and
+# local memory: the flux pass of the lid cavity on a V100 took 3.6 ms per launch against 0.17 ms with ordinary walls,
+# nearly all of it in work-items of particles that have no wall pair at all. The band only accumulates the residual of
+# its interior pairs. The layer's work-items carry their role, the tag of the wall next to them and two accumulators
+# through the slot loop; the half fluxes and the local face are read from the arrays of the pass before
+# (`_wall_halves!`) where a slot with a ghost of a closing wall needs them.
 # The lists: every particle of role 0 (ghosts included: the standard pass writes their rows), the interior ones of role 0
 # (the block pipeline zeroes the ghosts' rows in a pass of its own), the band outside the layer and the layer.
 function _wall_split_lists!(w::WallFaces, pg::ParticleGrid)
@@ -776,8 +880,10 @@ function _wall_split_lists!(w::WallFaces, pg::ParticleGrid)
                   band = mk(Int[i for i in 1:N if role[i] == 0x01]), layer = _wall_layer_list!(w, pg))
     return host.split
 end
-# The standard pipeline's flux pass with closing walls (the scheme is `args[K]`; `split`: the two paths of a device)
+# The standard pipeline's flux pass with closing walls (the scheme is `args[K]`, the equation `args[1]` and the stage
+# state `args[2]`; `split`: the two paths of a device)
 function _wall_flux_pass!(body::F, backend, w::WallFaces, pg, args::Tuple, ::Val{K}, split::Bool) where {F, K}
+    _wall_prepare_layer!(w, args[1], pg, args[2])
     lists = _wall_split_lists!(w, pg)
     _listed_paths(body, backend, lists.plain..., _replace_at(args, Val(K), _with_flux(args[K], w.inner)), Val(K), split)
     _listed_paths(body, backend, lists.band..., _replace_at(args, Val(K), _with_flux(args[K], _BandFaces(w))), Val(K), split)
@@ -794,36 +900,54 @@ function _listed_paths(body::F, backend, idx, n::Int, args::Tuple, ::Val{K}, spl
     return nothing
 end
 
-# Before the flux pass of a stage state `Y` (block-major, `nb` blocks of `N`): the half fluxes of the layer particles,
-# and the residuals to accumulate anew (all of them, or those of the particles whose fluxes are recomputed)
+# Before the flux pass of a stage state `Y` (block-major, `nb` blocks of `N`): the half fluxes of the layer particles
+# (reduced over the blocks), and the residuals to accumulate anew (all of them, or those of the particles whose fluxes
+# are recomputed)
 function _wall_before_flux!(w::WallFaces, eq, pg::ParticleGrid, Y, nb::Int, slots::Int, dirty, full::Bool)
+    w.host.blocks || throw(ArgumentError("wall faces built for the standard pipeline in a block stepper: build them with `blocks = true`"))
     N = pg.meta.N
     ensure_capacity!(w.slot, slots * N)
     foreach_particle(_wall_half_body!, get_backend(), N, (w, pg, eq, Y, N, nb, dirty, full))
     return nothing
 end
-@inline function _wall_half_body!(p, w, pg, eq, Y, N, nb, dirty, full)
+@inline function _wall_half_body!(p, w::WallFaces{F, EMIT, LOC, P, L}, pg, eq, Y, N, nb, dirty, full) where {F, EMIT, LOC, P, L}
     @inbounds begin
         r = w.role[p]
         r == 0x00 && return nothing
         (full || dirty[p]) && (w.resid[p] = zero(eltype(w.resid)))
         if r == 0x02
-            half = wall_half_fluxes(eq, Y, N, nb, p)
-            w.half[p] = half
-            _wall_local_block!(w, pg, eq, Y, N, nb, p, half)
+            h = zero(eltype(w.half))
+            for b in 1:nb
+                e = BlockOf(eq, b + w.first - 1)
+                h += _halves(w.inner, e, e, Y[(b - 1) * N + p], Val(L))
+            end
+            w.half[p] = h
+            _wall_local_block!(w, pg, eq, Y, N, nb, p)
         end
     end
     return nothing
 end
-@inline _wall_local_block!(w::WallFaces{F, EMIT, false}, pg, eq, Y, N, nb, p, half) where {F, EMIT} = nothing
-@inline function _wall_local_block!(w::WallFaces{F, EMIT, true}, pg, eq, Y, N, nb, p, half) where {F, EMIT}
+@inline _wall_local_block!(w::WallFaces{F, EMIT, false}, pg, eq, Y, N, nb, p) where {F, EMIT} = nothing
+@inline function _wall_local_block!(w::WallFaces{F, EMIT, true, P, L}, pg, eq, Y, N, nb, p) where {F, EMIT, P, L}
     tag, x = _local_wall_point(w, pg, p)
-    @inbounds w.loc[p] = tag == 0 ? wall_local_zero(eq) : wall_local_face(w.faces[tag], eq, Y, N, nb, p, half, _wall_velocity(w, tag, x))
+    tag == 0 && return nothing
+    wv   = _wall_velocity(w, tag, x)
+    face = @inbounds w.faces[tag]
+    loc  = wall_local_face(face, eq, Y, N, nb, p, wv)
+    hp = zero(eltype(w.half)); he = hp
+    @inbounds for b in 1:nb
+        e  = BlockOf(eq, b + w.first - 1)
+        fr = ALEFrame(e, wv)
+        hp += _halves(w.inner, fr, e, Y[(b - 1) * N + p], Val(L))
+        he += _halves(w.inner, fr, e, wall_emission(face, e, loc), Val(L))
+    end
+    @inbounds w.loc[p] = loc
+    @inbounds w.lhalf[p] = vcat(hp, he)
     return nothing
 end
 # After the flux launch of the blocks `b0 … b0 + nslots − 1` (global block `b + off`): their residuals into the
 # particle's, per species
-@inline function _wall_gather_body!(p, resid::AbstractVector{SVector{L, T}}, slot, role, eq, N, b0, nslots, off, dirty, full, tgt, first) where {L, T}
+@inline function _wall_gather_body!(p, resid::AbstractVector{SVector{L, T}}, slot, role, eq, N, b0, nslots, off, dirty, full) where {L, T}
     @inbounds begin
         (role[p] != 0x00 && (full || dirty[p])) || return nothing
         r = resid[p]
@@ -832,7 +956,6 @@ end
             sp = wall_block_species(eq, b)
             x = slot[(c - 1) * N + p]
             r += SVector{L, T}(ntuple(s -> s == sp ? x : zero(T), Val(L)))
-            (b == first && role[p] == 0x02) && (r -= tgt[p])        # (what the pairs with moving walls have to carry: once per particle)
         end
         resid[p] = r
     end

@@ -19,7 +19,13 @@ exactly. A wall holds the mass when both sums vanish for it.
 
 [`wall_faces`](@ref) wraps the scheme's numerical flux when a condition of the grid closes its pairs ([`closes_wall_pairs`](@ref)); otherwise it returns the flux as it is, and nothing changes.
 
-1. **Every pair with a ghost of such a wall is a wall face of its own.** The particle's side of the pair is the particle's own state, the ghost's side the wall's emission with the density that returns what the particle sends through *this* pair ([`wall_pair_state`](@ref), given by the physics package). The mass flux of the pair is zero by construction, whatever the direction of the pair and wherever the ghost sits. The ghost's state enters the fluxes no more; it still enters the gradients of its neighbours and the stencils of the limiter and of MOOD.
+1. **Every pair with a ghost of such a wall is a wall face of its own.** The particle's side of the pair is the particle's own state $U_i$, the ghost's side the wall's emission $E$ ([`wall_emission`](@ref), given by the physics package) with the density that returns what the particle sends through *this* pair. The faces compute that density from the run's numerical flux: with the states sorted per axis as the flux pass sorts them,
+
+   ```math
+   a = \mathrm{mass}\big[c\cdot F^*(U_i, 0)\big], \qquad b = \mathrm{mass}\big[c\cdot F^*(0, E)\big], \qquad \lambda = -\frac{a}{b},
+   ```
+
+   $a$ what the particle sends, $b$ what the wall sends, and for a flux that is linear in the states the mass flux $a + \lambda b$ of the pair is zero by construction, whatever the direction of the pair and wherever the ghost sits. A pair with $a \le 0$ or $b \ge 0$ cannot be closed (the weights of a one-sided stencil can point that way) and keeps $U_i$ on both sides. Both numbers are sums over the axes of the half mass fluxes $\mathrm{mass}[F^*_d(U, 0)]$ and $\mathrm{mass}[F^*_d(0, U)]$ of the two states (per conserved quantity), which a pass before the flux pass evaluates once per layer particle; the flux pass gets $\lambda$ of a pair from $2D$ numbers per side and quantity. The ghost's state enters the fluxes no more; it still enters the gradients of its neighbours and the stencils of the limiter and of MOOD.
 2. **The pair defects next to the wall are handed back through the wall's emission.** With the residual of a band particle $q$ (an interior particle with a layer particle in its stencil; a layer particle has a ghost of a closing wall in its stencil) and what a layer particle $p$ receives from the wall,
 
    ```math
@@ -42,11 +48,13 @@ The scaled emission is the scheme's own divergence of the emitted parts, compute
 
 The walls may move ([Moving Boundaries](@ref), [Free bodies](@ref)); the interior cloud stays where it is. Three things change for a wall that moves with the velocity $w$:
 
-1. **The pair is closed in the frame of the wall.** What the particle sends *relative to the wall* returns, so the pair carries the flux of the wall's motion, $c \cdot w\,n$ with the density $n$ of the pair's interface states ([`wall_pair_target`](@ref HyperCloudCore.wall_pair_target)): the gas in front of an advancing wall is compressed by it. The content $\sum V U$ of the cloud changes by this flux between the sweeps of the region, which take the swept volume away (`sweep_boundaries!`: the volumes follow the region, the states of the particles that stay do not change).
-2. **The residual of the interior pairs is that of the flux relative to the wall**, $F^* - w\,n^*$ ($n^*$ the mean density of the two interface states, $w$ the velocity of the wall's piece at the pair). The pair defects next to a wall carry a part of the boundary term (in 1-D about 8 % of the wall's measure, the pairs with the ghosts the rest). At a wall at rest that part meets a flux that vanishes at the wall. At a moving wall it carries its share of the flux of the wall's motion, which has to stay: handed back, a piston lost 2.3 % of the gas it compressed where the mirrored ghosts lose 0.5 %. A gas that moves with the wall has no residual at all in the wall's frame.
-3. **The wall's emission is made per particle** where it depends on the wall's velocity or on the gas ([`wall_local_face`](@ref HyperCloudCore.wall_local_face); a condition says that its face depends on the gas with [`wall_face_local`](@ref HyperCloudCore.wall_face_local), the tags of moving pieces always have such faces): once per layer particle and pass, from the velocity of the wall's piece between the particle and the wall's nearest ghost. The velocity of the piece is refreshed before every pass (a free body's changes from step to step), and the pair functions get it at the midpoint of each pair.
+1. **The pair is closed in the frame of the wall.** $a$ and $b$ are the half mass fluxes of the flux of `ALEFrame(eq, w)`, so what the particle sends *relative to the wall* returns. For a discrete-velocity transport that is the impermeability of a diffuse wall in its own frame: the velocities that hit the wall are those with $(v - w)\cdot n > 0$, and the wall emits the others. The pair then carries, in the frame of the cloud, the flux of the wall's motion: the gas in front of an advancing wall is compressed by it. The content $\sum V U$ of the cloud changes by this flux between the sweeps of the region, which take the swept volume away (`sweep_boundaries!`: the volumes follow the region, the states of the particles that stay do not change). A pair that cannot be closed puts its flux relative to the wall, $c\cdot(F(U_i) - w\,n_i)$, into the residual of its particle. (Up to 0.9 the physics package closed the pair with the velocities split at 0 and the flux of the wall's motion subtracted; the two differ only for velocity nodes between 0 and $w_d$. None lie there in the pistons below, which give the same runs; at 0.5 on the same grid of 16 velocities the mass change of the piston becomes $+3.7\cdot10^{-3}$ instead of $+6.7\cdot10^{-3}$, that of the receding one $+4.7\cdot10^{-3}$ instead of $+3.8\cdot10^{-3}$.)
+2. **The residual of the interior pairs is that of the flux relative to the wall**, $F^* - w\,n^*$ with the mean density $n^* = \tfrac12(n_L + n_R)$ of the two interface states and $w$ the velocity of the wall's piece at the pair. The pair defects next to a wall carry a part of the boundary term (in 1-D about 8 % of the wall's measure, the pairs with the ghosts the rest). At a wall at rest that part meets a flux that vanishes at the wall. At a moving wall it carries its share of the flux of the wall's motion, which has to stay: handed back, a piston lost 2.3 % of the gas it compressed where the mirrored ghosts lose 0.5 %. A gas that moves with the wall has no residual at all in the wall's frame.
 
-The stepper runs its moving-grid path for moving pieces, with the frame velocity zero for the interior particles: the faces see the equation itself there. A pair that cannot be closed (the weights of a one-sided stencil can point the wrong way) puts what it carries beyond its target into the residual of its particle, at walls at rest too (that changed nothing measurable: such pairs carry little).
+   *Why two densities.* Both are the density that the flux in the wall's frame implies, $F^*_w = F^* - w\,n^*$. The two states of an interior pair are reconstructions of the gas at the same point, which differ by the reconstruction's jump: there the mean is that density up to $O(w\,|U_R - U_L|)$ (for the upwind flux of a discrete-velocity model the frame splits the velocities at $w$ instead of 0) and costs no second flux evaluation per pair. The two states of a wall pair are a gas and a half-range emission: the mean of their densities is wrong at first order in $w$ (for HyperCloud's diffuse wall moving with 0.2 into a gas at rest the mean is 8 % below the density of the gas at the wall, the velocities that hit the wall from the gas and the others from the wall; 8 % above it for a receding wall), so the wall pair takes the frame's flux itself.
+3. **The wall's emission is made per particle** where it depends on the wall's velocity or on the gas ([`wall_local_face`](@ref HyperCloudCore.wall_local_face); a condition says that its face depends on the gas with [`wall_face_local`](@ref HyperCloudCore.wall_face_local), the tags of moving pieces always have such faces): once per layer particle and pass, at the velocity $w$ of the wall's piece between the particle and the wall's nearest ghost, which is also the frame its pairs with the ghosts of such walls are closed in. The velocity of the piece is refreshed before every pass (a free body's changes from step to step); the residual of a pair takes the velocity at the pair's midpoint.
+
+The stepper runs its moving-grid path for moving pieces, with the frame velocity zero for the interior particles: the faces see the equation itself there. A pair that cannot be closed (the weights of a one-sided stencil can point the wrong way) puts what it carries relative to the wall into the residual of its particle, at walls at rest too (that changed nothing measurable: such pairs carry little).
 
 What stays first order is the bookkeeping of the region: the sweep's volumes follow the region in steps (a quadrature point is covered at some instant), so $\sum V U$ of a snapshot carries the content of up to a quarter spacing along the moving faces, and the content of what a wall covers or uncovers is interpolated, not transported.
 
@@ -83,7 +91,7 @@ First order becomes second, in the standard and in the block pipeline alike ($\s
 - The content of the vessel no longer depends on where the cloud puts its particles relative to the walls (one column of particles changed its sign before), and the chamber drains at nearly the same rate on both clouds.
 - The unlimited scheme gained 4 % of helium at the mirrored ghosts, with densities above the initial one; with the wall faces it gains 0.1 %. What a criterion that leaves the wall layer alone is worth can only be measured on such a wall.
 - Runs without a limiter keep the content to $10^{-3}$ rather than $10^{-4}$, and their temperature still undershoots at trace densities next to a wall that faces the vacuum: that is the scheme's, not the wall's.
-- Cost: the limiter run of the mixture takes 35 % longer at this resolution, where a quarter of the particles are layer particles (the wall's Maxwellian is evaluated for every pair and block, and the emission pass is a second flux pass over the layer). The share of the layer falls with the resolution.
+- Cost: the limiter run of the mixture took 35 % longer at this resolution, where a quarter of the particles are layer particles (the wall's Maxwellian is evaluated for every pair with a ghost and block, and the emission pass is a second flux pass over the layer). The share of the layer falls with the resolution.
 
 **A piston closing a tube** (1-D, the wall at the gas temperature moves with 0.2 into a gas at rest until the shock has come back from the end wall, $t = 1$; MUSCL2, ARS222, no limiter; the mass by the trapezoid rule up to the faces):
 
@@ -112,31 +120,30 @@ A static interior cloud (a grid mover is refused); the walls may be at rest or m
 
 Two assumptions of the closure, met by the kinetic models it was written for:
 
-- **A flux linear in the state.** The emission pass evaluates the scheme's numerical flux with the particle's own state set to zero and the scaled emission on the ghost side, `F*(0, μ λ E)`, and applies it on top of the right-hand side of the flux pass. That splits a pair's flux exactly only for a flux that is linear in the states (the upwind transport of a discrete-velocity model). For a nonlinear equation (Euler, Burgers) the split is wrong, and `F*(0, ·)` may not be defined (the wave speed of a zero density); use the ordinary ghost conditions there.
+- **A flux linear in the states.** The closure evaluates the scheme's numerical flux with one side set to zero, `F*(U_i, 0)` and `F*(0, E)`, and the emission pass `F*(0, μ λ E)` on top of the right-hand side of the flux pass. That splits a pair's flux exactly only for a flux that is linear in the states (the upwind transport of a discrete-velocity model). For a nonlinear equation (Euler, Burgers) the split is wrong, and `F*(0, ·)` may not be defined (the wave speed of a zero density); use the ordinary ghost conditions there. [`wall_faces`](@ref) checks the flux on the emission of every wall at rest (and on the emission of a zero state's local face) and refuses a flux that is not linear there.
 - **Symmetric neighbour lists.** The residual of an interior particle is handed to the layer particles in its stencil, and each layer particle collects what is handed to it over its own stencil. The sums agree only if every particle in a stencil also has the other in its own: the case for one interaction radius for all particles, not for per-particle radii.
 
 ## For a physics package
 
-A condition (the operator of a `MirrorBC`) that closes its pairs defines `closes_wall_pairs(op) = true` and [`wall_face`](@ref)`(op, eq)`, a bits value with what the kernels need of the wall. The equation defines the conserved quantities and how a pair is closed; the functions are called in the flux pass, so they must not allocate:
+A condition (the operator of a `MirrorBC`) that closes its pairs defines `closes_wall_pairs(op) = true` and [`wall_face`](@ref)`(op, eq)`, a bits value with what the kernels need of the wall. The equation says what the wall emits and what is conserved; the faces close the pairs with the run's numerical flux themselves (it has to be linear in the states, see "Scope"). The functions are called in the kernels, so they must not allocate:
 
 | function | gives |
 |:--|:--|
 | [`wall_species`](@ref)`(eq)` | the number `L` of quantities conserved one by one |
 | [`wall_mass`](@ref)`(eq, U)` | their values for a state (linear), `SVector{L}` |
-| [`wall_half_fluxes`](@ref)`(eq, U)`, `wall_half_zero(eq)` | what the equation needs of a particle's state for its pairs, once per particle |
-| [`wall_pair_state`](@ref)`(face, eq, U_i, half, c, dir)` | the ghost side of a pair with the slot weight `c` and the sorting direction `dir` |
-| [`wall_pair_emission`](@ref)`(face, eq, U_i, half, c, dir, μ)` | its emitted part, scaled per conserved quantity |
-| [`wall_pair_outflow`](@ref)`(face, eq, half, c, dir)` | what the particle sends through the pair |
+| [`wall_emission`](@ref)`(face, eq, nothing)` | what the wall emits, up to its density per quantity (unit density by convention; zero: the wall cannot emit) |
+| `wall_scale(eq, U, s)` | `U` with quantity `l` scaled by `s[l]`; only for `L > 1` (a mixture: each species' block by its factor) |
 
 For a wall that moves, or whose emission depends on the gas (`wall_face_local(op) = true`):
 
 | function | gives |
 |:--|:--|
-| `wall_local_face(face, eq, U_i, half, w)`, `wall_local_zero(eq)` | what the pairs of a particle need of the wall besides the face of its tag: its emission at the wall's velocity `w` next to the particle (a bits value), once per particle |
-| `wall_pair_state(face, eq, U_i, half, c, dir, local, w)`, `wall_pair_emission(…, μ, local, w)`, `wall_pair_outflow(…, local, w)` | the pair functions in the frame of the wall, `w` its velocity at the pair |
-| `wall_pair_target(face, eq, half, c, dir, local, w)` | what the pair has to carry, `c ⋅ w n` |
+| `wall_local_face(face, eq, U_i, w)` | what the emission of the pairs of a particle needs of the wall besides the face of its tag (a bits value): for a kinetic wall its Maxwellian at the wall's velocity `w` next to the particle and, for a wall at the temperature of the gas, at the particle's temperature; once per particle and pass, and once on a zero state for its type |
+| `wall_emission(face, eq, loc)` | the emission with the local face `loc` |
 
-In the block pipeline `wall_half_fluxes(eq, Y, N, nb, p)` and `wall_local_face(face, eq, Y, N, nb, p, half, w)` reduce over the blocks of a particle, the pair functions get `BlockOf(eq, b)` and one block of the state, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
+In the block pipeline (`wall_faces(…; blocks = true)`, the default for an equation of several blocks) `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of a particle, `wall_emission(face, BlockOf(eq, b), loc)` gives one block of the emission, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
+
+The closure of one pair can be checked on the host with `HyperCloudCore._wall_pair_ghost(flux, eq, face, U_i, c, dir[, loc, w])`, which gives the ghost side, the densities and what the particle sends (HyperCloud's tests do).
 
 ## API
 
@@ -147,14 +154,9 @@ closes_wall_pairs
 wall_face
 wall_species
 wall_mass
-wall_half_fluxes
-HyperCloudCore.wall_half_zero
+wall_emission
+HyperCloudCore.wall_scale
 HyperCloudCore.wall_block_species
-wall_pair_state
-wall_pair_emission
-wall_pair_outflow
 HyperCloudCore.wall_face_local
 HyperCloudCore.wall_local_face
-HyperCloudCore.wall_local_zero
-HyperCloudCore.wall_pair_target
 ```

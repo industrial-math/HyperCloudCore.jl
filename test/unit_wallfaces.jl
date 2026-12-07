@@ -1,7 +1,8 @@
 # Wall faces (`WallFaces`): the pairs of an interior particle with the ghosts of a wall closed by themselves, and the
 # closure for the pair defects next to the wall. The test physics: the discrete transport of the block tests with a wall
 # that emits a uniform distribution. Its numerical flux is the generic Rusanov flux with the largest speed a of all
-# velocities, F* = ½ (v + a) f_L + ½ (v − a) f_R per component, so the "half fluxes" of a state are Σ_k ½ (v_k ± a) f_k.
+# velocities, F* = ½ (v + a) f_L + ½ (v − a) f_R per component: linear in the states, so the faces close the pairs with
+# it (the half fluxes of a state are Σ_k ½ (v_k ± a) f_k).
 
 struct EmitWall
     closing::Bool
@@ -13,104 +14,26 @@ HyperCloudCore.wall_face_local(w::EmitWall) = w.locally
 @inline (::EmitWall)(eq::Union{DiscreteTransport, BlockOf}, U::State, wall) = U
 HyperCloudCore.closes_wall_pairs(w::EmitWall) = w.closing
 
-struct EmitFace{H, T}
-    half::SVector{H, T}          # the half fluxes of the emission (unit mass, uniform over the velocities)
-end
-@inline function _transport_half(eq::DiscreteTransport{D, W, T}, U::State{W, T}, off::Int) where {D, W, T}
-    acc = zero(SVector{2D, T})
-    @inbounds for k in 1:W
-        v = eq.speeds[off + k]
-        acc += SVector{2D, T}(ntuple(j -> T(0.5) * (v[(j + 1) ÷ 2] + (isodd(j) ? eq.vmax[(j + 1) ÷ 2] : -eq.vmax[(j + 1) ÷ 2])) * U[k], Val(2D)))
-    end
-    return acc
-end
+struct EmitFace end
 HyperCloudCore.wall_species(::DiscreteTransport) = 1
-HyperCloudCore.wall_half_zero(::DiscreteTransport{D, W, T}) where {D, W, T} = zero(SVector{2D, T})
-@inline HyperCloudCore.wall_half_fluxes(eq::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = _transport_half(eq, U, 0)
-@inline function HyperCloudCore.wall_half_fluxes(eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int) where {D, W, T}
-    acc = zero(SVector{2D, T})
-    @inbounds for b in 1:nb
-        acc += _transport_half(eq, Y[(b - 1) * N + p], (b - 1) * W)
-    end
-    return acc
-end
-function HyperCloudCore.wall_face(::EmitWall, eq::DiscreteTransport{D, W, T, NB, L}) where {D, W, T, NB, L}
-    half = zero(SVector{2D, T})
-    for b in 1:NB
-        half += _transport_half(eq, State{W, T}(ntuple(_ -> one(T) / L, Val(W))), (b - 1) * W)
-    end
-    return EmitFace(half)
-end
-@inline function _emit_density(half_i::SVector{H, T}, half_w::SVector{H, T}, c::Space{D, T}, dir::Space{D, T}) where {H, D, T}
-    a = zero(T); b = zero(T)
-    @inbounds for d in 1:D
-        if dir[d] > zero(T)
-            a += c[d] * half_i[2d - 1]; b += c[d] * half_w[2d]
-        else
-            a += c[d] * half_i[2d];     b += c[d] * half_w[2d - 1]
-        end
-    end
-    return (a > zero(T) && b < zero(T)) ? (-a / b, a) : (-one(T), zero(T))
-end
+HyperCloudCore.wall_face(::EmitWall, eq::DiscreteTransport) = EmitFace()
+# The emission: unit mass, uniform over all velocities (the block `b` holds its share)
 _emit_L(::DiscreteTransport{D, W, T, NB, L}) where {D, W, T, NB, L} = L
-@inline function HyperCloudCore.wall_pair_state(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir) where {D, W, T}
-    λ, _ = _emit_density(half, face.half, c, dir)
-    return λ < zero(T) ? Ui : State{W, T}(ntuple(_ -> λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
-end
-@inline function HyperCloudCore.wall_pair_emission(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir, μ) where {D, W, T}
-    λ, _ = _emit_density(half, face.half, c, dir)
-    return λ < zero(T) ? zero(State{W, T}) : State{W, T}(ntuple(_ -> μ[1] * λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
-end
-@inline HyperCloudCore.wall_pair_outflow(face::EmitFace, eq::DiscreteTransport{D, W, T}, half, c, dir) where {D, W, T} =
-    SVector{1, T}(_emit_density(half, face.half, c, dir)[2])
+@inline HyperCloudCore.wall_emission(::EmitFace, eq::DiscreteTransport{D, W, T}, loc) where {D, W, T} = State{W, T}(ntuple(_ -> one(T) / _emit_L(eq), Val(W)))
+@inline HyperCloudCore.wall_emission(::EmitFace, w::BlockOf{D, W, T, <:DiscreteTransport}, loc) where {D, W, T} =
+    State{W, T}(ntuple(_ -> one(T) / _emit_L(w.eq), Val(W)))
 @inline HyperCloudCore.wall_mass(::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = SVector{1, T}(sum(U))
 @inline HyperCloudCore.wall_mass(::BlockOf{D, W, T, <:DiscreteTransport}, U::State{W, T}) where {D, W, T} = sum(U)
-
-# A wall that moves: the same emission, the pair closed in the frame of the wall. The pair then has to carry c ⋅ w n;
-# the emission of this wall does not move with it, so n is the density of the particle (with the mean of the two sides
-# the pair carried 3 % too much at every resolution), and a + λ b = c ⋅ w n_i gives λ. What the pairs of a particle
-# need of it besides its half fluxes is its density (`EmitLocal`).
-struct EmitLocal{T}
-    n::T
-end
-HyperCloudCore.wall_local_zero(::DiscreteTransport{D, W, T}) where {D, W, T} = EmitLocal(zero(T))
-@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T, 1}, Ui::State{W, T}, half, w) where {D, W, T} = EmitLocal(sum(Ui))
-@inline function HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int, half, w) where {D, W, T}
-    n = zero(T)
-    @inbounds for b in 1:nb
-        n += sum(Y[(b - 1) * N + p])
-    end
-    return EmitLocal(n)
-end
-# (the density of the emission, what the particle sends relative to the wall, what the pair has to carry)
-@inline function _emit_density(half_i::SVector{H, T}, half_w::SVector{H, T}, c::Space{D, T}, dir::Space{D, T}, n_i::T, w::Space{D, T}) where {H, D, T}
-    a = zero(T); b = zero(T)
-    @inbounds for d in 1:D
-        if dir[d] > zero(T)
-            a += c[d] * half_i[2d - 1]; b += c[d] * half_w[2d]
-        else
-            a += c[d] * half_i[2d];     b += c[d] * half_w[2d - 1]
-        end
-    end
-    q = sum(c .* w) * n_i
-    s = a - q
-    (s > zero(T) && b < zero(T)) || return (-one(T), zero(T), q)
-    return (-s / b, s, q)
-end
-@inline function HyperCloudCore.wall_pair_state(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir,
-                                                loc::EmitLocal, w) where {D, W, T}
-    λ, _, _ = _emit_density(half, face.half, c, dir, loc.n, w)
-    return λ < zero(T) ? Ui : State{W, T}(ntuple(_ -> λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
-end
-@inline function HyperCloudCore.wall_pair_emission(face::EmitFace, eq::Union{DiscreteTransport{D, W, T}, BlockOf{D, W, T}}, Ui::State{W, T}, half, c, dir, μ,
-                                                   loc::EmitLocal, w) where {D, W, T}
-    λ, _, _ = _emit_density(half, face.half, c, dir, loc.n, w)
-    return λ < zero(T) ? zero(State{W, T}) : State{W, T}(ntuple(_ -> μ[1] * λ / _emit_L(HyperCloudCore._unblock(eq)), Val(W)))
-end
-@inline HyperCloudCore.wall_pair_outflow(face::EmitFace, eq::DiscreteTransport{D, W, T}, half, c, dir, loc::EmitLocal, w) where {D, W, T} =
-    SVector{1, T}(_emit_density(half, face.half, c, dir, loc.n, w)[2])
-@inline HyperCloudCore.wall_pair_target(face::EmitFace, eq::DiscreteTransport{D, W, T}, half, c, dir, loc::EmitLocal, w) where {D, W, T} =
-    SVector{1, T}(_emit_density(half, face.half, c, dir, loc.n, w)[3])
+# A wall that moves: the same emission (it does not move with the wall); the pairs are closed in the frame of the wall,
+# with the Rusanov flux of `ALEFrame(eq, w)`. The emission needs nothing of the particle: the local face is the wall's
+# velocity.
+@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Ui::State{W, T}, w) where {D, W, T} = w
+@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int, w) where {D, W, T} = w
+# (the same wall on Burgers' equation, whose flux is not linear: refused)
+HyperCloudCore.wall_face(::EmitWall, ::Burgers) = EmitFace()
+HyperCloudCore.wall_species(::Burgers) = 1
+HyperCloudCore.wall_emission(::EmitFace, ::Burgers{T}, loc) where {T} = State{1, T}(one(T))
+HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}(U[1])
 
 @testset "Wall faces" begin
     sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
@@ -154,6 +77,29 @@ end
         @test_throws ArgumentError GeneralRKTimeStepper(eq_f, UpwindDivergence(Float64, 1, 8, 1, :Classic, w), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
         plain = scheme(8, RusanovFlux())
         @test_logs (:warn, r"no wall faces") match_mode = :any prepare_geometry!(plain, full_grid(true))
+        # the closure of a pair from the run's flux: the ghost side returns what the particle sends, a weight against the
+        # sorting direction sends nothing (no exchange); the half fluxes of the emission per tag
+        Ui = State{8, Float64}(ntuple(k -> 1.0 + 0.1k, 8))
+        E  = HyperCloudCore.wall_emission(EmitFace(), eq_f, nothing)
+        @test Array(w.ehalf)[1] == HyperCloudCore._halves(AlignedRusanovFlux(), eq_f, eq_f, E, Val(1)) && Array(w.ehalf)[1][1] > 0 > Array(w.ehalf)[1][2]
+        for (c, dir) in ((SVector(0.7), SVector(1.0)), (SVector(-0.4), SVector(-1.0)))
+            g, λ, a = HyperCloudCore._wall_pair_ghost(RusanovFlux(), eq_f, EmitFace(), Ui, c, dir)
+            fL, fR = dir[1] > 0 ? (Ui, g) : (g, Ui)
+            F = RusanovFlux()(Flux{1, 8, Float64}((fL,)), Flux{1, 8, Float64}((fR,)), flux(eq_f, fL), flux(eq_f, fR), eq_f)
+            @test abs(c[1] * sum(F[1])) < 1e-14 && g ≈ λ[1] * E && a[1] > 0
+        end
+        g, λ, a = HyperCloudCore._wall_pair_ghost(RusanovFlux(), eq_f, EmitFace(), Ui, SVector(-0.7), SVector(1.0))
+        @test g == Ui && iszero(λ) && iszero(a)
+        # a flux that is not linear in the states is refused (Burgers' Rusanov flux: its wave speed is that of the state)
+        bpg = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true)))),
+                           (dx,), ExponentialWeightFunction(1.0, 2.5dx), 1)
+        @test_throws ArgumentError wall_faces(RusanovFlux(), Burgers(), bpg)
+        # the pipeline: the block forms for an equation of several blocks; faces built for the block pipeline in a standard
+        # stepper are refused at the first pass
+        @test wall_faces(RusanovFlux(), eq_b, grid(2, true)).host.blocks && !w.host.blocks
+        wb = wall_faces(RusanovFlux(), eq_f, pg; blocks = true)
+        @test wb.host.blocks && Array(wb.ehalf) == Array(w.ehalf)
+        @test_throws ArgumentError GeneralRKTimeStepper(eq_f, scheme(8, wb), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))(eq_f, pg, 0.0, dt)
     end
 
     @testset "The content of a closed tube: to round-off with the faces and the closure, standard pipeline" begin
@@ -265,9 +211,9 @@ end
         ts0 = GeneralRKTimeStepper(eq_f, sc0, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
         e0 = memory_estimate(pg, ts0, sc0; particles = 1000, slots = 5000)
         e1 = memory_estimate(pg, ts, sc; particles = 1000, slots = 5000)
-        # role, the tag of the moving wall, the half fluxes, the (empty) local face, six vectors of one number and one factor
-        # array per stage; the partners' face vectors per slot
-        @test e1.per_particle - e0.per_particle == 1 + 4 + 2 * 8 + 1 + 6 * 8 + 3 * 8
+        # role, the tag of the moving wall, the half fluxes, the (empty) half fluxes in a wall's frame and local face, five
+        # vectors of one number and one factor array per stage; the partners' face vectors per slot
+        @test e1.per_particle - e0.per_particle == 1 + 4 + 2 * 8 + 1 + 1 + 5 * 8 + 3 * 8
         @test e1.per_slot - e0.per_slot == 2 * 8
         reserve!(pg, ts, sc; limit = 2 * memory_estimate(pg, ts, sc).bytes)
         m = content(pg)
@@ -288,8 +234,8 @@ end
     end
 
     @testset "A wall at rest whose emission is made per particle: the run of the wall at rest" begin
-        # (a wall whose face depends on the gas, `wall_face_local`: the pair functions with the local face and the wall's
-        # velocity zero; for the test wall they give what the plain ones give)
+        # (a wall whose face depends on the gas, `wall_face_local`: the emission with the local face, the pairs closed in
+        # the frame of the wall's velocity, zero here; for the test wall that is what the wall at rest gives)
         local_bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true, true)), 2 => MirrorBC(EmitWall(true)))
         @test HyperCloudCore.wall_face_local(MirrorBC(EmitWall(true, true))) && !HyperCloudCore.wall_face_local(MirrorBC(EmitWall(true))) &&
               !HyperCloudCore.wall_face_local(OutflowBC())
@@ -351,8 +297,9 @@ end
         m1 = mass(xs, ns, 1.0) / (8 * 1.6) - 1
         @test maximum(ns) > 8.5 && minimum(ns) > 7.99                                      # compressed in front of the piston
         # (measured −2.3e-3, and −2.9e-3 at every finer resolution: the emission of the test wall does not move with the
-        # wall, so the density of the pair's target is not that of the gas at the wall in the limit. HyperCloud's diffuse
-        # wall emits the Maxwellian at the wall's velocity and converges)
+        # wall, so the gas at the wall is not right in the limit. HyperCloud's diffuse wall emits the Maxwellian at the
+        # wall's velocity and converges. For the Rusanov flux of the test the frame gives the closure c ⋅ w n_i of the
+        # particle's density that the hooks of 0.9 had here: the same run to the last digit)
         @test abs(m1) < 5e-3
         # the tags of the band next to the moving wall: its layer and the particles next to it
         role, wtag = Array(w.role)[1:pg.meta.N], Array(w.wtag)[1:pg.meta.N]
