@@ -174,6 +174,14 @@ end
         @test all(i -> (role[i] == 0x02) == (!isb[i] && has_ghost(i)), 1:pg.meta.N)
         @test count(==(0x01), role) > 0 && all(i -> role[i] != 0x01 || any(k -> role[pg.neighbor.indices[k]] == 0x02, pg.neighbor.ranges[i]), 1:pg.meta.N)
         @test w.host.passes > 0
+        # the flux pass runs in three launches (the particles away from the walls with the plain flux, the band with the
+        # residual only, the layer with the faces): every particle in exactly one, the ghosts in the first
+        lists = HyperCloudCore._wall_split_lists!(w, pg)
+        seen = vcat((Array(parent(l[1]))[1:l[2]] for l in (lists.plain, lists.band, lists.layer))...)
+        @test sort(seen) == collect(1:pg.meta.N)
+        @test all(i -> role[i] == 0x00, Array(parent(lists.plain[1]))[1:lists.plain[2]]) &&
+              all(i -> role[i] == 0x01, Array(parent(lists.band[1]))[1:lists.band[2]]) && lists.layer[2] == count(==(0x02), role)
+        @test Array(parent(lists.plain_interior[1]))[1:lists.plain_interior[2]] == [i for i in 1:pg.meta.N if role[i] == 0x00 && !isb[i]]
         # the factors are small corrections
         μ = maximum(abs(x[1]) for x in Array(w.host.applied[1])[1:pg.meta.N])
         @test 0 < μ < 0.5
