@@ -71,6 +71,19 @@ The `context::Dict{Symbol, Any}` carries everything that is already built:
 
 [`build_particle_grid`](@ref) calls [`build_weights`](@ref), [`build_mover`](@ref) and [`build_volume_estimator`](@ref) itself, and [`build_domain`](@ref) resolves the boundary conditions with [`parse_bc`](@ref). The per-builder keys are listed in the docstrings below.
 
+## Parameter conversion
+
+Configuration values arrive as plain numbers, tuples or vectors. The `param2*` helpers turn them into the static
+array aliases of the package (see [Abstract Types](@ref)), e.g. for the constructor of a PDE in the wrapper:
+
+```@docs
+param2uvec
+param2xvec
+param2svec
+param2fvec
+param2vel
+```
+
 ## Reference
 
 ```@autodocs

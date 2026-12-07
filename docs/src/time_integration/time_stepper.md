@@ -97,6 +97,7 @@ At the top level of a script the loop has to be inside a function (or write `glo
 
 ```@docs
 GeneralRKTimeStepper
+GeneralIMEXTimeStepper
 mood_flags
 mood_inadmissible
 mood_diagnostics

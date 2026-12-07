@@ -1,29 +1,67 @@
 export BarthJespersenLimiter, VenkatakrishnanLimiter, SuperbeeLimiter, MinmodLimiter, NoLimiter
 """
-    BarthJespersenLimiter{Mode}
-    VenkatakrishnanLimiter{Mode}
-    SuperbeeLimiter{Mode}
-    MinmodLimiter{Mode}
+    BarthJespersenLimiter(mode::Symbol = :soft)
 
 Slope limiters used to enforce monotonicity during MUSCL interface reconstruction.
 - `BarthJespersenLimiter`: Applies a standard strict minimum/maximum bounding.
-- `VenkatakrishnanLimiter`: Applies a differentiable, smooth relaxation of the Barth-Jespersen limiter bounds.
-- `SuperbeeLimiter`: A 1D-focused limiter applying the Superbee bounding function.
-- `MinmodLimiter`: A 1D-focused limiter returning the minimum modulus of the local slopes.
-- All limiters can be instantiated with a specific `Mode` (such as `:soft` or `:hard`).
+- [`VenkatakrishnanLimiter`](@ref): Applies a differentiable, smooth relaxation of the Barth-Jespersen limiter bounds.
+- [`SuperbeeLimiter`](@ref): A 1D-focused limiter applying the Superbee bounding function.
+- [`MinmodLimiter`](@ref): A 1D-focused limiter returning the minimum modulus of the local slopes.
+- [`NoLimiter`](@ref): The reconstruction is not limited.
+- All limiters except `NoLimiter` can be instantiated with a specific `Mode` (such as `:soft` or `:hard`).
+
+Barth-Jespersen bounds the reconstruction by the component-wise extrema `U_max`, `U_min` of particle `i` and its
+neighbours: for every neighbour `j` the reconstructed increment `δ` at the midpoint `x_i + (x_j - x_i)/2` gives
+`r = (U_max - U_i)/δ` (`δ > 0`) or `r = (U_min - U_i)/δ` (`δ < 0`), and the coefficient of each component is the
+minimum of `φ(r) = min(1, r)` over the neighbours (increments at round-off level of `U_i` are skipped). With
+`mode = :hard` all reconstruction coefficients are multiplied by it; with any other mode (`:soft`, the default)
+only the `D` first-derivative coefficients.
 """
 struct BarthJespersenLimiter{Mode} <: AbstractSlopeLimiter 
     BarthJespersenLimiter(mode::Symbol=:soft) = new{mode}()
 end
+
+"""
+    VenkatakrishnanLimiter(mode::Symbol = :soft)
+
+Bounding slope limiter like [`BarthJespersenLimiter`](@ref) (same extrema, midpoint increments and `mode`), with the
+smooth limiter function `φ(r) = (r² + 2r) / (r² + r + 2)` for `r ≥ 0` (`φ = 0` for `r < 0`) in place of
+`min(1, r)`. It is differentiable in `r`; the `ε` threshold of Venkatakrishnan's original limiter is not used.
+"""
 struct VenkatakrishnanLimiter{Mode} <: AbstractSlopeLimiter 
     VenkatakrishnanLimiter(mode::Symbol=:soft) = new{mode}()
 end
+
+"""
+    SuperbeeLimiter(mode::Symbol = :soft)
+
+One-dimensional slope limiter with the Superbee function `φ(r) = max(0, min(1, 2r), min(2, r))`. The one-sided
+slopes `s_L`, `s_R` to the nearest neighbour on each side give the limited slope `φ(s_L / s_R) s_R` (zero if the
+slopes differ in sign or a side has no neighbour); the reconstruction coefficients are scaled by its ratio to the
+fitted slope, clamped to `[0, 1]`, so the limiter never steepens the fit. `mode` as for
+[`BarthJespersenLimiter`](@ref). Only for `D = 1`: `MUSCL` throws an `ArgumentError` in more dimensions.
+"""
 struct SuperbeeLimiter{Mode} <: AbstractSlopeLimiter 
     SuperbeeLimiter(mode::Symbol=:soft) = new{mode}()
 end
+
+"""
+    MinmodLimiter(mode::Symbol = :soft)
+
+One-dimensional slope limiter with the minmod function `φ(r) = max(0, min(1, r))`: of the one-sided slopes to the
+nearest neighbour on each side it takes the one of smaller modulus, zero if they differ in sign or a side has no
+neighbour. The scaling of the reconstruction coefficients and `mode` are as for [`SuperbeeLimiter`](@ref). Only for
+`D = 1`: `MUSCL` throws an `ArgumentError` in more dimensions.
+"""
 struct MinmodLimiter{Mode} <: AbstractSlopeLimiter 
     MinmodLimiter(mode::Symbol=:soft) = new{mode}()
 end
+
+"""
+    NoLimiter()
+
+No slope limiting: `MUSCL` uses the fitted reconstruction coefficients unchanged.
+"""
 struct NoLimiter <: AbstractSlopeLimiter end
 
 # =========================================================================

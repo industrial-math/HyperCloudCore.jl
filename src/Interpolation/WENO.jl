@@ -3,7 +3,7 @@ export WENO
 """
     WENO{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS} <: DivergenceInterpolator
     WENO(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0)
-    (weno::WENO)(eq, i, f_i, nb_slice, pg, ib, strategy)
+    (weno::WENO)(eq, i, f_i, nb_slice, pg, U, ib, strategy)
 
 Weighted Essentially Non-Oscillatory (WENO) divergence interpolator for evaluating flux derivatives in hyperbolic PDEs. It dynamically blends central and directional stencils based on local solution smoothness to prevent oscillations near discontinuities.
 
@@ -19,7 +19,7 @@ Weighted Essentially Non-Oscillatory (WENO) divergence interpolator for evaluati
 
 # Callable / Functor
 
-    (weno::WENO)(eq, i, f_i, nb_slice, pg, ib, strategy) -> State{M, T}
+    (weno::WENO)(eq, i, f_i, nb_slice, pg, U, ib, strategy) -> State{M, T}
 
 Computes the divergence of the flux at particle `i`. The execution follows these steps:
 - Evaluates a full central stencil using all available neighbors within the interaction buffer.
@@ -41,7 +41,7 @@ end
 @inline _extract_order(::WENO{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
 
 function WENO(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0) where {T}
-    @assert order >= 2 "WENO requires order >= 2 for second derivatives."
+    @assert order >= 2 "WENO requires order >= 2 (the smoothness indicators are built from the gradients of the one-sided fits)."
     @assert M == 1 "WENO is implemented for scalar equations only (directional stencils need a single wave speed)."
     if div_order > order; div_order = order; end
     

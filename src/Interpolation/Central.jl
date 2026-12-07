@@ -3,7 +3,7 @@ export CentralDivergence
 """
     CentralDivergence{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS} <: DivergenceInterpolator
     CentralDivergence(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0)
-    (central::CentralDivergence)(eq, i, f_i, nb_slice, pg, ib)
+    (central::CentralDivergence)(eq, i, f_i, nb_slice, pg, U, ib, strategy)
 
 Central divergence interpolator for evaluating flux derivatives in hyperbolic PDEs.
 
@@ -19,7 +19,7 @@ Central divergence interpolator for evaluating flux derivatives in hyperbolic PD
 
 # Callable / Functor
 
-    (central::CentralDivergence)(eq, i, f_i, nb_slice, pg, ib, strat) -> State{M, T}
+    (central::CentralDivergence)(eq, i, f_i, nb_slice, pg, U, ib, strategy) -> State{M, T}
 
 Computes the divergence of the flux at particle `i`. Dynamically degrades the interpolation 
 order if the particle has an insufficient number of neighbors.

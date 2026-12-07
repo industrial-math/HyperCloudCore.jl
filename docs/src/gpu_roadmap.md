@@ -184,6 +184,11 @@ through the lazy views `neighbour_states(U, pg)` and `neighbour_differences(U, p
 and MOOD criteria are unchanged. That removed a write and a read of every neighbour state per stage
 (a step 5 % faster in Float64, 8 % in Float32 at 250 000 particles).
 
+```@docs
+neighbour_states
+neighbour_differences
+```
+
 Where the two passes stand now, 250 000 particles on the RX 9070 XT: in Float32 they stream their
 bytes at about the card's bandwidth (600 GB/s), so the next byte saver would be 32-bit neighbour
 indices (a third of the slot traffic in Float32). In Float64 they are bound by the card's Float64

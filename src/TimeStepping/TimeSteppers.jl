@@ -264,6 +264,12 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
     end
 end
 
+"""
+    GeneralIMEXTimeStepper
+
+Alias of [`GeneralRKTimeStepper`](@ref) (the same type, constructed with the same arguments). Explicit Runge-Kutta
+and IMEX methods share one stepper: an explicit tableau is an IMEX tableau with a zero implicit part.
+"""
 const GeneralIMEXTimeStepper = GeneralRKTimeStepper
 
 # An explicit tableau (`a = 0`, `b = 0`) has no implicit part to carry implicit sources. With the explicit

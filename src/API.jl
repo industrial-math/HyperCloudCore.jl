@@ -362,6 +362,17 @@ Trait for schemes that keep per-particle reconstruction coefficients between the
 flux passes (MUSCL). `MOODu2` uses the second-order coefficients `D+1 … 2D` for its curvature test.
 """
 @inline has_cached_gradients(::DivergenceInterpolator) = false
+
+"""
+    cached_gradients(interp::DivergenceInterpolator) -> AbstractVector{SVector{B_LEN, State{M, T}}}
+
+The per-particle reconstruction coefficients a scheme keeps between its pre-gather and flux passes, for schemes for
+which [`has_cached_gradients`](@ref) is `true`. Entry `i` holds the (limited) coefficients of the reconstruction
+polynomial of particle `i`, which are its derivatives (the MLS basis carries the Taylor prefactors), in the order of
+the basis: `1 … D` the first derivatives, `D+1 … 2D` the pure second derivatives `∂_dd U` (degree ≥ 2), then the
+mixed and higher terms. `MUSCL` returns its `gradients` buffer, valid after its pre-gather pass (`update_content!`)
+of the current stage. The default throws an error.
+"""
 cached_gradients(g::DivergenceInterpolator) = error("`cached_gradients` not implemented for $(typeof(g))")
 
 

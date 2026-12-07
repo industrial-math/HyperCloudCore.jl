@@ -1,16 +1,56 @@
 export UpwindDivergence
 export TiwariAlgorithm, PraveenAlgorithm, ClassicAlgorithm, UpwindAlgorithm
 
+"""
+    UpwindAlgorithm
+
+Abstract supertype of the algorithms of [`UpwindDivergence`](@ref). The algorithm is the `Algorithm` type parameter
+of the scheme, chosen by the `algType` symbol of its constructor: [`ClassicAlgorithm`](@ref) (`:Classic`),
+[`TiwariAlgorithm`](@ref) (`:Tiwari`) or [`PraveenAlgorithm`](@ref) (`:Praveen`). The algorithm types are never
+instantiated; the functor of `UpwindDivergence` dispatches on them.
+"""
 abstract type UpwindAlgorithm end 
+
+"""
+    TiwariAlgorithm <: UpwindAlgorithm
+
+Upwind algorithm `:Tiwari` of [`UpwindDivergence`](@ref), for scalar equations (`M = 1`) in any dimension. For every
+direction `d`, with the advection speed `v_d = velocity(eq, U_i, d)[1, 1]`, only the upwind neighbours
+(`v_d (x_j - x_i)_d ≤ 0`) enter a one-sided MLS gradient fit of the differences `U_j - U_i`, and the divergence is
+`Σ_d v_d (∂_d u)_upwind`: the advective form `v ⋅ ∇u`, conservative only for constant `v`. A direction with fewer than
+`D` upwind neighbours contributes zero.
+"""
 abstract type TiwariAlgorithm <: UpwindAlgorithm end 
+
+"""
+    PraveenAlgorithm <: UpwindAlgorithm
+
+Upwind algorithm `:Praveen` of [`UpwindDivergence`](@ref) (Praveen's meshless upwind scheme), first order, for
+scalar equations (`M = 1`) in 2-D only (other dimensions give a `MethodError` on the first call). The least-squares
+coefficients `a_ij = N_i⁻¹ w_ij (x_j - x_i)` of the 2×2 weighted moment matrix `N_i` are split along the unit normal
+`n` from `x_i` to `x_j` and its tangent `s`, and the divergence is
+`2 Σ_j [(n ⋅ a_ij) min(v ⋅ n, 0) + min((s ⋅ a_ij)(v ⋅ s), 0)] (U_j - U_i)` with `v` the advection velocity at
+particle `i`. It is zero for fewer than three neighbours or a singular moment matrix.
+"""
 abstract type PraveenAlgorithm <: UpwindAlgorithm end  
 abstract type NonLinearPraveenAlgorithm <: UpwindAlgorithm end  
+
+"""
+    ClassicAlgorithm <: UpwindAlgorithm
+
+Upwind algorithm `:Classic` of [`UpwindDivergence`](@ref), for any number of components and dimension. For every
+neighbour `j` the numerical flux `F*_ij` of the scheme's flux function is evaluated between the unreconstructed
+states `U_i` and `U_j` (left and right per direction by the sign of `(x_j - x_i)_d`), and the divergence is
+`2 𝒟_i[F*_ij - F(U_i) + nc_jump_ij]`, with the MLS divergence fit `𝒟_i` and the PDE's non-conservative jump
+(`evaluate_nc_jump`). The fit has an intercept, so the divergence is zero for a particle with fewer than `D + 1`
+neighbours.
+"""
 abstract type ClassicAlgorithm <: UpwindAlgorithm end 
 
 """
     UpwindDivergence{D, M, T, MAX_ORDER, DIV_ORDER, B_LEN, INTERPS, Algorithm <: UpwindAlgorithm, NF} <: DivergenceInterpolator
     UpwindDivergence(::Type{T}, dimension::Int, M::Int, order::Int, algType::Symbol, flux::NumericalFluxFunction; div_order::Int=0)
-    (upwind::UpwindDivergence)(eq, i, f_i, nb_slice, pg, ib)
+    (upwind::UpwindDivergence)(eq, i, f_i, nb_slice, pg, U, ib, strategy)
 
 Upwind divergence interpolator for evaluating flux derivatives in hyperbolic PDEs using directional physics-based algorithms.
 
@@ -28,7 +68,7 @@ Upwind divergence interpolator for evaluating flux derivatives in hyperbolic PDE
 
 # Callable / Functor
 
-    (upwind::UpwindDivergence)(eq, i, f_i, nb_slice, pg, ib, strat) -> State{M, T}
+    (upwind::UpwindDivergence)(eq, i, f_i, nb_slice, pg, U, ib, strategy) -> State{M, T}
 
 Evaluates the divergence at particle `i`. The behavior dispatched depends on the underlying `Algorithm`:
 - **Classic Algorithm**: Computes interface fluxes via standard Riemann solver logic and non-conservative jump evaluation. Dynamically degrades interpolation order based on neighbor count.
