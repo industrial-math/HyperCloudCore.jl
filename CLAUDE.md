@@ -31,7 +31,7 @@ inside a function): `--trace-compile=file --trace-compile-timing` shows it, a fu
 | Path | Contents |
 |:-----|:---------|
 | `src/HyperCloudCore.jl` | Module, `Space`/`State`/`Flux`/`Velocity` aliases, include order |
-| `src/API.jl`, `src/Types.jl` | API contracts physics packages implement (`flux`, `max_eigenvalue`, `velocity`, sources, …) and abstract types |
+| `src/API.jl`, `src/Types.jl` | API contracts physics packages implement (`flux`, `max_eigenvalue`, `wave_speed`, sources, …) and abstract types |
 | `src/Backend.jl` | Execution backends and `foreach_particle` (every parallel per-particle loop) |
 | `src/DeviceAdapt.jl`, `src/Growable.jl`, `src/MemoryBudget.jl` | `Adapt` rules / `KernelView`, growable buffers, memory estimate and `reserve!` |
 | `src/Grid/` | Shapes (signed distances), domains, particle grids, neighbour search (cell lists), BCs, volumes, adaptivity, reordering |

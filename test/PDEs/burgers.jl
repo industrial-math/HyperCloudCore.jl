@@ -3,7 +3,6 @@
 struct Burgers{T} <: HyperbolicPDE{1, 1, T} end
 Burgers(::Type{T} = Float64) where {T} = Burgers{T}()
 
-@inline prim2cons(::Burgers, U::State) = U
 @inline cons2prim(::Burgers, W::State) = W
 @inline flux(::Burgers{T}, U::State{1, T}) where {T} = Flux{1, 1, T}((State{1, T}(U[1]^2 / 2),))
 @inline max_eigenvalue(::Burgers, U::State, d::Int) = abs(U[1])

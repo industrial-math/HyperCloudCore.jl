@@ -1,6 +1,6 @@
 # Time Stepper
 
-`GeneralRKTimeStepper` is the only time integrator. Explicit Runge–Kutta methods and implicit–explicit (IMEX) methods share it, because an explicit tableau is an IMEX tableau with a zero implicit part. `GeneralIMEXTimeStepper` is an alias for the same type.
+`GeneralRKTimeStepper` is the only time integrator. Explicit Runge–Kutta methods and implicit–explicit (IMEX) methods share it, because an explicit tableau is an IMEX tableau with a zero implicit part.
 
 ## Semi-discrete system
 
@@ -95,7 +95,6 @@ At the top level of a script the loop has to be inside a function (or write `glo
 
 ```@docs
 GeneralRKTimeStepper
-GeneralIMEXTimeStepper
 mood_flags
 mood_inadmissible
 mood_diagnostics

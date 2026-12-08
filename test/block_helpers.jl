@@ -44,17 +44,6 @@ function block_vs_full(bs::BlockState{W}, full) where {W}
     return dev
 end
 
-# A boundary condition with the six-argument signature of earlier versions: the dispatcher must still call it
-struct OldStyleBC <: AbstractBoundaryCondition
-    value::Float64
-end
-function (bc::OldStyleBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t)
-    for i in 1:pg.meta.N
-        (pg.core.is_boundary[i] && pg.core.tags[i] == tag) && (rhos_buffer[i] = State{1, Float64}(bc.value))
-    end
-    return nothing
-end
-
 # A source that needs the reduction over the blocks: relaxation of every component towards the particle's mean over
 # all nb · W components, S_k = (m − f_k) / τ, which conserves the mean (so the implicit stage has the closed form
 # f_k = (f̃_k + λ m̃) / (1 + λ), λ = Δt a_ii / τ, exactly like the BGK collision). The block form and the standard form

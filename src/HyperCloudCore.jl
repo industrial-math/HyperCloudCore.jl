@@ -54,7 +54,6 @@ include("./TimeStepping/TimeSteppers.jl")
 include("./Interpolation/Interpolators.jl")
 include("./TimeStepping/BlockStepper.jl")
 include("./TimeStepping/BlockDevices.jl")
-include("Deprecated.jl")
 include("Checkpoint.jl")
 
 include("./Builders/Builders.jl")

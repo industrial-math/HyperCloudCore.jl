@@ -48,7 +48,7 @@ Subtype `AbstractBoundaryCondition` and implement the functor:
 ```julia
 struct MyBC <: AbstractBoundaryCondition end
 
-function (::MyBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t)
+function (::MyBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t, reference)
     foreach_particle(_my_bc_body!, get_backend(), pg.meta.N,
                      (rhos_buffer, pg.core.is_boundary, pg.core.tags, pg.core.positions, tag, t))
     return nothing
@@ -72,8 +72,7 @@ The loop over the particles is a kernel launch, as in the conditions of the pack
 | `ts` | The time stepper (useful for type-based dispatch) |
 | `eq` | The PDE |
 | `t` | Time of the state being built (stage time, or `t + dt`) |
-
-A condition that reads the state of the step start (as `FixedDirichlet` does) takes it as a seventh argument, `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`; the stepper calls a condition without such a method with the six arguments above.
+| `reference` | The state of the step start (as `FixedDirichlet` reads it); a condition that does not need it ignores it |
 
 Register the condition with `get_rectangular_domain(...; bc_map = Dict{Int, AbstractBoundaryCondition}(1 => MyBC()))`; the map has to be of that type (a plain `Dict(1 => MyBC())` is a `Dict{Int, MyBC}`, which the constructors do not accept). Use `pg.shared` buffers for scratch space (as `OutflowBC` does with `pg.shared.int_buffer`) rather than allocating. A condition that reads the wall normals should return `true` from [`requires_shape`](@ref), so that a domain without a shape is refused when the grid is built instead of feeding `NaN`s to the kernel. Most wall conditions need no functor of their own: a `MirrorBC` with an operator on the mirrored state and the [`WallPoint`](@ref) covers reflections of any kind.
 

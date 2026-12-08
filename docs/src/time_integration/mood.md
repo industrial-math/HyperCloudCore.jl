@@ -29,7 +29,7 @@ The first condition ignores flat regions, where round-off would otherwise trigge
 **`MOODu2(δ; plateau = 1e-3, ratio = 1/2)`: DMP with plateau and smooth-extremum overrides.** First the `MOODu1` test. A component that violates it is then accepted if
 
 - it is a **plateau**: it varies across the stencil by less than `plateau` times its global range ($\max_j U_{j,m} - \min_j U_{j,m}$ over the whole cloud at the previous stage). Such a component carries no structure the DMP could protect at the scale of the stencil; what violates it there is the truncation error of the update. The typical case is the density in the tail of a vortex, which is nearly constant but is updated with the divergence of the momentum, which is not. (The guard $\max - \min \ge \delta^3$ of the DMP is meant for exactly constant states; with $\delta \propto \Delta x^D$ it is far below any such variation.) This test needs no curvature, so it also applies at order ≤ 2; or
-- it is a **smooth extremum**: the scheme exposes cached reconstruction coefficients (`has_cached_gradients`, true for MUSCL) of degree ≥ 2 (both $k_{\max} \ge 3$ and $k_i \ge 3$), and in every direction $d$ the pure second derivatives $c_j = \partial_{dd} U_j$ of $i$ and its neighbours
+- it is a **smooth extremum**: the scheme exposes cached reconstruction coefficients (`cached_gradients`, MUSCL) of degree ≥ 2 (both $k_{\max} \ge 3$ and $k_i \ge 3$), and in every direction $d$ the pure second derivatives $c_j = \partial_{dd} U_j$ of $i$ and its neighbours
   - do not change sign: $(\min_j c_j\,h^2)(\max_j c_j\,h^2) > -\delta^2$, and
   - have comparable magnitudes among the nearest neighbours (distance ≤ $1.5h$): $\min_j |c_j| \ge \texttt{ratio}\,\max_j |c_j|$ (Diot's test; `ratio = 0` disables it),
 

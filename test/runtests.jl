@@ -1,10 +1,10 @@
 using Test
 using HyperCloudCore
-import HyperCloudCore: flux, wave_speed, max_eigenvalue, prim2cons, cons2prim, fluid_velocity,
+import HyperCloudCore: flux, wave_speed, max_eigenvalue, cons2prim, fluid_velocity,
                        implicit_solve, evaluate_source,
                        math_min, math_max, basis_length, param2vel,
                        update_size!, update_content!, scheme_order, order_reach, divergence_degree,
-                       has_cached_gradients, grid_velocity
+                       grid_velocity
 using PDEStudioCore
 using StaticArrays
 using LinearAlgebra

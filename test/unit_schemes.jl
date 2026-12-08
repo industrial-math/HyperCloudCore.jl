@@ -24,7 +24,7 @@
         for k in nb.ranges[i]
             j = nb.indices[k]
             fill!(view(pg.rhos, 1:N), zero(State{1, Float64})); pg.rhos[j] = State{1, Float64}(1.0)
-            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], pg.rhos, 0.0, true)
+            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
             push!(a, parent(ts.K_E_stages[1])[i][1])
         end
         return a
@@ -56,7 +56,7 @@ end
         for k in nb.ranges[i]
             j = nb.indices[k]
             fill!(view(pg.rhos, 1:N), zero(State{1, Float64})); pg.rhos[j] = State{1, Float64}(1.0)
-            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], pg.rhos, 0.0, true)
+            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
             push!(a, parent(ts.K_E_stages[1])[i][1])
         end
         return a
@@ -83,7 +83,7 @@ end
         for k in nb.ranges[i]
             j = nb.indices[k]
             fill!(view(pg.rhos, 1:N), zero(State{1, Float64})); pg.rhos[j] = State{1, Float64}(1.0)
-            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], pg.rhos, 0.0, true)
+            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
             push!(a, parent(ts.K_E_stages[1])[i][1])
         end
         return a
@@ -149,7 +149,7 @@ end
             for k in nb.ranges[i]
                 j = nb.indices[k]
                 fill!(view(pg.rhos, 1:N), zero(State{1, Float64})); pg.rhos[j] = State{1, Float64}(1.0)
-                HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], pg.rhos, 0.0, true)
+                HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
                 a_ij = parent(ts.K_E_stages[1])[i][1]
                 v   += a_ij * nb.distances[k]
                 amin = min(amin, a_ij)
@@ -191,7 +191,7 @@ end
             ts = GeneralRKTimeStepper(eq, m, MOOD(), RK2_SSP_Tableau(Float64))
             HyperCloudCore.update_size!(ts, pg.meta.N, length(pg.neighbor.indices), false); HyperCloudCore.update_size!(m, pg.meta.N)
             fill!(view(pg.core.particle_orders, 1:pg.meta.N), 2)
-            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], pg.rhos, 0.0, true)
+            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
             return copy(view(parent(ts.K_E_stages[1]), 1:pg.meta.N))
         end
         # ignored above order 1 (bitwise)
@@ -425,7 +425,7 @@ end
         HyperCloudCore.update_size!(ts, N, length(pg.neighbor.indices), false); HyperCloudCore.update_size!(m, N)
         fill!(view(pg.core.particle_orders, 1:N), 3)
         drop && (pg.core.particle_orders[findall(i -> abs(pg.core.positions[i][1] - 0.5) < 0.1, 1:N)] .= 2)
-        HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], pg.rhos, 0.0, true)
+        HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
         return copy(view(parent(ts.K_E_stages[1]), 1:N)), length(ts.int_buffer.df_flux)
     end
     for flux in (RusanovFlux(), AlignedRusanovFlux()), drop in (false, true)
@@ -630,7 +630,7 @@ end
         ts = GeneralRKTimeStepper(eq, m, MOOD(), RK3_SSP_Tableau(Float64))
         HyperCloudCore.update_size!(ts, N, length(pg.neighbor.indices), false); HyperCloudCore.update_size!(m, N)
         fill!(view(pg.core.particle_orders, 1:N), order)
-        HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], pg.rhos, 0.0, true)
+        HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
         nb = pg.neighbor; worst = 0.0
         for i in 1:N
             lo, hi = extrema(push!([pg.rhos[nb.indices[k]][1] for k in nb.ranges[i]], pg.rhos[i][1]))
@@ -658,7 +658,6 @@ end
     HyperCloudCore.flux(::PositiveAdvection, U::State{1, Float64}) = Flux{1, 1, Float64}((U,))
     HyperCloudCore.max_eigenvalue(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
     HyperCloudCore.wave_speed(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
-    HyperCloudCore.prim2cons(::PositiveAdvection, U::State) = U
     HyperCloudCore.cons2prim(::PositiveAdvection, U::State) = U
     HyperCloudCore.is_admissible(::PositiveAdvection, U::State{1, Float64}) = U[1] >= 0
     eqp = PositiveAdvection()
@@ -830,7 +829,7 @@ end
         ale2 = ALEFrame(eq, Space{1, Float64}(-c))
         @test flux(ale2, u)[1][1] ≈ 2c * 0.8
         @test max_eigenvalue(ale2, u, 1) ≈ 2c
-        @test prim2cons(ale, u) == u && cons2prim(ale, u) == u
+        @test cons2prim(ale, u) == u
     end
 
     @testset "Lagrangian transport is exact for every scheme" begin

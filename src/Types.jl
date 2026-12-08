@@ -37,9 +37,9 @@ struct NoGridMover <: GridMover end
 Base type for particle grid boundary conditions.
 
 # API Requirements
-- The functor `(bc)(pg, rhos_buffer, tag, ts, eq, t)`: sets the states of the ghost particles of boundary tag `tag` in
-  `rhos_buffer` (called by `apply_boundary_conditions!` for every tag of the domain's `bc_map`). A condition that reads
-  the state of the step start adds the method with the extra last argument `reference`.
+- The functor `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`: sets the states of the ghost particles of boundary
+  tag `tag` in `rhos_buffer` (called by `apply_boundary_conditions!` for every tag of the domain's `bc_map`);
+  `reference` is the state of the step start, which a condition may read (or ignore).
 - Optional: `requires_shape(bc)` (`true` if it needs a shape-based domain, default `false`).
 """
 abstract type AbstractBoundaryCondition end
@@ -130,7 +130,7 @@ Central component for executing spatial reconstruction and computing the flux di
 - Optional (see `API.jl`): `update_size!(interp, N_particles)` (grow per-particle buffers), `update_content!(interp, i,
   f_i, nb_slice, pg, U, ib)` (the pre-pass, e.g. caching gradients), `prepare_geometry!(interp, pg)` (refresh
   geometry-dependent caches), all no-ops by default; `uses_slot_buffers(interp)` (`false` if the per-slot flux buffers
-  are never used), `divergence_degree(interp)`, `order_reach(interp, strategy)`, `has_cached_gradients(interp)` /
+  are never used), `divergence_degree(interp)`, `order_reach(interp, strategy)`,
   `cached_gradients(interp)`. On moving grids the interpolator receives the PDE wrapped in an `ALEFrame` or a
   `LagrangianFrame`.
 """

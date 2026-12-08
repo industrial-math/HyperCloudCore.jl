@@ -18,7 +18,6 @@
         @test_throws ErrorException max_eigenvalue(eq, u, 1)
         @test_throws ErrorException wave_speed(eq, u, 1)
         @test_throws ErrorException fluid_velocity(eq, u)
-        @test prim2cons(eq, u) == u
         @test cons2prim(eq, u) == u
     end
 
@@ -72,47 +71,20 @@
         @test_throws ErrorException scheme_order(g)
         @test update_content!(g, 1, u, 1:5, nothing, nothing) === nothing
         @test order_reach(g, EPD1()) == 0
-        @test has_cached_gradients(g) == false
+        @test HyperCloudCore.cached_gradients(g) === nothing
     end
 
     @testset "TimeStepper default" begin
         @test_throws ErrorException update_size!(DummyTimeStepper(), 100, 50)
     end
 
-    # (an equation, a block equation and a scheme that implement the hooks under their deprecated names)
-    struct _OldSpeedEq <: HyperbolicPDE{1, 1, Float64} end
-    HyperCloudCore.velocity(::_OldSpeedEq, U::State, d::Int) = SMatrix{1, 1}(3.0)
-    struct _OldBlockSpeedEq <: HyperbolicPDE{1, 1, Float64} end
-    HyperCloudCore.block_velocity(::_OldBlockSpeedEq, U::State, d::Int, b::Int) = SMatrix{1, 1}(Float64(b))
-    struct _OldEntropyEq end
-    HyperCloudCore.has_entropy(::_OldEntropyEq) = true
-    struct _OldOrderScheme <: DivergenceInterpolator end
-    HyperCloudCore._extract_order(::_OldOrderScheme) = 3
-    HyperCloudCore._divergence_degree(::_OldOrderScheme) = 2
-    HyperCloudCore._order_reach(::_OldOrderScheme, ::EPD1) = 1
-
-    @testset "Deprecated names: the old hooks keep working, the old names forward" begin
+    @testset "Defaults without the hook: an error naming it, or the derived default" begin
         u = State{1, Float64}(1.0)
-        @test wave_speed(_OldSpeedEq(), u, 1) == 3.0                                  # (falls back on `velocity`)
-        @test wave_speed(ALEFrame(_OldSpeedEq(), Space{1, Float64}(0.5)), u, 1) == 2.5
-        @test block_wave_speed(_OldSpeedEq(), u, 1, 2) == 3.0 && wave_speed(BlockOf(Burgers(), 1), u, 1) == 1.0
-        @test wave_speed(BlockOf(_OldBlockSpeedEq(), 4), u, 1) == 4.0                 # (falls back on `block_velocity`)
-        @test (@test_deprecated velocity(Burgers(), State{1, Float64}(-2.0), 1)) == SMatrix{1, 1}(-2.0)
-        @test_throws ErrorException velocity(IsothermalEuler(1.0), State{2, Float64}(1.0, 0.0), 1)   # (a system: no speed)
-        @test has_specific_entropy(_OldEntropyEq()) && has_entropy_density(_OldEntropyEq())
-        @test (@test_deprecated has_entropy(IsothermalEuler(1.0))) && !(@test_deprecated has_entropy(Burgers()))
-        g = _OldOrderScheme()
-        @test scheme_order(g) == 3 && divergence_degree(g) == 2 && order_reach(g, EPD1()) == 1 && order_reach(g, EPD2()) == 0
+        @test_throws "`wave_speed` not implemented" wave_speed(IsothermalEuler(1.0), State{2, Float64}(1.0, 0.0), 1)
+        @test_throws "`scheme_order` not implemented" scheme_order(DummyInterpolator())
+        @test block_wave_speed(Burgers(), u, 1, 2) == wave_speed(Burgers(), u, 1) == wave_speed(BlockOf(Burgers(), 1), u, 1)
         m = MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux())
-        @test (@test_deprecated _extract_order(m)) == scheme_order(m) == 3
-        @test (@test_deprecated _divergence_degree(m)) == divergence_degree(m) == 3
-        @test (@test_deprecated _order_reach(m, EPD2())) == order_reach(m, EPD2()) == 2
-        @test_throws ErrorException _extract_order(DummyInterpolator())
-        # the stepper warns about the old hooks when it is built (the fallbacks run inside kernels, which cannot)
-        @test_deprecated HyperCloudCore._warn_deprecated_hooks(_OldSpeedEq(), m, EPD1())
-        @test_deprecated HyperCloudCore._warn_deprecated_hooks(BlockOf(_OldBlockSpeedEq(), 1), m, EPD1())
-        @test_deprecated HyperCloudCore._warn_deprecated_hooks(IsothermalEuler(1.0), g, EPD1())
-        @test_logs HyperCloudCore._warn_deprecated_hooks(Burgers(), m, EPD1())       # (nothing for the current names)
+        @test scheme_order(m) == divergence_degree(m) == 3 && order_reach(m, EPD2()) == 2
     end
 end
 
@@ -667,7 +639,6 @@ end
     HyperCloudCore.scheme_order(w::NoCacheMUSCL) = scheme_order(w.inner)
     HyperCloudCore.divergence_degree(w::NoCacheMUSCL) = divergence_degree(w.inner)
     HyperCloudCore.order_reach(w::NoCacheMUSCL, s::MOODStrategy) = order_reach(w.inner, s)
-    HyperCloudCore.has_cached_gradients(w::NoCacheMUSCL) = has_cached_gradients(w.inner)
     HyperCloudCore.cached_gradients(w::NoCacheMUSCL) = HyperCloudCore.cached_gradients(w.inner)
 
     N1 = 60; eq = make_advection_1d(); dt = 0.4 * (2 / N1)
@@ -1488,7 +1459,7 @@ end
         # that back: exact ghost values 4.1e-2 -> 1.4e-2 (N = 40 -> 80, t = 0.5, order 1.5) and the mirror 1.9x the
         # exact-ghost error; now 4.7e-2 -> 8.7e-3 (order 2.4) and the mirror within 1.2x
         struct ExactGhosts <: AbstractBoundaryCondition end
-        function (::ExactGhosts)(pg, buf, tag, ts, eq, t)
+        function (::ExactGhosts)(pg, buf, tag, ts, eq, t, ref)
             for i in 1:pg.meta.N
                 (pg.core.is_boundary[i] && pg.core.tags[i] == tag) && (buf[i] = State{1, Float64}(u0(pg.core.positions[i], t)))
             end

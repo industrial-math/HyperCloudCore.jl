@@ -97,7 +97,6 @@ end
 @inline transport_speeds(a::ALEFrame, d::Int) = _relative_speeds(transport_speeds(a.eq, d), @inbounds a.w[d])
 @inline _relative_speeds(::Nothing, w) = nothing
 @inline _relative_speeds(a::StaticVector, w) = a .- w
-@inline prim2cons(a::ALEFrame, U::State) = prim2cons(a.eq, U)
 @inline cons2prim(a::ALEFrame, W::State) = cons2prim(a.eq, W)
 
 # -------------------------------------------------------------------------
@@ -141,7 +140,6 @@ LagrangianFrame(eq::HyperbolicPDE{D, M, T}, alpha::Real, K_V, V) where {D, M, T}
 end
 @inline max_eigenvalue(fr::LagrangianFrame, U::State, d::Int) = max_eigenvalue(fr.eq, U, d, frame_velocity(fr, U)[d])
 @inline wave_speed(fr::LagrangianFrame, U::State, d::Int) = wave_speed(fr.eq, U, d) - frame_velocity(fr, U)[d]
-@inline prim2cons(fr::LagrangianFrame, U::State) = prim2cons(fr.eq, U)
 @inline cons2prim(fr::LagrangianFrame, W::State) = cons2prim(fr.eq, W)
 @inline is_admissible(fr::LagrangianFrame, U::State) = is_admissible(fr.eq, U)
 
