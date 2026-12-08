@@ -701,7 +701,7 @@ sources (a separately compiled flux pass).
 """
 struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffers{D, W, T},
                         EST <: Tuple{Vararg{BlockSourceTerm}}, IST <: Tuple{Vararg{BlockSourceTerm}},
-                        GW <: Growable{Space{D, T}}, GS <: Growable{State{W, T}}, GI <: Growable{Int}, GG, BT} <: TimeStepper
+                        GW <: Growable{Space{D, T}}, GS <: Growable{State{W, T}}, GI <: Growable{Int}, GG, GF <: GhostFitScratch{T}, BT} <: TimeStepper
     pde::EQ
     stages::SB                      # the scheme, MOOD, the tableau, the options and the stage buffers (`nb N` entries, block-major)
     explicit_sources::EST
@@ -714,7 +714,7 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     donors::GI                      # the donor of every outflow target (per particle)
     u2_ranges::GS                   # the global range per block of a launch (the plateau test of MOODu2)
     grad_scratch::GG                # the scheme's gradient cache for the blocks of a launch (`nothing`: none)
-    ghost_geom::Dict{Int, Any}      # the per-ghost geometry of the ghost fits per basis size (a `GhostFitScratch`)
+    ghost_geom::GF                  # the per-ghost geometry of the ghost fits (sized once a tag has a fitted condition)
     blocks::UnitRange{Int}          # the blocks the stepper runs (all of the equation, or the range of a part)
     ghost_lists::Dict{Any, Any}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
@@ -761,8 +761,9 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     explicit_sts = map(st -> _on_storage(st, AT), explicit_sts)
     implicit_sts = map(st -> _on_storage(st, AT), implicit_sts)
     bt = _block_table(eq, AT)
-    return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi), typeof(gg), typeof(bt)}(
-        eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, Dict{Int, Any}(), blocks,
+    gf = _ghost_scratch(T, AT)
+    return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi), typeof(gg), typeof(gf), typeof(bt)}(
+        eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, blocks,
         Dict{Any, Any}(), bt)
 end
 
@@ -799,13 +800,6 @@ end
 _launch_width(ts::BlockTimeStepper, nb::Int) = ts.blocks_per_launch == 0 ? nb : min(ts.blocks_per_launch, nb)
 # The chunks of blocks those passes run over
 _launch_chunks(ts::BlockTimeStepper, nb::Int) = (nc = _launch_width(ts, nb); (b0:min(b0 + nc - 1, nb) for b0 in 1:nc:nb))
-# The per-ghost scratch of the ghost fits of degree `Q` (one per basis size, on the stepper's storage), made on first use
-function _ghost_geom!(ts::BlockTimeStepper{D, W, T}, valQ::Val) where {D, W, T}
-    rows = _ghost_scratch_rows(Val(D), _ghost_degree(valQ, Val(D)))
-    return get!(ts.ghost_geom, rows) do
-        _ghost_scratch(Val(rows), T, Val(D), typeof(parent(ts.ghost_scratch)).name.wrapper)
-    end
-end
 # The ghosts of boundary tag `tag` as a list of particle indices on the stepper's storage, `(indices, n)`: the passes of
 # the ghost fits and the walls run over them only (`foreach_listed`, `foreach_block(…; list)`). A launch over all
 # particles left most work-items idle, and a warp with one ghost of the tag cost as much as a full one: on the 2-D orifice
@@ -928,13 +922,13 @@ function _block_bc!(::OutflowBC, ts::BlockTimeStepper, pg, stage, tag::Int, eq, 
     return nothing
 end
 function _block_bc!(::ExtrapolationBC{Q}, ts::BlockTimeStepper, pg, stage, tag::Int, eq, t, N::Int, nb::Int) where {Q}
-    _launch_ghost_fit_blocks!(pg, stage, stage, tag, eq, t, Val(Q), nothing, Val(false), Val(false), 1:nb, _ghost_geom!(ts, Val(Q));
+    _launch_ghost_fit_blocks!(pg, stage, stage, tag, eq, t, Val(Q), nothing, Val(false), Val(false), 1:nb, ts.ghost_geom;
                               block_offset = _block_offset(ts), list = _tag_list!(ts, pg, tag))
     return nothing
 end
 function _block_bc!(bc::MirrorBC{Q, F, B}, ts::BlockTimeStepper, pg, stage, tag::Int, eq, t, N::Int, nb::Int) where {Q, F, B}
     # (an operator without a reduction, applied to every block's mirrored state with `BlockOf(eq, b)`)
-    _launch_ghost_fit_blocks!(pg, stage, stage, tag, eq, t, Val(Q), _WallOp(bc.op), Val(true), Val(B), 1:nb, _ghost_geom!(ts, Val(Q));
+    _launch_ghost_fit_blocks!(pg, stage, stage, tag, eq, t, Val(Q), _WallOp(bc.op), Val(true), Val(B), 1:nb, ts.ghost_geom;
                               block_offset = _block_offset(ts), list = _tag_list!(ts, pg, tag))
     return nothing
 end
@@ -957,7 +951,7 @@ function _launch_wall_fit!(ts::BlockTimeStepper, bc::MirrorBC{Q, F, B}, pg, stag
         out_w = ts.ghost_scratch_w
     end
     _launch_ghost_fit_blocks!(pg, stage, ts.ghost_scratch, _body_tag(tag), eq, t, Val(Q), _WallOp(nothing), Val(true), Val(B), 1:nb,
-                              _ghost_geom!(ts, Val(Q)); block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
+                              ts.ghost_geom; block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
     return nothing
 end
 # The wall-point scratch an operator's reduction reads (`nothing` for one that does not take it)

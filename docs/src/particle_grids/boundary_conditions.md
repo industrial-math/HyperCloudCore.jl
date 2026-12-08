@@ -23,6 +23,11 @@ On a domain with [moving pieces](@ref "Moving Boundaries") the ghost particles o
 2. chooses the **degree** $q$: starting from the requested one, it is lowered one step at a time until the donor and its interior neighbours number at least $1.5\times$ its unknowns, or, failing that, an interior neighbour of the donor does (the one nearest to the target, which then becomes the donor: a corner particle has 3–4 interior neighbours for the 6 unknowns of a 2-D quadratic, its neighbours further inside more, and a well-supported fit a little farther away is still exact for polynomials while a lowered degree is not); then at most the MOOD order of that donor minus one; in 3-D at most 3;
 3. fits a polynomial of degree $q$ **centred at the target point** through the donor and its **interior** neighbours only (ghost states are being built and must not enter), weighted by their distance to the target with the grid's weight function, with the basis scaled by the largest data distance (which balances the moment matrix, important in Float32) and with the conditional regularisation of every MLS fit; the constant term is the value at the target. The degree is lowered further if the moment matrix does not factorise; degree 0 is the weighted average of the data.
 
+The fit is linear in the data, so the kernel evaluates it as weights of the stencil's states: with the moment matrix
+$C$ and the basis $p_t$ and weight $w_t$ of a data point, the value at the target is $\sum_t w_t\,(z \cdot p_t)\,U_t$ with
+$z = C^{-1} e_1$ (at the wall point $z = C^{-1} p_w$). The block pipeline stores these weights once per ghost and sums
+them for every block ([One launch per pass](@ref)), so both pipelines give the same ghost states.
+
 An operator that declares `uses_wall_state` gets the same fit's polynomial evaluated at the wall point as a second
 argument, `op(eq, U, wall, U_wall)`: a balance imposed at the wall (the returning flux of a diffuse kinetic wall) must
 not be taken at the mirror point, whose depth differs from ghost to ghost (a first-order error of the scheme's flux

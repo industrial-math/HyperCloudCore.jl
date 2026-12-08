@@ -201,7 +201,7 @@ the particles along the warp. How these were found and what they gained is on th
 | cell list (bin histogram, scatter, per-bin sort) | `_bin_count!`, `_bin_scatter!`, `_bin_sort!` | `Grid/NeighborLogic.jl` |
 | periodic wrap, neighbour counting, slot ranges, writing | `_wrap_position!`, `_count_neighbours!`, `_neighbour_ranges!`, `_write_neighbours!` | `Grid/NeighborLogic.jl` |
 | boundary conditions (Dirichlet; outflow donor search, one pass per hop) | `_dirichlet_body!`, `_outflow_init!`, `_outflow_pass!`, `_outflow_fallback!` | `Grid/BoundaryConditions.jl` |
-| boundary conditions from one-sided fits (`ExtrapolationBC`, `MirrorBC`: donor search, target-centred MLS fit, mirror operator) | `_ghost_fit_body!` | `Grid/BoundaryConditions.jl` |
+| boundary conditions from one-sided fits (`ExtrapolationBC`, `MirrorBC`: donor search, target-centred MLS fit as weights of the stencil's states summed at once (the block pipeline's fit with one block, no scratch), mirror operator) | `_ghost_fit_body!` | `Grid/BoundaryConditions.jl` |
 | ghosts of moving pieces placed at a stage time (positions and normals) | `_place_ghost!` | `Grid/MovingBoundaries.jl` |
 | the stress moments of every particle for the load on a free body (the sum of the per-block `block_stress_moments` over the blocks of a block state) | `_stress_moments_body!`, `_block_stress_moments_body!` | `Grid/RigidBodies.jl` |
 | adaptivity pre-check (any pair violating the spacing rules) | `_adapt_candidate!` | `Grid/Adaptivity.jl` |

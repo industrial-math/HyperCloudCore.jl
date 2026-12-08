@@ -1069,8 +1069,8 @@
             pg_f = standard_run(; mood = mood, bc = bcs(), limiter = limiter)
             runs = [block_run(eq2, 2; blocks_per_launch = bpl, mood = mood, bc = bcs(), limiter = limiter) for bpl in (0, 1, 3)]
             @test all(r -> states(r[1]) == states(runs[1][1]), runs)
-            # (relative: the block ghost fits sum precomputed weights of the stencil's states, the standard ones solve the
-            # fit per ghost, the same fit up to round-off, which the one-sided extrapolation amplifies to ~7e-13 here)
+            # (relative: the ulps of the flux pass, which the one-sided extrapolation of the ghost fits amplifies to ~7e-13
+            # here; the fits themselves are the same weights in both pipelines)
             scale = maximum(maximum(abs.(u)) for u in view(pg_f.rhos, 1:pg_f.meta.N))
             @test all(r -> block_vs_full(r[1], view(pg_f.rhos, 1:pg_f.meta.N)) < 1e-12 * scale, runs)
             mood.criterion isa MOODu2 && @test any(mood_flags(runs[3][3])) && all(i -> all(isfinite, block_view(runs[3][1], 1)[i]), 1:runs[3][1].N[])
@@ -1086,6 +1086,7 @@
         e1 = memory_estimate(pg, ts1, bs, sc)
         @test e2.per_slot == 2 * e1.per_slot - memory_estimate(pg, sc).per_slot
         @test e2.per_particle - e1.per_particle == sizeof(eltype(sc.gradients))
+        @test !HyperCloudCore._has_ghost_geom(ts2)                                       # (no fitted condition: no ghost-fit scratch)
         r = reserve!(pg, ts2, bs, sc; limit = 2 * e2.bytes)
         @test ts2.grad_scratch.fixed && length(parent(ts2.grad_scratch)) == 2 * r.particles
         advance!((t, d) -> ts2(eq2, pg, bs, t, d), 0.1, 0.3 * (2 / 60) / 2.0)
@@ -1094,16 +1095,16 @@
         @test_throws ArgumentError BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64); blocks_per_launch = :all)
         @test BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64)).blocks_per_launch == 128                # :auto = 256 ÷ W
         @test HyperCloudCore._blocks_per_launch(:auto, 60) == 4 && HyperCloudCore._blocks_per_launch(:auto, 300) == 1
-        # the ghost fits' per-ghost geometry: one scratch per basis size, priced by the budget (2-D degree 2: 6 rows), and
-        # the CFL buffer of the state (nb per particle)
+        # the ghost fits' per-ghost geometry (the donor and the degree), priced by the budget, and the CFL buffer of the
+        # state (nb per particle)
         pg_g = block_pg_1d(60, 2; bc = bce())
         bs_g = BlockState(eq2, pg_g)
         set_block_states!((x, b) -> State{2, Float64}(box(x[1], 2b - 1), box(x[1], 2b)), bs_g, pg_g)
         ts_g = BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64))
         e_g = memory_estimate(pg_g, ts_g, bs_g, sc)
-        @test collect(keys(ts_g.ghost_geom)) == [3]                                       # 1-D degree 2: 2 + 1 rows
-        gsc = HyperCloudCore._scratch_buffers(ts_g.ghost_geom[3])
-        @test sum(g -> sizeof(eltype(parent(g))), gsc) == 2 * sizeof(Int) + 8 + 8 + 9 * 8
+        @test HyperCloudCore._has_ghost_geom(ts_g)
+        gsc = HyperCloudCore._scratch_buffers(ts_g.ghost_geom)
+        @test sum(g -> sizeof(eltype(parent(g))), gsc) == 2 * sizeof(Int)
         @test memory_estimate(pg_g, bs_g).per_particle - memory_estimate(pg_g).per_particle == 4 * (sizeof(State{2, Float64}) + 8)
         @test get_time_step(pg_g, eq2, sc, bs_g) == minimum(get_time_step(pg_g, BlockOf(eq2, b), sc; U = block_view(bs_g, b)) for b in 1:4)
         r_g = reserve!(pg_g, ts_g, bs_g, sc; limit = 2 * e_g.bytes)
@@ -1289,7 +1290,7 @@
         x_m = pg.core.positions[g1][1] - 2 * pg.core.wall_distances[g1] * pg.core.normals[g1][1]
         @test abs(buf2[g1][1] - field(x_m)) < 1e-12 && abs(field(x_m) - field(-1.0)) > 1e-3
         # the block pipeline's fit pass writes the wall-point states into the second scratch
-        gs  = HyperCloudCore._ghost_scratch(Val(2), Float64, Val(1), Array)
+        gs  = HyperCloudCore._ghost_scratch(Float64, Array)
         out = copy(pg.rhos); outw = copy(pg.rhos)
         HyperCloudCore._launch_ghost_fit_blocks!(pg, pg.rhos, out, 2, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing), Val(true), Val(false), 1:1, gs; out_w = outw)
         for i in 1:pg.meta.N
@@ -1298,6 +1299,10 @@
             x_m = pg.core.positions[i][1] - 2 * pg.core.wall_distances[i] * pg.core.normals[i][1]
             @test abs(outw[i][1] - field(x_w)) < 1e-12 && abs(out[i][1] - field(x_m)) < 1e-12
         end
+        # the standard condition is the block fit with one block: the same weights summed in the same order, bit for bit
+        buf3 = copy(pg.rhos)
+        HyperCloudCore._launch_ghost_fit!(pg, buf3, 2, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing), Val(true), Val(false))
+        @test all(i -> !(pg.core.is_boundary[i] && pg.core.tags[i] == 2) || buf3[i] == out[i], 1:pg.meta.N)
         # a block wall with a reduction that takes the wall-point states: the stepper fills the second scratch and prices it
         # (unbounded fits: the clamp of `bounded` would hold the outermost ghost's wall value, 3 Δx from its mirror point,
         # inside its donor's data range)

@@ -91,9 +91,10 @@ function _prepare_budget!(ts::BlockTimeStepper, pg)
     end
     return nothing
 end
+# (the per-ghost scratch of the ghost fits: made, and so priced, once a tag has a fitted condition)
 _ghost_budget!(ts::BlockTimeStepper, ::Any) = nothing
-_ghost_budget!(ts::BlockTimeStepper, ::ExtrapolationBC{Q}) where {Q} = _ghost_geom!(ts, Val(Q))
-_ghost_budget!(ts::BlockTimeStepper, ::MirrorBC{Q}) where {Q} = _ghost_geom!(ts, Val(Q))
+_ghost_budget!(ts::BlockTimeStepper, ::Union{ExtrapolationBC, MirrorBC}) = foreach(b -> ensure_capacity!(b, 1), _scratch_buffers(ts.ghost_geom))
+_has_ghost_geom(ts::BlockTimeStepper) = (g = ts.ghost_geom.donor; length(parent(g)) > 0 || g.fixed)
 struct _Blocked{G <: Growable}
     g::G
     nb::Int
@@ -110,7 +111,7 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (length(parent(ts.ghost_scratch_w)) > 0 || ts.ghost_scratch_w.fixed ? (_Blocked(ts.ghost_scratch_w, nb),) : ())...,
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
             (_scheme_flux(sb.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(sb.divergence_interpolator).slot, nc),) : ())...,
-            Iterators.flatten(_scratch_buffers(g) for g in values(ts.ghost_geom))...,
+            (_has_ghost_geom(ts) ? _scratch_buffers(ts.ghost_geom) : ())...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
 slot_buffers(ts::BlockTimeStepper) = map(g -> _Blocked(g, _launch_width(ts, length(ts.blocks))), slot_buffers(ts.stages))
