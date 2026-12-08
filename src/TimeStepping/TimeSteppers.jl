@@ -1,4 +1,4 @@
-export GeneralRKTimeStepper, GeneralIMEXTimeStepper, mood_flags, mood_inadmissible, keeps_own_volumes
+export GeneralRKTimeStepper, mood_flags, mood_inadmissible, keeps_own_volumes
 
 include("MOODDiagnostics.jl")
 
@@ -165,7 +165,6 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     mood = _mood_precision(mood, T)
     _check_criterion(mood.criterion, pde, div_interp)
     _check_wall_scheme(div_interp)
-    _warn_deprecated_hooks(pde, div_interp, mood.strategy)
     work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
     ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
     return StageBuffers{D, M, T, G, typeof(mood), VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
@@ -311,14 +310,6 @@ function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bo
     return nothing
 end
 
-"""
-    GeneralIMEXTimeStepper
-
-Alias of [`GeneralRKTimeStepper`](@ref) (the same type, constructed with the same arguments). Explicit Runge-Kutta
-and IMEX methods share one stepper: an explicit tableau is an IMEX tableau with a zero implicit part.
-"""
-const GeneralIMEXTimeStepper = GeneralRKTimeStepper
-
 # An explicit tableau (`a = 0`, `b = 0`) has no implicit part to carry implicit sources. With the explicit
 # weights copied into the implicit part, the stepper evaluates `K_I[i] = S(Y_i)` without a solve
 # (`a[i, i] = 0`) and weights it like `K_E[i]`: the explicit RK method applied to `F + S`.
@@ -445,9 +436,6 @@ read neighbour states straight from `Y`.
 `full = true` covers all interior particles; otherwise gradients are recomputed on `work.changed`
 and fluxes on `work.dirty`. (The block pipeline runs the same kernel bodies over its blocks, `_launch_flux!`.)
 """
-# The signature up to 0.9.1 (the volume buffers of the first stage; untouched on a static grid)
-compute_explicit_rhs!(ts::GeneralRKTimeStepper, eq, pg, K_E, K_X, Y, t, full::Bool) =
-    compute_explicit_rhs!(ts, eq, pg, K_E, K_X, ts.K_V_stages[1], ts.V_stages[1], Y, t, full)
 function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K_X, K_V, V_k, Y, t, full::Bool) where {D, M, T}
     N       = pg.meta.N
     interp  = ts.divergence_interpolator

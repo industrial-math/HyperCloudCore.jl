@@ -40,8 +40,7 @@ The map itself (a `Dict`) stays on the host; the conditions shipped with the pac
 launches, so they work on a grid built with `device_grid` too. `reference` is the state array of the step start
 (the time stepper passes its copy), which the conditions that keep or fall back to the initial state of a boundary
 particle read ([`FixedDirichlet`](@ref), [`OutflowBC`](@ref)). A user-defined condition is any
-`AbstractBoundaryCondition` callable as `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`; one with the older
-signature `(bc)(pg, rhos_buffer, tag, ts, eq, t)` is called with that.
+`AbstractBoundaryCondition` callable as `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`.
 """
 function apply_boundary_conditions!(pg::ParticleGrid{D, M, T}, rhos_buffer::AbstractVector{State{M, T}}, ts::TimeStepper, eq::HyperbolicPDE, t::Real,
                                     reference::AbstractVector{State{M, T}} = pg.rhos) where {D, M, T}
@@ -50,9 +49,6 @@ function apply_boundary_conditions!(pg::ParticleGrid{D, M, T}, rhos_buffer::Abst
     end
     return nothing
 end
-
-# A condition that does not read the reference state keeps the six-argument form
-(bc::AbstractBoundaryCondition)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t, reference) = bc(pg, rhos_buffer, tag, ts, eq, t)
 
 # =========================================================================
 # CONCRETE BOUNDARY CONDITIONS
@@ -321,11 +317,11 @@ end
 MirrorBC(op = nothing; degree::Int = 1, bounded::Bool = true) = MirrorBC{degree, typeof(op), bounded}(op)
 requires_shape(::MirrorBC) = true
 
-function (::ExtrapolationBC{Q})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real) where {Q}
+function (::ExtrapolationBC{Q})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos) where {Q}
     _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), nothing, Val(false), Val(false))
     return nothing
 end
-function (bc::MirrorBC{Q, F, B})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real) where {Q, F, B}
+function (bc::MirrorBC{Q, F, B})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos) where {Q, F, B}
     _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), _WallOp(bc.op), Val(true), Val(B))
     return nothing
 end

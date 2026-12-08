@@ -94,15 +94,10 @@ that gives its [`block_transport_speeds`](@ref) (a discrete-velocity block of on
 `wave_speed(eq, U, d)`, and `is_admissible(eq, U)`: exact for an ordinary equation run as one block (the block is the
 whole state), and `is_admissible` defaults to "every component finite" for any equation. A block equation with
 several blocks implements them per block where its schemes need them.
-
-`block_wave_speed` replaces the deprecated `block_velocity` (the `W × W` advection matrix of the block, of which only
-the entry `[1, 1]` was read): the default is `block_velocity(eq, U, d, b)[1, 1]`, so that an equation that still
-implements it keeps working for now (without block transport speeds), and that in turn defaults to the equation's own
-`wave_speed`.
 """
 @inline block_wave_speed(eq::HyperbolicPDE, U::State, d::Int, b::Int) = _block_wave_speed(block_transport_speeds(eq, d, b), eq, U, d, b)
 @inline _block_wave_speed(a::StaticVector{1}, eq, U, d::Int, b::Int) = @inbounds a[1]
-@inline _block_wave_speed(a, eq, U, d::Int, b::Int) = block_velocity(eq, U, d, b)[1, 1]
+@inline _block_wave_speed(a, eq, U, d::Int, b::Int) = wave_speed(eq, U, d)
 
 """
     block_is_admissible(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> Bool
@@ -604,7 +599,7 @@ block on the views of a [`BlockState`](@ref), with the equation wrapped as [`Blo
 grid, the neighbour search, the MLS weights, the scheme and its pre-pass are shared by all blocks and the
 state length `nb · W` is a run-time number. The stepper holds the stage buffers of the standard stepper for `W`
 components (`stages`, a `StageBuffers`: the interpolator, MOOD and its scratch, the tableau, the options and the
-buffers, the state buffers sized to `nb · N`; `ts.inner` reads them too), and the `kwargs` are their options
+buffers, the state buffers sized to `nb · N`), and the `kwargs` are their options
 (`mood_substeps`, `full_search_per_stage`, `storage`, …).
 
 Every pass runs in **one launch over all blocks** (`foreach_block`: `nb · N` work-items, the stage kernels of
@@ -671,28 +666,14 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
 end
 
-# `ts.inner`: the stage buffers (the name of the standard stepper the block stepper used to hold for them)
-@inline Base.getproperty(ts::BlockTimeStepper, s::Symbol) = s === :inner ? getfield(ts, :stages) : getfield(ts, s)
-Base.propertynames(ts::BlockTimeStepper, private::Bool = false) = (fieldnames(typeof(ts))..., :inner)
-
 """
-    BlockTimeStepper(eq, inner::GeneralRKTimeStepper, sources::Tuple; blocks_per_launch = :auto)
+    BlockTimeStepper(eq, stages::StageBuffers, sources::Tuple; blocks_per_launch = :auto, blocks = 1:num_blocks(eq))
 
-The block stepper with the scheme, MOOD, tableau and options of an existing standard stepper for `W` components (built
-for `BlockOf(eq, 1)`, e.g. by `build_timestepper`: all of its options but the memory reservation, which the block
-stepper takes itself); `inner` must carry no sources of its own. The block stepper takes over its stage buffers
-(`inner.stages`).
+The block stepper with the scheme, MOOD, tableau, options and stage buffers `stages` for `W` components (built for
+`BlockOf(eq, 1)`; [`build_block_timestepper`](@ref) builds them from a configuration).
 `blocks_per_launch`: how many blocks a launch of the passes with per-particle scratch covers (see the type): `:auto`
 (`256 ÷ W`, at least 1), `0` (all) or a positive number.
 """
-function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, inner::GeneralRKTimeStepper{D, W, T}, sources::Tuple{Vararg{BlockSourceTerm}};
-                          kwargs...) where {D, W, T}
-    inner.pde isa BlockOf && inner.pde.eq === eq ||
-        throw(ArgumentError("BlockTimeStepper: the inner stepper must be built for BlockOf(eq, 1) of this equation"))
-    (isempty(inner.explicit_sources) && isempty(inner.implicit_sources)) ||
-        throw(ArgumentError("BlockTimeStepper: the inner stepper must carry no sources; give block sources to the block stepper"))
-    return BlockTimeStepper(eq, inner.stages, sources; kwargs...)
-end
 function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T}, sources::Tuple{Vararg{BlockSourceTerm}};
                           blocks_per_launch::Union{Int, Symbol} = :auto, blocks::UnitRange{Int} = 1:num_blocks(eq)) where {D, W, T}
     blocks_per_launch = _blocks_per_launch(blocks_per_launch, W)

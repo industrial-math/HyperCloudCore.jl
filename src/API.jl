@@ -119,14 +119,10 @@ speeds along all axes). The default is the speed of a scalar linear transport th
 
 On a moving grid the frames ([`ALEFrame`](@ref), [`LagrangianFrame`](@ref)) subtract the frame velocity, and a block
 equation gives the speed of a block with [`block_wave_speed`](@ref).
-
-It replaces the deprecated `velocity(eq, U, d)`, the `M × M` flux Jacobian of which every scheme read only the entry
-`[1, 1]`. An equation that still implements `velocity` keeps working for now: the default without transport speeds is
-`velocity(eq, U, d)[1, 1]` (with a deprecation warning when the stepper is built).
 """
 @inline wave_speed(eq::HyperbolicPDE, u::State, d::Int) = _wave_speed(transport_speeds(eq, d), eq, u, d)
 @inline _wave_speed(a::StaticVector{1}, eq, u, d::Int) = @inbounds a[1]
-@inline _wave_speed(a, eq, u, d::Int) = velocity(eq, u, d)[1, 1]
+@inline _wave_speed(a, eq, u, d::Int) = error("`wave_speed` not implemented for $(typeof(eq))")
 
 """
     fluid_velocity(eq::HyperbolicPDE{D, M, T}, U::State{M, T}) -> Space{D, T}
@@ -199,10 +195,8 @@ entropy_density(eq, U::State) = throw(ArgumentError("`entropy_density` is not im
 Whether the equation implements [`specific_entropy`](@ref), which [`MOODsmin`](@ref) needs. Checked when the stepper is
 built (host-only). Nothing to declare: the default is `true` for an equation with a method of `specific_entropy` for its
 state type `State{M, T}`; a method declares it explicitly where that is not found (e.g. `eq` not a `HyperbolicPDE`).
-Replaces, with [`has_entropy_density`](@ref), the deprecated `has_entropy`: the default is also `true` for an equation
-that still declares `has_entropy(eq) = true`.
 """
-has_specific_entropy(eq) = _declares_entropy(eq) || _implements(specific_entropy, eq)
+has_specific_entropy(eq) = _implements(specific_entropy, eq)
 
 """
     has_entropy_density(eq) -> Bool
@@ -210,7 +204,7 @@ has_specific_entropy(eq) = _declares_entropy(eq) || _implements(specific_entropy
 Whether the equation implements [`entropy_density`](@ref), which [`MOODsprod`](@ref) needs: derived from its methods as
 [`has_specific_entropy`](@ref) (host-only).
 """
-has_entropy_density(eq) = _declares_entropy(eq) || _implements(entropy_density, eq)
+has_entropy_density(eq) = _implements(entropy_density, eq)
 
 """
     shock_sensor(eq, U::State, G) -> (div_u, grad_p)
@@ -377,21 +371,16 @@ since the last call. Defaults to a no-op.
 The maximum **consistency order** of the scheme, in the convention every scheme reads `pg.core.particle_orders` in
 (Central/WENO: fit degree; MUSCL: reconstruction degree = order − 1): the order every particle starts a time step with,
 and the one [`adapt_particles!`](@ref) gives new particles. Every scheme implements it. Runs inside kernels.
-
-Replaces the deprecated `_extract_order`; the default falls back on it, so that a scheme that still implements the old
-name keeps working for now.
 """
-@inline scheme_order(g::DivergenceInterpolator) = _extract_order(g)
+@inline scheme_order(g::DivergenceInterpolator) = error("`scheme_order` not implemented for $(typeof(g))")
 
 """
     divergence_degree(interp::DivergenceInterpolator) -> Int
 
 Polynomial degree of the MLS fit used for the divergence at the maximum order (CFL estimate).
 Defaults to [`scheme_order`](@ref); MUSCL overrides it with the degree of its divergence fit. Optional; host-only.
-Replaces the deprecated `_divergence_degree` (a scheme that still implements that keeps working for now).
 """
-divergence_degree(g::DivergenceInterpolator) =
-    _overrides(_divergence_degree, Tuple{typeof(g)}, Tuple{DivergenceInterpolator}) ? _divergence_degree(g) : scheme_order(g)
+divergence_degree(g::DivergenceInterpolator) = scheme_order(g)
 
 # Per-particle divergence degree for the assembled CFL estimate: `nothing` (every particle `divergence_degree`), or a
 # bits callable `neighbour count -> degree` (MUSCL: the degree its neighbour-count safeguard lowers the fit to).
@@ -404,10 +393,8 @@ divergence_degree(g::DivergenceInterpolator) =
 
 Hops to which the flux of a particle depends on neighbours' *orders*. Drives the MOOD recompute
 set `C ⊕ reach`. Defaults to 0; MUSCL overrides (1, or 2 for `EPD2`). Optional; host-only.
-Replaces the deprecated `_order_reach` (a scheme that still implements that keeps working for now).
 """
-order_reach(g::DivergenceInterpolator, s::MOODStrategy) =
-    _overrides(_order_reach, Tuple{typeof(g), typeof(s)}, Tuple{DivergenceInterpolator, MOODStrategy}) ? _order_reach(g, s) : 0
+order_reach(g::DivergenceInterpolator, s::MOODStrategy) = 0
 
 """
     has_cached_gradients(interp) -> Bool

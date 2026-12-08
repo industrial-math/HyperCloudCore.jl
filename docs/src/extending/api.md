@@ -19,7 +19,7 @@ discrete-velocity model) gives its per-component speeds and gets its flux and it
 |---|---|---|
 | `flux(eq, U) -> Flux{D,M,T}` | always | `a_d .* U` from `transport_speeds`, else none |
 | `max_eigenvalue(eq, U, d) -> T` | always: Rusanov flux, CFL step | `maximum(abs.(a_d))` from `transport_speeds`; `\|wave_speed(eq, U, d)\|` for `M = 1`; else none |
-| `wave_speed(eq, U, d) -> T` | scalar equations (`M = 1`) with the upwind divergences (Tiwari, Praveen), WENO, `UpwindFlux` | none (replaces the deprecated `velocity`) |
+| `wave_speed(eq, U, d) -> T` | scalar equations (`M = 1`) with the upwind divergences (Tiwari, Praveen), WENO, `UpwindFlux` | `a_d[1]` from `transport_speeds`, else none |
 | `transport_speeds(eq, d) -> State{M,T}` | a linear diagonal transport `F_d = a_d .* U`: per-component dissipation `\|a_{k,d}\|` in `RusanovFlux`/`UpwindFlux`/`AlignedRusanovFlux` (relative speeds in the moving frames), the defaults of `flux` and of both bounds | `nothing` (no such structure) |
 | `fluid_velocity(eq, U) -> Space{D,T}` | Lagrangian movers (`LagrangianMover`, `ScaledLagrangianMover`, `LagrangianFrame`) | `(wave_speed(eq, U, d))_d` for `M = 1`, else none |
 | `max_eigenvalue(eq, U, d, shift) -> T` | moving grids: the bound `max \|λ − shift\|` in the frame of the particle | exact from `transport_speeds`, else `max_eigenvalue(eq, U, d) + \|shift\|` (safe, more dissipative) |
@@ -89,13 +89,13 @@ split over devices (see `AbstractBlockSource` on [Block States](@ref)).
 | Method | Required | Purpose |
 |---|---|---|
 | `(interp)(eq, i, f_i, nb_slice, pg, U, ib, strategy::MOODStrategy) -> State` | always | $\nabla\cdot F$ at particle `i` |
-| `scheme_order(interp) -> Int` | always | maximum consistency order (replaces the deprecated `_extract_order`) |
+| `scheme_order(interp) -> Int` | always | maximum consistency order |
 | `update_size!(interp, N)` | optional | grow internal per-particle buffers (default: no-op) |
 | `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` | optional | pre-gather pass, e.g. cache gradients (default: no-op) |
 | `prepare_geometry!(interp, pg)` | optional | refresh geometry-dependent caches before a right-hand side (default: no-op) |
 | `uses_slot_buffers(interp) -> Bool` | optional | `false` if the scheme never writes the per-slot flux buffers (default `true`) |
-| `divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order; replaces `_divergence_degree`) |
-| `order_reach(interp, strategy) -> Int` | optional | hops over which fluxes depend on neighbours' orders (default 0; replaces `_order_reach`) |
+| `divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order) |
+| `order_reach(interp, strategy) -> Int` | optional | hops over which fluxes depend on neighbours' orders (default 0) |
 | `has_cached_gradients(interp)`, `cached_gradients(interp)` | optional | enables `MOODu2`'s curvature test and the tolerance of `MOODu3`; the second differences of `MOODu3` and `MOODk` are taken against the linear reconstruction |
 
 Inside the functor:
@@ -114,7 +114,7 @@ See [Multi-Dimensional Optimal Order Detection (MOOD)](@ref) for the signatures 
 ## A new grid mover, boundary condition, wall or weight function
 
 - **Grid mover:** `grid_velocity(mover, eq, p, U, pg, t) -> Space{D,T}`; see [Moving Grids (ALE)](@ref).
-- **Boundary condition:** functor `(bc)(pg, rhos_buffer, tag, ts, eq, t)`; see [Boundary Conditions](@ref).
+- **Boundary condition:** functor `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`; see [Boundary Conditions](@ref).
 - **Wall operator of a `MirrorBC`:** functor `(op)(eq, U, wall::WallPoint)` (and `(op)(eq, U, wall, U_wall)` with
   `uses_wall_state(op) = true`); a conservative wall closes its pairs through the hooks on [Wall Faces](@ref).
 - **Weight function:** functor on the squared distance plus `get_cutoff`; see [MLS Weight Functions](@ref).
@@ -126,12 +126,3 @@ Modules = [HyperCloudCore]
 Pages   = ["API.jl"]
 ```
 
-## Deprecated
-
-These names still work for one release: each forwards to its replacement with a deprecation warning, and an equation or
-a scheme that still implements the old hook keeps working (the stepper warns when it is built).
-
-```@autodocs
-Modules = [HyperCloudCore]
-Pages   = ["Deprecated.jl"]
-```

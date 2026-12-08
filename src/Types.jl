@@ -37,9 +37,9 @@ struct NoGridMover <: GridMover end
 Base type for particle grid boundary conditions.
 
 # API Requirements
-- The functor `(bc)(pg, rhos_buffer, tag, ts, eq, t)`: sets the states of the ghost particles of boundary tag `tag` in
-  `rhos_buffer` (called by `apply_boundary_conditions!` for every tag of the domain's `bc_map`). A condition that reads
-  the state of the step start adds the method with the extra last argument `reference`.
+- The functor `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`: sets the states of the ghost particles of boundary
+  tag `tag` in `rhos_buffer` (called by `apply_boundary_conditions!` for every tag of the domain's `bc_map`);
+  `reference` is the state of the step start, which a condition may read (or ignore).
 - Optional: `requires_shape(bc)` (`true` if it needs a shape-based domain, default `false`).
 """
 abstract type AbstractBoundaryCondition end

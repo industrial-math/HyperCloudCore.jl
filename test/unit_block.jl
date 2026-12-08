@@ -24,7 +24,7 @@
         @test total_mass(pg, U) == total_mass(pg) && interior_mass(pg, U) == interior_mass(pg)
         @test get_time_step(pg, eq, interp; U = U) == get_time_step(pg, eq, interp)
 
-        # FixedDirichlet / OutflowBC read the reference array; an old six-argument condition is still dispatched
+        # FixedDirichlet / OutflowBC read the reference array
         bc = Dict{Int, AbstractBoundaryCondition}(1 => FixedDirichlet(), 2 => OutflowBC())
         pgb = block_pg_1d(N, 1; bc = bc)
         Nb  = pgb.meta.N
@@ -33,10 +33,6 @@
         HyperCloudCore.apply_boundary_conditions!(pgb, buf, ts, eq, 0.0, ref)
         left = findall(i -> pgb.core.is_boundary[i] && pgb.core.tags[i] == 1, 1:Nb)
         @test !isempty(left) && all(i -> buf[i] == State{1, Float64}(7.0), left)
-        pgo = block_pg_1d(N, 1; bc = Dict{Int, AbstractBoundaryCondition}(1 => OldStyleBC(3.0), 2 => OldStyleBC(4.0)))
-        bufo = [State{1, Float64}(0.0) for _ in 1:pgo.meta.N]
-        HyperCloudCore.apply_boundary_conditions!(pgo, bufo, ts, eq, 0.0, bufo)
-        @test all(i -> !pgo.core.is_boundary[i] || bufo[i][1] == (pgo.core.tags[i] == 1 ? 3.0 : 4.0), 1:pgo.meta.N)
     end
 
     @testset "Any equation is a one-block equation: bit-identical to the standard stepper (Burgers, RK3, MUSCL2)" begin
@@ -339,7 +335,7 @@
         ts_b = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), (), IMEX_ARS222_Tableau(Float64))
         dt = 0.3 * (2 / N) / 2.0
         ts_f(eq_f, pg_f, 0.0, dt); ts_b(eq_b, pg_b, bs, 0.0, dt)                 # (the first step sizes the buffers)
-        foreach(K -> fill!(parent(K), State{2, Float64}(1e3, 1e3)), ts_b.inner.K_I_stages)
+        foreach(K -> fill!(parent(K), State{2, Float64}(1e3, 1e3)), ts_b.stages.K_I_stages)
         advance!((t, d) -> (ts_f(eq_f, pg_f, t + dt, d); ts_b(eq_b, pg_b, bs, t + dt, d)), 0.1, dt)
         @test block_vs_full(bs, view(pg_f.rhos, 1:N)) < 1e-13
         @test maximum(maximum(abs, u) for u in view(pg_f.rhos, 1:N)) < 1.31
@@ -717,7 +713,7 @@
         @test any(mood_flags(ts_b)) && mood_flags(ts_b) == mood_flags(ts_f)
         @test pg_b.core.particle_orders[1:N] == pg_f.core.particle_orders[1:N]
         @test any(<(3), view(pg_b.core.particle_orders, 1:N)) && any(==(3), view(pg_b.core.particle_orders, 1:N))
-        sc_b, sc_f = parent(ts_b.inner.work.scale), parent(ts_f.work.scale)
+        sc_b, sc_f = parent(ts_b.stages.work.scale), parent(ts_f.work.scale)
         @test all(i -> isapprox(sc_b[i], sc_f[i]; rtol = 1e-12), 1:N) && all(i -> 1 <= sc_b[i] <= 2.9, 1:N)
         @test ts_f.work.scale !== nothing && GeneralRKTimeStepper(eq_f, MUSCL(Float64, 1, 8, 3, NoLimiter(), RusanovFlux()), MOOD(EPD1(), MOODu1(1e-3)), (), RK3_SSP_Tableau(Float64)).work.scale === nothing
         # as device kernels (KernelAbstractions CPU): the scales and the increment per block inside the launch
@@ -751,8 +747,8 @@
         @test any(mood_flags(one.ts)) && all(pt -> mood_flags(pt.ts) == mood_flags(one.ts), devs.parts)
         @test all(pt -> pt.pg.core.particle_orders[1:60] == one.pg.core.particle_orders[1:60], devs.parts)
         @test any(<(3), view(one.pg.core.particle_orders, 1:60))
-        sc1 = parent(one.ts.inner.work.scale)
-        @test all(pt -> all(i -> isapprox(parent(pt.ts.inner.work.scale)[i], sc1[i]; rtol = 1e-12), 1:60), devs.parts)
+        sc1 = parent(one.ts.stages.work.scale)
+        @test all(pt -> all(i -> isapprox(parent(pt.ts.stages.work.scale)[i], sc1[i]; rtol = 1e-12), 1:60), devs.parts)
         @test maximum(view(sc1, 1:60)) > 2                                         # (the largest component of all blocks, on every part)
     end
     @testset "Criteria from the literature on blocks: NAD, the check before the implicit solve" begin
@@ -771,7 +767,7 @@
             @test any(mood_flags(ts_b))
             @test mood_flags(ts_b) == mood_flags(ts_f)
             @test pg_b.core.particle_orders[1:N] == pg_f.core.particle_orders[1:N]
-            @test (ts_b.inner.work.scale !== nothing) == (crit isa BeforeImplicit{<:MOODk})
+            @test (ts_b.stages.work.scale !== nothing) == (crit isa BeforeImplicit{<:MOODk})
         end
         # as device kernels (KernelAbstractions CPU): the nested argument of the wrapper, cut per block inside the launch
         set_backend!(KABackend(HyperCloudCore.KA.CPU()))
@@ -925,7 +921,7 @@
         tsp = BlockTimeStepper(eq_b, interp(), RK2_SSP_Tableau(Float64))
         @test_throws ArgumentError tsp(eq_b, pgp, bsp, 0.1, 0.01)            # (t = 0.1: the sync would sweep)
         @test bsp.N[] == 30 && view(parent(bsp.data), 1:(4 * 30)) == view(data0, 1:(4 * 30))     # (the used part: the headroom is uninitialised)
-        @test_throws ArgumentError get_time_step(pg, eq_b, ts.inner.divergence_interpolator, bs_other)
+        @test_throws ArgumentError get_time_step(pg, eq_b, ts.stages.divergence_interpolator, bs_other)
         @test_throws BoundsError block_view(bs_other, 5)
         # the parameter arrays of the sources follow the stage buffers' storage (a source built with the default
         # `storage = Array` for a device stepper failed at the first launch)
@@ -947,17 +943,17 @@
         set_block_states!((x, b) -> State{2, Float64}(1 + 0.2 * sinpi(x[1]), 1.0 + 0.1b), bs, pg)
         sc = interp()
         ts = BlockTimeStepper(eq_b, sc, (BlockSourceTerm(MeanRelaxation(0.1)),), IMEX_ARS222_Tableau(Float64))
-        e1 = memory_estimate(pg, ts.inner, sc)
+        e1 = memory_estimate(pg, ts.stages, sc)
         e4 = memory_estimate(pg, ts, bs, sc)
         nstate = 2 + 2 * 3                                            # rho_n, rho_cand, Y/K_E/K_I per stage
         @test e4.per_particle - e1.per_particle >= (4 - 1) * nstate * sizeof(State{2, Float64}) + 4 * sizeof(State{2, Float64})
         r = reserve!(pg, ts, bs, sc; limit = 2 * e4.bytes)
-        @test length(parent(ts.inner.rho_n)) == 4 * r.particles && length(parent(ts.inner.work.dirty)) == r.particles
+        @test length(parent(ts.stages.rho_n)) == 4 * r.particles && length(parent(ts.stages.work.dirty)) == r.particles
         @test length(parent(bs.data)) == 4 * r.particles
         dt = 0.2 * (2 / 60) / 2.0
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.1, dt)
         @test all(i -> all(isfinite, block_view(bs, 2)[i]), 1:pg.meta.N)
-        @test length(parent(ts.inner.rho_n)) == 4 * r.particles      # nothing grew
+        @test length(parent(ts.stages.rho_n)) == 4 * r.particles      # nothing grew
         # with kinetic walls the mirrored scratch (block-major) and the wall parameters are reserved as well
         bcw() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(ReflectOp()), 2 => MirrorBC(ReflectOp()))
         pg = block_pg_1d(60, 2; bc = bcw())
@@ -967,7 +963,7 @@
         ts = BlockTimeStepper(eq_b, sc, RK2_SSP_Tableau(Float64))
         ew = memory_estimate(pg, ts, bs, sc)
         @test sort(collect(keys(ts.wall_params))) == [1, 2]
-        @test ew.per_particle >= memory_estimate(pg, ts.inner, sc).per_particle + 2 * 4 * sizeof(State{2, Float64})
+        @test ew.per_particle >= memory_estimate(pg, ts.stages, sc).per_particle + 2 * 4 * sizeof(State{2, Float64})
         r = reserve!(pg, ts, bs, sc; limit = 2 * ew.bytes)
         @test ts.ghost_scratch.fixed && all(g -> g.fixed, values(ts.wall_params))
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.3, dt)
@@ -1154,7 +1150,7 @@
             advance!((t, d) -> (devs(t, d); ts1(eq2, pg1, bs1, t, d)), 0.2, dt)
             @test maxdiff(host_state(devs), view(parent(bs1.data), 1:(4 * bs1.N[]))) < 1e-12
             @test all(((pt, r),) -> pt.bs.blocks == r && pt.ts.blocks == r, zip(devs.parts, ranges))
-            @test get_time_step(devs) == get_time_step(pg1, eq2, ts1.inner.divergence_interpolator, bs1)
+            @test get_time_step(devs) == get_time_step(pg1, eq2, ts1.stages.divergence_interpolator, bs1)
         end
         # against the eight-component standard run as well (the single block stepper is within 1e-13 of it)
         devs = split(eq2, [1:1, 2:4], () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(PartialMean(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
@@ -1212,8 +1208,8 @@
         # (the two walls are one condition (equal immutable objects): one wall pass over the ghosts of both tags on the
         # split state too, the ghost rows gathered for the group, bit for bit the single stepper above)
         @test haskey(devs.ghosts, (1, 2)) && !haskey(devs.ghosts, 1)
-        # the stage buffers of a stepper (`ts.inner` reads them as well), and the builder of a block stepper
-        @test ts1.inner === ts1.stages && ts1.stages isa HyperCloudCore.StageBuffers
+        # the stage buffers of a stepper, and the builder of a block stepper
+        @test ts1.stages isa HyperCloudCore.StageBuffers && !hasproperty(ts1, :inner)
         ctx = Dict{Symbol, Any}(:Equation => eq2, :Scheme => interp(2), :MOOD => MOOD(NoMOOD()), :Tableau => RK3_SSP_Tableau(Float64))
         tsb = build_block_timestepper(ctx, (); time_conf = Dict{Symbol, Any}(:full_search_per_stage => true), blocks_per_launch = 2, blocks = 2:3)
         @test tsb isa BlockTimeStepper && tsb.blocks == 2:3 && tsb.blocks_per_launch == 2 && tsb.stages.full_search_per_stage
