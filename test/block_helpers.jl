@@ -129,6 +129,39 @@ const SpeedTransport1{D, W, T} = SpeedTransport{D, W, T, <:DiscreteTransport{D, 
 @inline flux(g::SpeedTransport1, U::State) = flux(g.eq, U)
 @inline fluid_velocity(g::SpeedTransport1, U::State) = fluid_velocity(g.eq, U)
 
+# The discrete transport whose kernels read the speeds from an array (`KernelTables`, the way a velocity grid reaches the
+# kernels of a GPU without a run-time index into the equation's static vectors): `table` is `nothing` on the host, the
+# stepper's form holds the speeds (times `scale`, so that a test can tell which form a kernel saw) on its storage
+struct TabledTransport{D, W, T, EQ <: DiscreteTransport{D, W, T}, S} <: HyperbolicPDE{D, W, T}
+    eq::EQ
+    table::S
+    scale::T
+end
+TabledTransport(eq::DiscreteTransport{D, W, T}; scale = one(T)) where {D, W, T} = TabledTransport{D, W, T, typeof(eq), Nothing}(eq, nothing, T(scale))
+_with_table(g::TabledTransport{D, W, T, EQ}, t) where {D, W, T, EQ} = TabledTransport{D, W, T, EQ, typeof(t)}(g.eq, t, g.scale)
+HyperCloudCore.Adapt.adapt_structure(::KernelTables{AT}, g::TabledTransport) where {AT} =
+    _with_table(g, HyperCloudCore.Adapt.adapt(AT, g.scale .* collect(g.eq.speeds)))
+HyperCloudCore.Adapt.adapt_structure(to, g::TabledTransport) = _with_table(g, HyperCloudCore.Adapt.adapt(to, g.table))
+@inline _tspeed(g::TabledTransport{D, W, T, EQ, Nothing}, k::Int) where {D, W, T, EQ} = @inbounds g.eq.speeds[k]
+@inline _tspeed(g::TabledTransport, k::Int) = @inbounds g.table[k]
+HyperCloudCore.num_blocks(g::TabledTransport) = HyperCloudCore.num_blocks(g.eq)
+@inline HyperCloudCore.block_flux(g::TabledTransport{D, W, T}, U::State{W, T}, b::Int) where {D, W, T} =
+    Flux{D, W, T}(ntuple(d -> State{W, T}(ntuple(k -> _tspeed(g, (b - 1) * W + k)[d] * U[k], Val(W))), Val(D)))
+# (the bound of `DiscreteTransport`, the largest |v_k,d − shift| over all velocities, from the table)
+@inline function HyperCloudCore.block_max_eigenvalue(g::TabledTransport{D, W, T, EQ}, U::State, d::Int, b::Int, shift::Real) where {D, W, T, EQ}
+    m = zero(T)
+    for k in 1:(HyperCloudCore.num_blocks(g) * W)
+        m = max(m, abs(_tspeed(g, k)[d] - T(shift)))
+    end
+    return m
+end
+# A source term that holds the equation (its kernel form holds the equation's)
+struct HeldRelaxation{E} <: AbstractImplicitBlockSource
+    eq::E
+end
+HyperCloudCore.reduction_type(::HeldRelaxation) = Float64
+HyperCloudCore.Adapt.adapt_structure(to, st::HeldRelaxation) = HeldRelaxation(HyperCloudCore.Adapt.adapt(to, st.eq))
+
 # A block equation with a cross-block admissibility: the mean over all components must stay above 1.5 (and the standard
 # form of it), for the PAD of MOOD on blocks
 struct GuardedTransport{D, W, T, EQ <: DiscreteTransport{D, W, T}} <: HyperbolicPDE{D, W, T}

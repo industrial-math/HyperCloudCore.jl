@@ -320,7 +320,7 @@ function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::I
         st  = _part_source(pt, which, n)
         buf = _part_scratch!(pt, P, N)
         foreach_particle(_block_partial_body!, get_backend(), N,
-            (buf, st.term, eq, parent(_part_stage(pt, i)), N, _num_local(pt.ts), _block_offset(pt.ts), pt.pg.core.is_boundary))
+            (buf, st.term, _keq(pt.ts, eq), parent(_part_stage(pt, i)), N, _num_local(pt.ts), _block_offset(pt.ts), pt.pg.core.is_boundary))
     end
     _exchange_sum!(devs, P, N)
     _foreach_part(parts) do pt
@@ -354,13 +354,13 @@ function _frame_velocity!(devs::BlockDevices{D, W, T}, parts, eq, i::Int, t_i) w
     _foreach_part(parts) do pt
         buf = _part_scratch!(pt, P, N)
         foreach_particle(_velocity_partial_body!, get_backend(), N,
-            (buf, eq, parent(pt.ts.stages.Y_stages[i]), N, _num_local(pt.ts), _block_offset(pt.ts), pt.pg.core.is_boundary))
+            (buf, _keq(pt.ts, eq), parent(pt.ts.stages.Y_stages[i]), N, _num_local(pt.ts), _block_offset(pt.ts), pt.pg.core.is_boundary))
     end
     _exchange_sum!(devs, P, N)
     _foreach_part(parts) do pt
         alpha = pt.pg.mover isa ScaledLagrangianMover ? pt.pg.mover.alpha : one(T)
         foreach_particle(_velocity_finalize_body!, get_backend(), N,
-            (pt.ts.grid_w, eq, pt.scratch[P], alpha, pt.pg.core.is_boundary, zero(Space{D, T})))
+            (pt.ts.grid_w, _keq(pt.ts, eq), pt.scratch[P], alpha, pt.pg.core.is_boundary, zero(Space{D, T})))
     end
     return nothing
 end
@@ -371,7 +371,7 @@ function _devices_admissible_sums!(devs::BlockDevices, parts, P::Type, i::Int, f
     _foreach_part(parts) do pt
         buf = _part_scratch!(pt, P, N)
         foreach_particle(_admissible_partial_body!, get_backend(), N,
-            (buf, eq, parent(_mood_candidate(pt.ts.stages, i)), N, _num_local(pt.ts), _block_offset(pt.ts),
+            (buf, _keq(pt.ts, eq), parent(_mood_candidate(pt.ts.stages, i)), N, _num_local(pt.ts), _block_offset(pt.ts),
              pt.pg.core.is_boundary, parent(_part_work(pt).dirty), full))
     end
     return _exchange_sum!(devs, P, N)
@@ -385,7 +385,7 @@ function _cross_flags!(devs::BlockDevices, parts, eq, i::Int, full::Bool, N::Int
     _foreach_part(parts) do pt
         work = _part_work(pt)
         foreach_particle(_admissible_finalize_body!, get_backend(), N,
-            (parent(work.triggered), eq, pt.scratch[P], pt.pg.core.is_boundary, parent(work.dirty), full))
+            (parent(work.triggered), _keq(pt.ts, eq), pt.scratch[P], pt.pg.core.is_boundary, parent(work.dirty), full))
     end
     return nothing
 end

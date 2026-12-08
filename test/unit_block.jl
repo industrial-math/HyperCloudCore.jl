@@ -277,6 +277,45 @@
         @test parent(bs_ks.data)[1:n] == parent(bs_kp.data)[1:n]                # the layout changes nothing
     end
 
+    @testset "Tables for the kernels (kernel_tables): the stepper's kernels get the form of the equation with its tables" begin
+        speeds = [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)]
+        eq_p = DiscreteTransport(Val(2), speeds)
+        @test kernel_tables(Array, eq_p) === eq_p                                 # without a method: the equation itself
+        eq_t = TabledTransport(eq_p)
+        k_t  = kernel_tables(Array, eq_t)
+        @test eq_t.table === nothing && k_t.table isa Vector && k_t.table == collect(eq_p.speeds)
+        @test HyperCloudCore.kernel_view(k_t).table === k_t.table                 # (a kernel view keeps the array)
+        # a source that holds the equation: the stepper's term holds its form, with its own parameters
+        src = BlockSourceTerm(HeldRelaxation(eq_t))
+        ksrc = HyperCloudCore._kernel_source(src, Array)
+        @test ksrc.term.eq.table isa Vector && ksrc.params === src.params
+        @test HyperCloudCore._kernel_source(BlockSourceTerm(MeanRelaxation(0.5)), Array).term === MeanRelaxation(0.5)
+        function run(eq; backend = PolyesterBackend())
+            set_backend!(backend)
+            try
+                N  = 40
+                pg = block_pg_1d(N, 2)
+                bs = BlockState(eq, pg)
+                set_block_states!((x, b) -> State{2, Float64}(1 + 0.3 * sin(π * x[1] + b), 1 + 0.2 * cos(π * x[1] - b)), bs, pg)
+                ts = BlockTimeStepper(eq, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), RK2_SSP_Tableau(Float64))
+                advance!((t, d) -> ts(eq, pg, bs, t, d), 0.2, 0.3 * (2 / N) / 2.0)
+                return ts, copy(parent(bs.data)[1:(bs.nb * N)])
+            finally
+                set_backend!(PolyesterBackend())
+            end
+        end
+        ts_p, Y_p = run(eq_p)
+        ts_t, Y_t = run(eq_t)
+        @test ts_t.pde === eq_t && ts_t.kernel_pde.table isa Vector && ts_p.kernel_pde === eq_p
+        @test Y_t == Y_p                                                          # the same numbers, bit for bit
+        @test run(eq_t; backend = KABackend(HyperCloudCore.KA.CPU()))[2] ≈ Y_p atol = 1e-13
+        # the kernels read the table: with the speeds reversed in it (not in the host form) the gas moves the other way,
+        # exactly as the transport with the reversed speeds (the same bound)
+        _, Y_r = run(TabledTransport(eq_p; scale = -1.0))
+        _, Y_m = run(DiscreteTransport(Val(2), [(-v[1],) for v in speeds]))
+        @test Y_r == Y_m && Y_r != Y_p
+    end
+
     @testset "Boundary conditions per block (inflow Dirichlet, outflow) and the KernelAbstractions CPU backend" begin
         speeds = [(0.5,), (1.0,), (1.5,), (2.0,)]                                 # all to the right
         eq_f = DiscreteTransport(Val(4), speeds)

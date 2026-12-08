@@ -93,3 +93,6 @@ end
 struct ToStorage{AT} end
 Adapt.adapt_storage(::ToStorage{AT}, a::AbstractArray) where {AT} = isbits(a) ? a : adapt(AT, a)
 Adapt.adapt_structure(::ToStorage{AT}, g::Growable) where {AT} = Growable(adapt(AT, parent(g)))
+# (`KernelTables`, Backend.jl: only what a package gives tables changes; arrays and growable buffers stay what they are)
+Adapt.adapt_storage(::KernelTables, a::AbstractArray) = a
+Adapt.adapt_structure(::KernelTables, g::Growable) = g
