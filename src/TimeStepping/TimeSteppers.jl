@@ -210,7 +210,9 @@ Orders start at the interpolator's maximum consistency order. For each stage `i`
 3. Switch the grid geometry to `X_i`, then compute `K_E[i]` (and `K_X[i] = w`) for all interior
    particles.
 The final combination is checked the same way; the final positions are written back and a full
-neighbour search is run.
+neighbour search is run. The step is the one-part case of the step driver it shares with `BlockTimeStepper` (and a block
+state split over devices): one stage loop and MOOD fixed point over parts, the standard stepper's part launching its
+kernels over the particles (see the docs, "One step driver for both pipelines", for the features of the two pipelines).
 
 What MOOD checks at checkpoint `i`: for an explicit SSP tableau (SSP coefficient `C > 0`, see
 `ssp_coefficient`) the forward Euler substep `W_{i-1} = Y_{i-1} + (Δt/C) K_E[i-1]` of the canonical
@@ -269,17 +271,8 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD,
         explicit_sources::EST, implicit_sources::IST, tableau::IMEXButcherTableau{T}; kwargs...
     ) where {D, M, T, G, EST <: Tuple{Vararg{AbstractExplicitSourceTerm}}, IST <: Tuple{Vararg{AbstractImplicitSourceTerm}}}
-        s = num_stages(tableau)
         C = ssp_coefficient(tableau)                    # (of the tableau as given: the converted one below has an implicit part)
-        if !isempty(implicit_sources) && all(iszero, tableau.a) && all(iszero, tableau.b)   # no implicit part
-            @warn "Implicit source terms given with a purely explicit tableau: they are applied explicitly, with the " *
-                  "explicit weights of the tableau (no implicit solve)."
-            tableau = _explicit_implicit_part(tableau)
-        elseif !isempty(implicit_sources) && all(i -> iszero(tableau.a[i, i]), 1:s)
-            # e.g. a hand-made `a = 0`, `b ≠ 0`: kept as given, but no stage solves anything either
-            @warn "Implicit source terms given with a tableau whose implicit part has a zero diagonal: they are " *
-                  "evaluated explicitly, with the implicit weights of the tableau (no implicit solve)."
-        end
+        tableau = _implicit_sources_tableau(tableau, !isempty(implicit_sources), :standard)
         sb = StageBuffers(pde, div_interp, mood, tableau; ssp = C, kwargs...)
         new{D, M, T, typeof(pde), G, typeof(sb.mood), EST, IST, typeof(sb)}(pde, explicit_sources, implicit_sources, sb)
     end
@@ -309,6 +302,33 @@ function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bo
     uses_slot_buffers(sb.divergence_interpolator) && update_size!(sb.int_buffer, nc * M_neighbors)
     update_size!(sb.work, N, nb)
     return nothing
+end
+
+# The rule for implicit sources and a tableau without an implicit diagonal (every `a[i, i] = 0`), for both pipelines
+# (`pipeline`: `:standard` for the point sources of `GeneralRKTimeStepper`, `:block` for the block sources of
+# `BlockTimeStepper`); returns the tableau the stepper runs. Without implicit sources, or with an implicit diagonal, the
+# tableau is kept: the stages with `a[i, i] ≠ 0` solve the sources, the others evaluate them explicitly. Without an
+# implicit diagonal nothing would be solved:
+# - the standard stepper applies them explicitly, with a warning (a documented rule and a test): an explicit tableau
+#   (`a = 0`, `b = 0`) gets its explicit weights as the implicit part (`_explicit_implicit_part`, the explicit RK method
+#   applied to `F + S`), a tableau with an implicit part but a zero diagonal is kept and evaluates them with its implicit
+#   weights;
+# - the block stepper refuses the tableau (a test): its implicit sources are the stiff collision operators of
+#   discrete-velocity models, which an explicit stage cannot step at the time scale of the transport.
+function _implicit_sources_tableau(tableau::IMEXButcherTableau, has_implicit::Bool, pipeline::Symbol)
+    (has_implicit && all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau))) || return tableau
+    pipeline === :block &&
+        throw(ArgumentError("BlockTimeStepper: implicit block sources need an IMEX tableau with an implicit diagonal " *
+                            "(e.g. IMEX_ARS222_Tableau); explicit sources work with any tableau"))
+    if all(iszero, tableau.a) && all(iszero, tableau.b)     # no implicit part
+        @warn "Implicit source terms given with a purely explicit tableau: they are applied explicitly, with the " *
+              "explicit weights of the tableau (no implicit solve)."
+        return _explicit_implicit_part(tableau)
+    end
+    # e.g. a hand-made `a = 0`, `b ≠ 0`: kept as given, but no stage solves anything either
+    @warn "Implicit source terms given with a tableau whose implicit part has a zero diagonal: they are " *
+          "evaluated explicitly, with the implicit weights of the tableau (no implicit solve)."
+    return tableau
 end
 
 # An explicit tableau (`a = 0`, `b = 0`) has no implicit part to carry implicit sources. With the explicit
@@ -424,16 +444,378 @@ update_size!(ts::GeneralRKTimeStepper, N::Int, M_neighbors::Int, moving::Bool) =
 update_size!(ts::GeneralRKTimeStepper, N::Int, M_neighbors::Int) = update_size!(ts, N, M_neighbors, true)
 
 # =========================================================================
-# BUILDING BLOCKS
+# THE STEP OVER PARTS: one driver for the standard stepper, the block stepper and a block state split over devices
+#
+# A part is what the driver advances with one set of stage buffers: the standard stepper's grid and state
+# (`_StandardPart`, whose launches are `foreach_particle` over the particles), the block stepper's whole state
+# (`_OnePart`) or a device's share of a split one (`BlockPart`), whose launches run over the (particle, block) pairs
+# (`foreach_block`). An exchange object couples the parts of a split state where a phase reduces over all blocks of a
+# particle (`BlockDevices.jl`); one part has `_NoExchange`. The driver (`_step_parts!`, `_parts_form_candidate!`,
+# `_parts_checkpoint!`, `_parts_detect_and_drop!`) is the algorithm (see `GeneralRKTimeStepper`): the stage loop, the
+# MOOD fixed point with the dirty-mask expansion, the candidate (the stage or the Euler substep), the inadmissible count.
+# What differs between the pipelines is a hook per part type:
+#
+# | hook                        | standard (`_StandardPart`)                      | blocks (`_BlockStepPart`, BlockStepper.jl)             |
+# |:----------------------------|:------------------------------------------------|:-------------------------------------------------------|
+# | `_part_begin!`              | sizes, `_begin_step!`                           | checks, sizes, launch scratch, `_begin_step!`          |
+# | `_part_launch`, `_per`      | `foreach_particle`, per-particle arrays         | `foreach_block` over the blocks, `PerBlock` arrays     |
+# | `_parts_implicit!`          | point sources: one pass solving all of them     | block sources: per source the reduction, then the solve|
+# | `_parts_apply_bcs!`         | `apply_boundary_conditions!`                    | the block conditions, the kinetic walls' passes        |
+# | `_parts_rhs!`               | `compute_explicit_rhs!` (explicit point sources inside the flux pass) | frame velocities, the flux pass in chunks of blocks, the explicit block sources after it |
+# | `_part_flag_pass!`          | `_mood_flag_pass!`                              | `_launch_flag_pass!` (per block, gradients re-gathered)|
+# | `_cross_flags!`             | none                                            | the cross-block admissibility                          |
+# | `_parts_count_inadmissible` | PAD of the state                                | PAD of every block and across the blocks               |
+#
+# The feature rules of both pipelines are decided once: the content form (`_content_form`, from the mover the flux pass
+# sees), implicit sources with a tableau without an implicit diagonal (`_implicit_sources_tableau`), the implicit terms
+# of a stage only with implicit sources (`_parts_form_candidate!`, `_part_predictor!`), the substep, the stage geometry
+# and the step's end (`_part_substep!`, `_part_stage_geometry!`, `_part_end!`).
 # =========================================================================
+"A part of the step driver (see the comment above): what one set of stage buffers advances."
+abstract type _StepPart end
+"The exchange of a step over one part (the standard stepper, or a block stepper of a whole state): nothing to exchange."
+struct _NoExchange end
+"The standard stepper as the one part of the step driver: its grid (with the state `pg.rhos`) and its stepper."
+struct _StandardPart{PG <: ParticleGrid, TS <: GeneralRKTimeStepper} <: _StepPart
+    pg::PG
+    ts::TS
+end
+@inline _activate(::_StandardPart) = nothing
+# One part: no task, no device to make current
+@inline _foreach_part(f::F, parts::Tuple{_StepPart}) where {F} = (f(only(parts)); nothing)
+@inline _part_stages(pt::_StepPart) = pt.ts.stages
+@inline _part_work(pt::_StepPart) = _part_stages(pt).work
+# The stage array of checkpoint / stage `i` of a part (the final combination for `i == s + 1`)
+@inline _part_stage(pt::_StepPart, i::Int) = _stage_array(_part_stages(pt), i)
+# The state a part advances (copied into `rho_n` at the start of the step, out of `rho_cand` at its end)
+@inline _part_state(pt::_StandardPart) = pt.pg.rhos
+# The blocks of the stepper's state (the standard stepper: one, its state) and of a launch with per-particle scratch
+@inline _num_local(::GeneralRKTimeStepper) = 1
+@inline _launch_width(::GeneralRKTimeStepper, nb::Int) = 1
+@inline _has_implicit(ts::TimeStepper) = !isempty(ts.implicit_sources)
+@inline _zero_space(::_Stages{D, M, T}) where {D, M, T} = zero(Space{D, T})
+
+# The launch of a kernel body over the entries of a part: the standard stepper's particles (`foreach_particle`), a block
+# part's (particle, block) pairs (`foreach_block`, BlockStepper.jl). `_per(pt, x)` marks an array with one entry per
+# entry of the launch (`PerBlock` on a block part); a plain argument is per particle.
+@inline _per(::_StandardPart, x) = x
+_part_launch(body::F, pt::_StandardPart, args::Tuple) where {F} = foreach_particle(body, get_backend(), pt.pg.meta.N, args)
+
+# The step of the parts from `time` to `time + dt` (see `GeneralRKTimeStepper` for the algorithm): the stages with the
+# MOOD checkpoints, in lockstep over the parts
+function _step_parts!(ex, parts, eq, time::Real, dt::T) where {T}
+    _foreach_part(pt -> _part_begin!(pt, eq, time, dt), parts)
+    p1        = first(parts)
+    sb1       = _part_stages(p1)
+    s         = sb1.num_stages
+    bt        = sb1.tableau
+    moving    = _is_moving(p1.pg)
+    max_order = scheme_order(sb1.divergence_interpolator)
+    for i in 1:s
+        if i == 1
+            _parts_form_candidate!(ex, parts, eq, 1, dt, time)      # X_1 == x_n, the grid is already there
+        else
+            _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
+            moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
+        end
+        _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
+    end
+    _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
+    _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
+    _foreach_part(pt -> _part_end!(pt, eq, time, dt), parts)
+    return nothing
+end
+
+# Stage `i` of the parts (the final combination for `i == s + 1`): the predictor, the implicit sources (a stage with an
+# implicit diagonal solves them, the others evaluate them explicitly; nothing without implicit sources), the boundary
+# conditions. Positions are not applied to the grid here (`_part_stage_geometry!`). Returns the stage time.
+function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
+    p1       = first(parts)
+    sb1      = _part_stages(p1)
+    is_final = i > sb1.num_stages
+    t_i      = is_final ? time + dt : time + sb1.tableau.c_t[i] * dt
+    _foreach_part(pt -> _part_predictor!(pt, i, dt), parts)
+    if !is_final && _has_implicit(p1.ts)
+        a_ii = sb1.tableau.a[i, i]
+        _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, abs(a_ii) > T(1e-14))
+    end
+    _parts_apply_bcs!(ex, parts, eq, i, t_i)
+    return t_i
+end
+
+# The MOOD checkpoint `i` of the parts: forms the candidate of checkpoint `i` (`Y_i`, or the final state for
+# `i == s + 1`) and runs the stage-wise MOOD fixed point: with an explicit SSP tableau (and `mood_substeps`) it checks
+# the forward Euler substep `W_{i-1} = Y_{i-1} + (Δt/C) K_E[i-1]` against the neighbourhood of `Y_{i-1}`, otherwise the
+# candidate against that of the state of the step start `Uⁿ`. The grid geometry must still be that of stage `i-1`,
+# because `K_E[i-1]` is recomputed on the affected particles (of every block). Terminates because every iteration
+# strictly lowers at least one order; the orders are the same on every part.
+function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
+    p1       = first(parts)
+    sb1      = _part_stages(p1)
+    N        = p1.pg.meta.N
+    t_prev   = time + sb1.tableau.c_t[i - 1] * dt
+    reach    = order_reach(sb1.divergence_interpolator, sb1.mood.strategy)
+    cand_sub = _checks_substeps(sb1)
+    full = true
+    while true
+        _parts_form_candidate!(ex, parts, eq, i, dt, time)
+        cand_sub && _foreach_part(pt -> _part_substep!(pt, i, dt), parts)
+        if !_parts_detect_and_drop!(ex, parts, eq, i, full, dt)
+            # Accepted. Flagged particles at order 1 were un-flagged by the decrement: count those still inadmissible
+            # (on the first part's counter).
+            sb1.mood.criterion isa NoMOOD || (sb1.work.inadmissible[] += _parts_count_inadmissible(ex, parts, eq, i))
+            return nothing
+        end
+        _foreach_part(parts) do pt
+            work = _part_work(pt)
+            copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
+            expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
+        end
+        _parts_rhs!(ex, parts, eq, i - 1, t_prev, false)
+        full = false
+    end
+end
+
+# `detect_and_drop!` of the parts at checkpoint `i`: the scale of MOODk (over all blocks), the flag pass of every part
+# (the criterion and the admissibility), the cross-block admissibility, the flags of all parts (a particle is flagged if
+# any of its blocks is), one drop pass per part (the particle's order is shared by its blocks). Returns whether an order
+# changed.
+function _parts_detect_and_drop!(ex, parts, eq, i::Int, full::Bool, dt)
+    sb1 = _part_stages(first(parts))
+    sb1.mood.criterion isa NoMOOD && return false
+    N = first(parts).pg.meta.N
+    if _needs_scale(sb1.mood.criterion)
+        # the largest component over the blocks of every particle, before the flag passes
+        _foreach_part(pt -> _state_scales!(_part_work(pt), parent(_mood_reference(_part_stages(pt), i)), N, _num_local(pt.ts)), parts)
+        _exchange_max!(ex, pt -> parent(_part_work(pt).scale), N)
+    end
+    _foreach_part(parts) do pt
+        _mood_reset!(_part_work(pt), N)
+        _part_flag_pass!(pt, eq, i, full, dt)
+    end
+    _cross_flags!(ex, parts, eq, i, full, N)
+    _exchange_or!(ex, pt -> parent(_part_work(pt).triggered), N)
+    changed = false
+    for pt in parts
+        _activate(pt)
+        changed = _mood_drop_pass!(_part_stages(pt).mood, _part_work(pt), pt.pg)     # (the same on every part)
+    end
+    return changed
+end
+_exchange_max!(::_NoExchange, get::F, N::Int) where {F} = nothing
+_exchange_or!(::_NoExchange, get::F, N::Int) where {F} = nothing
+
+# -------------------------------------------------------------------------
+# The phases shared by the part types
+# -------------------------------------------------------------------------
+# The predictor of stage `i` (the final combination for `i == s + 1`) of a part (the positions and volumes of a moving
+# grid are per particle: on a block part every block's work-item writes the same value). Without implicit sources nothing
+# writes the stage buffers `K_I` (`_parts_form_candidate!`): their terms are left out. (Read as they were, an IMEX
+# tableau added whatever the buffers held, anything in pooled device memory, to every stage of the block pipeline; the
+# standard stepper used to write zeros into them in a pass of its own.)
+function _part_predictor!(pt::_StepPart, i::Int, dt)
+    sb, pg   = _part_stages(pt), pt.pg
+    s        = sb.num_stages
+    is_final = i > s
+    moving   = _is_moving(pg)
+    x_target = is_final ? sb.x_cand : sb.X_stages[i]
+    v_target = is_final ? sb.v_cand : sb.V_stages[i]
+    coef     = _stage_coefficients(sb.tableau, i, is_final ? s : i - 1, is_final, Val(length(sb.K_E_stages)))
+    _has_implicit(pt.ts) || (coef = (coef[1], map(zero, coef[2])))
+    per = x -> _per(pt, x)
+    # (boundary particles keep the state of the step start, `rho_n`: the stepper's copy, not the grid's state, so that the
+    # stage can be formed for any state array)
+    _part_launch(_stage_predictor!, pt,
+        (per(_stage_array(sb, i)), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, sb.K_E_stages), map(per, sb.K_I_stages),
+         (sb.K_X_stages, sb.K_V_stages, sb.V_stages), per(sb.rho_n), pg.core.is_boundary, coef, dt, moving, _content_form(pt.ts, pg),
+         zero(dt), _zero_space(sb)))
+    return nothing
+end
+
+# Kernel bodies of the stage assembly (see Backend.jl).
+# `content`: the stages carry the content V U of an interior particle (a Lagrangian frame tracking its volume rate): the
+# stage state is (V_n U_n + Δt Σ a_j V_j K_j) / V_i with the stage volumes V_j of the earlier stages and V_i of this one,
+# so that Σ V U is conserved exactly up to the pair defect of the fluxes (the point-value form, U with the volume term
+# −U div w and V evolved beside it, left a product-rule error of the two RK sequences at steep fronts).
+# The coefficients of stage `i` (the final combination for `is_final`) of the explicit and the implicit part, one per
+# stage, zero beyond the `n_prev` stages that enter: built on the host, so that the kernel indexes neither the tableau
+# nor the tuples of stage arrays with a run-time stage number (a run-time index into a tuple keeps it in local memory: the
+# predictor had a 1.7 KB stack per work-item and ran an order of magnitude below the memory bandwidth on a GPU)
+function _stage_coefficients(bt::IMEXButcherTableau{T}, i::Int, n_prev::Int, is_final::Bool, ::Val{S}) where {T, S}
+    return (ntuple(j -> j <= n_prev ? (is_final ? bt.b_t[j] : bt.a_t[i, j]) : zero(T), Val(S)),
+            ntuple(j -> j <= n_prev ? (is_final ? bt.b[j] : bt.a[i, j]) : zero(T), Val(S)))
+end
+
+@inline function _stage_predictor!(p, target, xv_target, U_n, xv_n, K_E, K_I, K_XVV, rhos, is_boundary, coef, dt, moving, content,
+                                   zero_T, zero_space)
+    x_target, v_target = xv_target          # positions and volumes move together (packed: 20 arguments at most)
+    x_n, v_n = xv_n
+    K_X, K_V, V_st = K_XVV
+    if is_boundary[p]
+        target[p] = rhos[p]
+        moving && (x_target[p] = x_n[p]; v_target[p] = v_n[p])
+        return nothing
+    end
+    X  = moving ? x_n[p] : zero_space
+    V0 = moving ? v_n[p] : zero_T
+    Y  = content ? V0 * U_n[p] : U_n[p]     # the content, or the point value
+    Y, X, V = _stage_sum(Y, X, V0, p, coef[1], coef[2], K_E, K_I, K_X, K_V, V_st, dt, moving, content, zero_T)
+    content && (V = _floor_volume(V, V0))
+    target[p] = content ? Y / V : Y
+    moving && (x_target[p] = X; v_target[p] = V)
+    return nothing
+end
+# The stage terms of `_stage_predictor!`, stage by stage through the tuples (static positions: `first`/`tail`), in the
+# order of the stages; a zero coefficient adds nothing
+@inline _stage_sum(Y, X, V, p, ::Tuple{}, ::Tuple{}, K_E, K_I, K_X, K_V, V_st, dt, moving, content, zero_T) = (Y, X, V)
+@inline function _stage_sum(Y, X, V, p, ats::Tuple, as::Tuple, K_E, K_I, K_X, K_V, V_st, dt, moving, content, zero_T)
+    a_t, a = first(ats), first(as)
+    Vj = content ? (@inbounds first(V_st)[p]) : one(zero_T)
+    if a_t != zero_T
+        Y += (dt * a_t * Vj) * (@inbounds first(K_E)[p])
+        moving && (X += (dt * a_t) * (@inbounds first(K_X)[p]); V += (dt * a_t) * (@inbounds first(K_V)[p]))
+    end
+    a != zero_T && (Y += (dt * a * Vj) * (@inbounds first(K_I)[p]))
+    return _stage_sum(Y, X, V, p, Base.tail(ats), Base.tail(as), _tail(K_E), _tail(K_I), _tail(K_X), _tail(K_V), _tail(V_st), dt,
+                      moving, content, zero_T)
+end
+@inline _tail(t::Tuple) = Base.tail(t)
+@inline _tail(::Tuple{}) = ()
+# A stage volume below a tenth of the step's start is a collapsing pair (Δt div w < −0.9 is far beyond any resolved
+# compression under the CFL condition): floored, so that the content stays a finite point value (the point-value form's
+# U (1 − Δt div w) is bounded too); the cloud-quality warning reports such clouds
+@inline _floor_volume(V, V0) = max(V, oftype(V, 0.1) * V0)
+
+# The stages carry the content `V U` (the content form) when the flux pass runs the conservative Lagrangian frame: a
+# Lagrangian mover with a scheme that adds the volume term (MUSCL, `_conservative_ale`); the volumes become the grid's at
+# the end of the step. One rule for both pipelines, through the mover the flux pass sees (`_flux_mover`): the grid's for
+# the standard stepper; the block stepper's flux pass sees the frame velocities reduced before it (`_BlockMover`, the
+# frozen-velocity ALE frame: a block cannot give the frame velocity of every interface state), so blocks never run in
+# content form.
+@inline _content_form(sb::StageBuffers, mover) =
+    !(mover isa NoGridMover) && _conservative_ale(sb.divergence_interpolator) && _lagrangian_type(mover)
+@inline _content_form(ts::TimeStepper, pg::ParticleGrid) = _content_form(ts.stages, _flux_mover(ts, pg))
+@inline _flux_mover(::GeneralRKTimeStepper, pg::ParticleGrid) = pg.mover
+
+"""
+    keeps_own_volumes(ts, pg) -> Bool
+
+Whether the time stepper `ts` keeps the volumes of the cloud `pg` between its steps (the content form of the
+Lagrangian movers with MUSCL: the volumes are integrated from the scheme's own volume rate) instead of re-estimating
+them after every step. The particle management needs to know: `adapt_particles!(pg, ad, order; own_volumes =
+keeps_own_volumes(ts, pg))`.
+"""
+keeps_own_volumes(ts::GeneralRKTimeStepper, pg::ParticleGrid) = _content_form(ts, pg)
+keeps_own_volumes(ts, pg::ParticleGrid) = false
+
+# The forward Euler substep `W_{i-1} = Y_{i-1} + (Δt/C) K_E[i-1]` that MOOD checks at checkpoint `i` (into `rho_sub`;
+# interior particles, boundary particles keep `Y_{i-1}`, they are not checked). Implicit sources reach an SSP (explicit)
+# tableau only as explicitly applied sources: their `K_I` is part of the right-hand side.
+function _part_substep!(pt::_StepPart, i::Int, dt)
+    sb  = _part_stages(pt)
+    per = x -> _per(pt, x)
+    _part_launch(_substep_body!, pt,
+        (per(sb.rho_sub), per(sb.Y_stages[i - 1]), per(sb.K_E_stages[i - 1]), per(sb.K_I_stages[i - 1]), (sb.K_V_stages[i - 1], sb.V_stages[i - 1]),
+         pt.pg.core.is_boundary, sb.substep_ratio * dt, _has_implicit(pt.ts), _content_form(pt.ts, pt.pg)))
+    return nothing
+end
+
+# In content form the Euler substep is (V Y + h V K) / (V + h K_V): the compression of the substep included
+@inline function _substep_body!(p, W, Y, K, KI, KVV, is_boundary, h, with_KI, content)
+    @inbounds if is_boundary[p]
+        W[p] = Y[p]
+    else
+        dU = with_KI ? K[p] + KI[p] : K[p]
+        if content
+            K_V, V = KVV
+            W[p] = (V[p] * Y[p] + h * V[p] * dU) / _floor_volume(V[p] + h * K_V[p], V[p])
+        else
+            W[p] = Y[p] + h * dU
+        end
+    end
+    return nothing
+end
+
+# Switch the grid to the geometry of stage `i` (frozen topology or full search); the ghosts of moving pieces are placed at
+# the stage time first (`X_i` holds their positions of the step start). A neighbour search per stage resizes the
+# interaction buffer for the slots of the blocks of a launch (sized only at the step's start, a cloud whose
+# neighbourhoods grew within the step made the last slots of a launch run past the buffer).
+function _part_stage_geometry!(pt::_StepPart, i::Int, t_n, t_i)
+    sb, pg = _part_stages(pt), pt.pg
+    X = sb.X_stages[i]
+    place_ghosts!(pg, X, t_n, t_i)
+    set_positions!(pg, X, sb.full_search_per_stage)
+    sb.full_search_per_stage && uses_slot_buffers(sb.divergence_interpolator) &&
+        update_size!(sb.int_buffer, _launch_width(pt.ts, _num_local(pt.ts)) * length(pg.neighbor.indices))
+    return nothing
+end
+
+# The end of the step of a part: the state copied out, the warning about inadmissible candidates, the positions (and the
+# volumes) of a moving grid
+function _part_end!(pt::_StepPart, eq, time, dt)
+    sb, pg = _part_stages(pt), pt.pg
+    copyto!(_part_state(pt), 1, parent(sb.rho_cand), 1, _num_local(pt.ts) * pg.meta.N)
+    _warn_inadmissible!(sb.work, time, dt)
+    _is_moving(pg) && _end_moving_step!(sb, pg, time, dt, _content_form(pt.ts, pg))
+    return nothing
+end
+
+# Every implicit term of the candidate of checkpoint `i`, for the diagnostics and the criteria that ask for them
+# (`_needs_implicit_parts`: the tolerance of `MOODk`, the transport part of `BeforeImplicit`): `(K_j, c_j)` over the
+# stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
+# sources applied explicitly): `h` for the stage it starts from. (Point values: in the content form of a moving grid the
+# terms carry the stage volumes, which this ignores.)
+function _mood_implicit_parts(ts::_Stages{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
+    ((_needs_implicit_parts(ts.mood.criterion) || ts.work.diagnostics !== nothing) && with_implicit) || return nothing
+    s, bt = ts.num_stages, ts.tableau
+    S  = Val(length(ts.K_I_stages))
+    cs = _checks_substeps(ts) ? ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S) :
+         i <= s               ? ntuple(j -> j <= i ? T(dt * bt.a[i, j]) : zero(T), S) :
+                                ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
+    return (ts.K_I_stages, cs)
+end
+
+# The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or
+# else at most the step (the stage candidates against `Uⁿ`)
+@inline _mood_check_step(ts::_Stages, dt) = _checks_substeps(ts) ? dt * ts.substep_ratio : dt
+# MOOD checks the Euler substeps (an SSP tableau, a criterion that flags anything)
+@inline _checks_substeps(ts::_Stages) = ts.substep_ratio > zero(ts.substep_ratio) && !(ts.mood.criterion isa NoMOOD)
+# The reference of a MOOD check at checkpoint `i` (the bounds of the DMP, the ranges of the plateau test): the state an
+# Euler substep starts from, `Y_{i-1}`, or else the state of the step start `Uⁿ` (see the stepper's docstring); and the
+# candidate it checks, the substep or the stage state (the final combination for `i == s + 1`)
+@inline _mood_reference(sb::_Stages, i::Int) = _checks_substeps(sb) ? sb.Y_stages[i - 1] : sb.rho_n
+@inline _mood_candidate(sb::_Stages, i::Int) = _checks_substeps(sb) ? sb.rho_sub : _stage_array(sb, i)
+
+# -------------------------------------------------------------------------
+# The hooks of the standard stepper (`_StandardPart`)
+# -------------------------------------------------------------------------
+function _part_begin!(pt::_StandardPart, eq, time, dt)
+    ts, pg = pt.ts, pt.pg
+    N      = pg.meta.N
+    moving = _is_moving(pg)
+    update_size!(ts, N, length(pg.neighbor.indices), moving)
+    update_size!(ts.divergence_interpolator, N)    # once per step; gradients persist across checkpoints
+    _begin_step!(ts.stages, pg, pg.rhos, N, moving)
+    return nothing
+end
+
+# The right-hand side of stage `i`: the scheme's pre-pass and the flux pass with the explicit point sources (all interior
+# particles, or the dirty ones of a MOOD re-form)
+function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, full::Bool)
+    pt = only(parts)
+    ts = pt.ts
+    compute_explicit_rhs!(ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
+    return nothing
+end
 
 """
     compute_explicit_rhs!(ts, eq, pg, K_E, K_X, K_V, V_k, Y, t, full)
 
-Scheme pre-pass (cached gradients) and flux pass at the CURRENT grid geometry:
-`K_E = -div(F − w ρ) + S_expl` (the PDE wrapped in the moving frame, `_moving_frame`), `K_X = w` when the grid
-moves, and `K_V = V div w` (the volume rate the Lagrangian frame writes for the stage volumes `V_k`). The passes
-read neighbour states straight from `Y`.
+The right-hand side of the standard stepper `ts` (the hook `_parts_rhs!` of its part, on the arrays of a stage): the
+scheme's pre-pass (cached gradients) and the flux pass at the CURRENT grid geometry:
+`K_E = -div(F − w ρ) + S_expl` (the PDE wrapped in the moving frame, `_moving_frame`; the explicit point sources added
+in the flux pass), `K_X = w` when the grid moves, and `K_V = V div w` (the volume rate the Lagrangian frame writes for
+the stage volumes `V_k`). The passes read neighbour states straight from `Y`.
 `full = true` covers all interior particles; otherwise gradients are recomputed on `work.changed`
 and fluxes on `work.dirty`. (The block pipeline runs the same kernel bodies over its blocks, `_launch_flux!`.)
 """
@@ -502,119 +884,23 @@ end
     return nothing
 end
 
-"""
-    form_candidate!(ts, eq, pg, i, dt, time) -> (target, t_i)
-
-For `i ≤ s`: builds `Y_i` (explicit predictor, implicit diagonal solve, `K_I[i]`, BCs) and `X_i`.
-For `i == s + 1`: builds the final state into `rho_cand` / `x_cand` (BCs applied).
-Positions are NOT applied to the grid here; see `set_positions!`.
-"""
-function form_candidate!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt::T, time::Real) where {D, M, T}
-    N        = pg.meta.N
-    s        = ts.num_stages
-    bt       = ts.tableau
-    moving   = _is_moving(pg)
-    backend  = get_backend()
-
-    is_final = i > s
-    target   = _stage_array(ts, i)
-    x_target = is_final ? ts.x_cand   : ts.X_stages[i]
-    v_target = is_final ? ts.v_cand   : ts.V_stages[i]
-    t_i      = is_final ? time + dt : time + bt.c_t[i] * dt
-    n_prev   = is_final ? s : i - 1
-
-    # (boundary particles keep the state of the step start, `rho_n`: the stepper's copy, not `pg.rhos`, so that the
-    # stage can be formed for any state array)
-    foreach_particle(_stage_predictor!, backend, N,
-        (target, (x_target, v_target), ts.rho_n, (ts.x_n, ts.v_n), ts.K_E_stages, ts.K_I_stages, (ts.K_X_stages, ts.K_V_stages, ts.V_stages),
-         ts.rho_n, pg.core.is_boundary, _stage_coefficients(bt, i, n_prev, is_final, Val(length(ts.K_E_stages))), dt, moving, _content_form(ts, pg), zero(T),
-         zero(Space{D, T})))
-
-    if !is_final
-        a_ii = bt.a[i, i]
-        if abs(a_ii) > T(1e-14)
-            # solve and its right-hand side in one pass: S(U_out) = (U_out - U_in) / (dt a_ii)
-            foreach_particle(_stage_implicit_step!, backend, N,
-                (target, ts.K_I_stages[i], pg.core.is_boundary, ts.implicit_sources, dt * a_ii, inv(dt * a_ii), pg, t_i, zero(State{M, T})))
-        else
-            foreach_particle(_stage_implicit_rhs!, backend, N,
-                (ts.K_I_stages[i], target, pg.core.is_boundary, ts.implicit_sources, pg, t_i, zero(State{M, T})))
-        end
+# The implicit point sources of stage `i` in one pass over the particles: with an implicit diagonal (`implicit`) the
+# solve and its right-hand side, else their explicit evaluation into `K_I[i]`
+function _parts_implicit!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, dt, a_ii, implicit::Bool)
+    pt     = only(parts)
+    ts, pg = pt.ts, pt.pg
+    target = _part_stage(pt, i)
+    zs     = zero(eltype(parent(target)))
+    if implicit
+        # solve and its right-hand side in one pass: S(U_out) = (U_out - U_in) / (dt a_ii)
+        foreach_particle(_stage_implicit_step!, get_backend(), pg.meta.N,
+            (target, ts.K_I_stages[i], pg.core.is_boundary, ts.implicit_sources, dt * a_ii, inv(dt * a_ii), pg, t_i, zs))
+    else
+        foreach_particle(_stage_implicit_rhs!, get_backend(), pg.meta.N,
+            (ts.K_I_stages[i], target, pg.core.is_boundary, ts.implicit_sources, pg, t_i, zs))
     end
-
-    apply_boundary_conditions!(pg, parent(target), ts, eq, t_i, parent(ts.rho_n))
-    return target, t_i
-end
-
-# Kernel bodies of the stage assembly (see Backend.jl).
-# `content`: the stages carry the content V U of an interior particle (a Lagrangian frame tracking its volume rate): the
-# stage state is (V_n U_n + Δt Σ a_j V_j K_j) / V_i with the stage volumes V_j of the earlier stages and V_i of this one,
-# so that Σ V U is conserved exactly up to the pair defect of the fluxes (the point-value form, U with the volume term
-# −U div w and V evolved beside it, left a product-rule error of the two RK sequences at steep fronts).
-# The coefficients of stage `i` (the final combination for `is_final`) of the explicit and the implicit part, one per
-# stage, zero beyond the `n_prev` stages that enter: built on the host, so that the kernel indexes neither the tableau
-# nor the tuples of stage arrays with a run-time stage number (a run-time index into a tuple keeps it in local memory: the
-# predictor had a 1.7 KB stack per work-item and ran an order of magnitude below the memory bandwidth on a GPU)
-function _stage_coefficients(bt::IMEXButcherTableau{T}, i::Int, n_prev::Int, is_final::Bool, ::Val{S}) where {T, S}
-    return (ntuple(j -> j <= n_prev ? (is_final ? bt.b_t[j] : bt.a_t[i, j]) : zero(T), Val(S)),
-            ntuple(j -> j <= n_prev ? (is_final ? bt.b[j] : bt.a[i, j]) : zero(T), Val(S)))
-end
-
-@inline function _stage_predictor!(p, target, xv_target, U_n, xv_n, K_E, K_I, K_XVV, rhos, is_boundary, coef, dt, moving, content,
-                                   zero_T, zero_space)
-    x_target, v_target = xv_target          # positions and volumes move together (packed: 20 arguments at most)
-    x_n, v_n = xv_n
-    K_X, K_V, V_st = K_XVV
-    if is_boundary[p]
-        target[p] = rhos[p]
-        moving && (x_target[p] = x_n[p]; v_target[p] = v_n[p])
-        return nothing
-    end
-    X  = moving ? x_n[p] : zero_space
-    V0 = moving ? v_n[p] : zero_T
-    Y  = content ? V0 * U_n[p] : U_n[p]     # the content, or the point value
-    Y, X, V = _stage_sum(Y, X, V0, p, coef[1], coef[2], K_E, K_I, K_X, K_V, V_st, dt, moving, content, zero_T)
-    content && (V = _floor_volume(V, V0))
-    target[p] = content ? Y / V : Y
-    moving && (x_target[p] = X; v_target[p] = V)
     return nothing
 end
-# The stage terms of `_stage_predictor!`, stage by stage through the tuples (static positions: `first`/`tail`), in the
-# order of the stages; a zero coefficient adds nothing
-@inline _stage_sum(Y, X, V, p, ::Tuple{}, ::Tuple{}, K_E, K_I, K_X, K_V, V_st, dt, moving, content, zero_T) = (Y, X, V)
-@inline function _stage_sum(Y, X, V, p, ats::Tuple, as::Tuple, K_E, K_I, K_X, K_V, V_st, dt, moving, content, zero_T)
-    a_t, a = first(ats), first(as)
-    Vj = content ? (@inbounds first(V_st)[p]) : one(zero_T)
-    if a_t != zero_T
-        Y += (dt * a_t * Vj) * (@inbounds first(K_E)[p])
-        moving && (X += (dt * a_t) * (@inbounds first(K_X)[p]); V += (dt * a_t) * (@inbounds first(K_V)[p]))
-    end
-    a != zero_T && (Y += (dt * a * Vj) * (@inbounds first(K_I)[p]))
-    return _stage_sum(Y, X, V, p, Base.tail(ats), Base.tail(as), _tail(K_E), _tail(K_I), _tail(K_X), _tail(K_V), _tail(V_st), dt,
-                      moving, content, zero_T)
-end
-@inline _tail(t::Tuple) = Base.tail(t)
-@inline _tail(::Tuple{}) = ()
-# A stage volume below a tenth of the step's start is a collapsing pair (Δt div w < −0.9 is far beyond any resolved
-# compression under the CFL condition): floored, so that the content stays a finite point value (the point-value form's
-# U (1 − Δt div w) is bounded too); the cloud-quality warning reports such clouds
-@inline _floor_volume(V, V0) = max(V, oftype(V, 0.1) * V0)
-
-# The stepper runs in content form on a moving interior cloud whose frame tracks the volume rate (the Lagrangian movers
-# with the MUSCL scheme); its volumes become the grid's at the end of the step
-@inline _content_form(ts::GeneralRKTimeStepper, pg::ParticleGrid) =
-    !(pg.mover isa NoGridMover) && _conservative_ale(ts.divergence_interpolator) && _lagrangian_type(pg.mover)
-
-"""
-    keeps_own_volumes(ts, pg) -> Bool
-
-Whether the time stepper `ts` keeps the volumes of the cloud `pg` between its steps (the content form of the
-Lagrangian movers with MUSCL: the volumes are integrated from the scheme's own volume rate) instead of re-estimating
-them after every step. The particle management needs to know: `adapt_particles!(pg, ad, order; own_volumes =
-keeps_own_volumes(ts, pg))`.
-"""
-keeps_own_volumes(ts::GeneralRKTimeStepper, pg::ParticleGrid) = _content_form(ts, pg)
-keeps_own_volumes(ts, pg::ParticleGrid) = false
 
 # Implicit stage with a diagonal entry: the solve U_out - dt a_ii S(U_out) = U_in and its right-hand side
 # S(U_out) = (U_out - U_in) / (dt a_ii), which spares the second evaluation of the source (for the BGK
@@ -639,41 +925,25 @@ end
     return nothing
 end
 
-"""
-    mood_checkpoint!(ts, eq, pg, i, dt, time)
+# The boundary conditions of the stage array `i`, with the state of the step start as the reference
+function _parts_apply_bcs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t)
+    pt = only(parts)
+    apply_boundary_conditions!(pt.pg, parent(_part_stage(pt, i)), pt.ts, eq, t, parent(pt.ts.rho_n))
+    return nothing
+end
 
-Forms the candidate for checkpoint `i` (`Y_i`, or the final state for `i == s+1`) and runs the
-stage-wise MOOD fixed point: with an explicit SSP tableau (and `mood_substeps`) it checks the forward Euler
-substep `W_{i-1} = Y_{i-1} + (Δt/C) K_E[i-1]` against the neighbourhood of `Y_{i-1}`, otherwise the candidate
-against that of the state of the step start `Uⁿ`. The grid geometry must still be that of stage
-`i-1` when this is called, because `K_E[i-1]` is recomputed here. Terminates because every
-iteration strictly lowers at least one order.
-"""
-function mood_checkpoint!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt::T, time::Real) where {D, M, T}
-    interp = ts.divergence_interpolator
-    work   = ts.work
-    N      = pg.meta.N
-    Y_prev = ts.Y_stages[i - 1]
-    t_prev = time + ts.tableau.c_t[i - 1] * dt
-    reach  = order_reach(interp, ts.mood.strategy)
-    ref    = _mood_reference(ts, Y_prev)
-
-    full = true
-    while true
-        target, _ = form_candidate!(ts, eq, pg, i, dt, time)
-        cand = _checks_substeps(ts) ? form_substep!(ts, pg, i, dt) : target
-        if !detect_and_drop!(ts.mood, work, interp, pg, ref, cand, full; eq = eq, dt = _mood_check_step(ts, dt),
-                             parts = _mood_implicit_parts(ts, i, dt, !isempty(ts.implicit_sources)))
-            # Accepted. Flagged particles at order 1 were un-flagged by the decrement: count those still inadmissible.
-            ts.mood.criterion isa NoMOOD || (work.inadmissible[] += _count_inadmissible(eq, pg, cand, parent(work.scratch)))
-            return nothing
-        end
-
-        copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
-        expand_mask!(parent(work.dirty), parent(work.scratch), pg, reach)
-        compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[i - 1], ts.K_X_stages[i - 1], ts.K_V_stages[i - 1], ts.V_stages[i - 1], Y_prev, t_prev, false)
-        full = false
-    end
+# The flag pass of the criterion at checkpoint `i` (into `work.triggered`)
+function _part_flag_pass!(pt::_StandardPart, eq, i::Int, full::Bool, dt)
+    ts = pt.ts
+    _mood_flag_pass!(ts.mood, ts.work, ts.divergence_interpolator, pt.pg, _mood_reference(ts, i), _mood_candidate(ts, i), full, eq,
+                     _mood_check_step(ts, dt); parts = _mood_implicit_parts(ts, i, dt, _has_implicit(ts)))
+    return nothing
+end
+# (the PAD of the flag pass checks the whole state: nothing across blocks)
+_cross_flags!(::_NoExchange, ::Tuple{_StandardPart}, eq, i::Int, full::Bool, N::Int) = nothing
+function _parts_count_inadmissible(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int)
+    pt = only(parts)
+    return _count_inadmissible(eq, pt.pg, _mood_candidate(pt.ts, i), parent(pt.ts.work.scratch))
 end
 
 # Interior particles whose state is not admissible: one kernel pass into the free MOOD scratch mask and a `count`
@@ -689,111 +959,20 @@ end
     return nothing
 end
 
-# Every implicit term of the candidate of checkpoint `i`, for the diagnostics and the criteria that ask for them
-# (`_needs_implicit_parts`: the tolerance of `MOODk`, the transport part of `BeforeImplicit`): `(K_j, c_j)` over the
-# stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
-# sources applied explicitly): `h` for the stage it starts from. (Point values: in the content form of a moving grid the
-# terms carry the stage volumes, which this ignores.)
-function _mood_implicit_parts(ts::_Stages{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
-    ((_needs_implicit_parts(ts.mood.criterion) || ts.work.diagnostics !== nothing) && with_implicit) || return nothing
-    s, bt = ts.num_stages, ts.tableau
-    S  = Val(length(ts.K_I_stages))
-    cs = _checks_substeps(ts) ? ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S) :
-         i <= s               ? ntuple(j -> j <= i ? T(dt * bt.a[i, j]) : zero(T), S) :
-                                ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
-    return (ts.K_I_stages, cs)
-end
-
-# The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or
-# else at most the step (the stage candidates against `Uⁿ`)
-@inline _mood_check_step(ts::_Stages, dt) = _checks_substeps(ts) ? dt * ts.substep_ratio : dt
-# MOOD checks the Euler substeps (an SSP tableau, a criterion that flags anything)
-@inline _checks_substeps(ts::_Stages) = ts.substep_ratio > zero(ts.substep_ratio) && !(ts.mood.criterion isa NoMOOD)
-# The reference of a MOOD check (the bounds of the DMP, the ranges of the plateau test): the state an Euler substep starts
-# from, `Y_{i-1}`, or else the state of the step start `Uⁿ` (see the stepper's docstring)
-@inline _mood_reference(ts::_Stages, Y_prev) = _checks_substeps(ts) ? Y_prev : ts.rho_n
-
-"""
-    form_substep!(ts, pg, i, dt) -> rho_sub
-
-The forward Euler substep `W_{i-1} = Y_{i-1} + (Δt/C) K_E[i-1]` that MOOD checks at checkpoint `i` (interior
-particles; boundary particles keep `Y_{i-1}`, they are not checked).
-"""
-function form_substep!(ts::GeneralRKTimeStepper{D, M, T}, pg, i::Int, dt::T) where {D, M, T}
-    # Implicit sources reach an SSP (explicit) tableau only as explicitly applied sources: their K_I is part of the RHS.
-    with_KI = !isempty(ts.implicit_sources)
-    foreach_particle(_substep_body!, get_backend(), pg.meta.N,
-        (ts.rho_sub, ts.Y_stages[i - 1], ts.K_E_stages[i - 1], ts.K_I_stages[i - 1], (ts.K_V_stages[i - 1], ts.V_stages[i - 1]),
-         pg.core.is_boundary, ts.substep_ratio * dt, with_KI, _content_form(ts, pg)))
-    return ts.rho_sub
-end
-
-# In content form the Euler substep is (V Y + h V K) / (V + h K_V): the compression of the substep included
-@inline function _substep_body!(p, W, Y, K, KI, KVV, is_boundary, h, with_KI, content)
-    @inbounds if is_boundary[p]
-        W[p] = Y[p]
-    else
-        dU = with_KI ? K[p] + KI[p] : K[p]
-        if content
-            K_V, V = KVV
-            W[p] = (V[p] * Y[p] + h * V[p] * dU) / _floor_volume(V[p] + h * K_V[p], V[p])
-        else
-            W[p] = Y[p] + h * dU
-        end
-    end
-    return nothing
-end
-
-# Switch the grid to stage geometry X (frozen topology or full search); the ghosts of moving pieces are placed at
-# the stage time first (X holds their positions of the step start)
-function _apply_stage_geometry!(ts::_Stages, pg, X, t_n, t_i)
-    place_ghosts!(pg, X, t_n, t_i)
-    set_positions!(pg, X, ts.full_search_per_stage)
-    ts.full_search_per_stage && uses_slot_buffers(ts.divergence_interpolator) && update_size!(ts.int_buffer, length(pg.neighbor.indices))
-    return nothing
-end
-
 # =========================================================================
 # TIME STEP
 # =========================================================================
 
 function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid, time::Real, dt::T) where {D, M, T}
-    moving = _is_moving(pg)
-    U      = pg.rhos
-    has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), scheme_order(ts.divergence_interpolator))
+    max_order = scheme_order(ts.divergence_interpolator)
+    has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), max_order)
     # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step
     # are then a function of time, like those of the pieces with a prescribed motion)
     has_free_bodies(pg.geometry) &&
-        advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, U, eq)))
-    N      = pg.meta.N
-    s      = ts.num_stages
-    interp = ts.divergence_interpolator
-
-    update_size!(ts, N, length(pg.neighbor.indices), moving)
-    update_size!(interp, N)                       # once per step; gradients persist across checkpoints
-    _begin_step!(ts.stages, pg, U, N, moving)
-    max_order = scheme_order(interp)
-
-    for i in 1:s
-        if i == 1
-            form_candidate!(ts, eq, pg, 1, dt, time)      # X_1 == x_n, grid already there
-        else
-            mood_checkpoint!(ts, eq, pg, i, dt, time)      # uses geometry of stage i-1
-            moving && _apply_stage_geometry!(ts, pg, ts.X_stages[i], time, time + ts.tableau.c_t[i] * dt)
-        end
-        compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i],
-                              time + ts.tableau.c_t[i] * dt, true)
-    end
-
-    mood_checkpoint!(ts, eq, pg, s + 1, dt, time)          # uses geometry of stage s
-    _step_diagnostics!(ts.work.diagnostics, ts.mood, ts.work, pg, max_order)
-    copyto!(U, 1, parent(ts.rho_cand), 1, N)
-    _warn_inadmissible!(ts.work, time, dt)
-
-    if moving
-        _end_moving_step!(ts.stages, pg, time, dt, _content_form(ts, pg))
-        has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
-    end
+        advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, pg.rhos, eq)))
+    # the step of the one part, the stepper's grid and state
+    _step_parts!(_NoExchange(), (_StandardPart(pg, ts),), eq, time, dt)
+    has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
     return nothing
 end
 

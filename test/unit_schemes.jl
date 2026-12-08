@@ -280,7 +280,8 @@ end
     interp3 = MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux())
     for (tab, substeps) in ((RK3_SSP_Tableau(Float64), true), (IMEX_ARS233_Tableau(Float64), false), (RK4_Classical_Tableau(Float64), false))
         ts = GeneralRKTimeStepper(eq, interp3, MOOD(EPD1(), MOODu1(1e-6)), tab)
-        @test HyperCloudCore._mood_reference(ts, ts.Y_stages[1]) === (substeps ? ts.Y_stages[1] : ts.rho_n)
+        @test HyperCloudCore._mood_reference(ts, 2) === (substeps ? ts.Y_stages[1] : ts.rho_n)
+        @test HyperCloudCore._mood_candidate(ts, 2) === (substeps ? ts.rho_sub : ts.Y_stages[2])
     end
 end
 
@@ -353,7 +354,8 @@ end
     @test all(j -> isapprox(pg.rhos[j][1], 1 + z + z^2 / 2 + z^3 / 6; rtol = 1e-13), interior_indices(pg))
     # The Euler substep MOOD would check includes the source (not sized here: no MOOD criterion)
     HyperCloudCore.ensure_capacity!(ts.rho_sub, pg.meta.N)
-    W = HyperCloudCore.form_substep!(ts, pg, 2, dt)
+    HyperCloudCore._part_substep!(HyperCloudCore._StandardPart(pg, ts), 2, dt)
+    W = ts.rho_sub
     Y, KE, KI = ts.Y_stages[1], ts.K_E_stages[1], ts.K_I_stages[1]
     @test all(j -> W[j] ≈ Y[j] + dt * (KE[j] + KI[j]) && KI[j][1] ≈ -src.λ * Y[j][1], interior_indices(pg))
 end

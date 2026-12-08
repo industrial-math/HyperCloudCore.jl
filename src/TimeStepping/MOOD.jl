@@ -853,12 +853,14 @@ function detect_and_drop!(
     rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool; eq = nothing, dt = nothing, parts = nothing
 ) where {D, M, T}
     mood.criterion isa NoMOOD && return false
+    _needs_scale(mood.criterion) && _state_scales!(work, rho_prev, pg.meta.N, 1)
     _mood_reset!(work, pg.meta.N)
     _mood_flag_pass!(mood, work, interp, pg, rho_prev, rho_cand, full, eq, dt; parts = parts)
     return _mood_drop_pass!(mood, work, pg)
 end
 
-# The passes of `detect_and_drop!` on their own (the block pipeline runs the flag pass once per block, then one drop pass)
+# The passes of `detect_and_drop!` on their own (the step driver runs them over its parts, `_parts_detect_and_drop!`: the
+# block pipeline's flag pass per block, the cross-block check, then one drop pass)
 function _mood_reset!(work::MOODWork, N::Int)
     fill!(view(parent(work.triggered), 1:N), false)
     fill!(view(parent(work.changed), 1:N), false)
@@ -867,11 +869,11 @@ end
 
 # 1. Candidate check (per-particle writes only, accumulating into `triggered`); `_check_aux` (MOODCriteria.jl): the global
 #    range of the plateau test of MOODu2, the tolerance data of MOODu3 (`_mood_aux`), the scales of MOODk
-#    (`_kinetic_aux`), the implicit terms of the candidate for MOODk and `BeforeImplicit` (`parts`)
+#    (`_kinetic_aux`, from `work.scale`, which `_state_scales!` fills before), the implicit terms of the candidate for
+#    MOODk and `BeforeImplicit` (`parts`)
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
                           rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; parts = nothing)
     N = pg.meta.N
-    _needs_scale(mood.criterion) && _state_scales!(work, rho_prev, N, 1)
     range = _check_aux(mood.criterion, work, rho_prev, pg, dt, parts)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),

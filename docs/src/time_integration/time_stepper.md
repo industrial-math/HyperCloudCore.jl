@@ -37,7 +37,7 @@ GeneralRKTimeStepper(pde, interp, mood, explicit::Tuple, implicit::Tuple, tablea
 
 - `interp` is a `DivergenceInterpolator`, and `mood` a `MOOD` object; `MOOD()` disables order reduction.
 - `tableau` is an `IMEXButcherTableau`; every built-in explicit tableau already returns one (see [Butcher Tableaus](@ref)).
-- A mixed `sources` tuple is split into `AbstractExplicitSourceTerm`s and `AbstractImplicitSourceTerm`s. Implicit sources with a purely explicit tableau ($A = 0$, $b = 0$) are applied explicitly: the stepper copies the explicit weights into the implicit part, so $K_I^{(k)} = S(Y_k)$ is evaluated without a solve and weighted like the flux divergence (the explicit method applied to $F + S$; the MOOD substeps of an SSP tableau include it). The constructor warns, since a stiff source then restricts the time step; with an active MOOD criterion the Euler substeps of a stiff source ($\lambda \Delta t / C \gtrsim 1$) fail everywhere and drop the whole cloud to order 1, which lowering spatial orders cannot fix. A tableau with $A = 0$ but $b \ne 0$ is used as given.
+- A mixed `sources` tuple is split into `AbstractExplicitSourceTerm`s and `AbstractImplicitSourceTerm`s. Implicit sources with a purely explicit tableau ($A = 0$, $b = 0$) are applied explicitly: the stepper copies the explicit weights into the implicit part, so $K_I^{(k)} = S(Y_k)$ is evaluated without a solve and weighted like the flux divergence (the explicit method applied to $F + S$; the MOOD substeps of an SSP tableau include it). The constructor warns, since a stiff source then restricts the time step; with an active MOOD criterion the Euler substeps of a stiff source ($\lambda \Delta t / C \gtrsim 1$) fail everywhere and drop the whole cloud to order 1, which lowering spatial orders cannot fix. A tableau with $A = 0$ but $b \ne 0$ is used as given, with a warning too. (The block stepper refuses implicit sources without an implicit diagonal, see [the table below](@ref "One step driver for both pipelines").)
 
 Keyword options:
 
@@ -56,7 +56,7 @@ All buffers (per-stage states $Y_k$ and right-hand sides $K_{E,k}$, $K_{I,k}$, p
 
 1. Copy $U^n$ (and the positions $x^n$ on a moving grid). Reset every particle's order to the scheme's maximum.
 2. For each stage $k = 1, \dots, s$:
-   1. **Form $Y_k$:** explicit predictor, the diagonal implicit solve if $a_{kk} \ne 0$, then $K_{I,k}$, then boundary conditions. With a single implicit source $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$ follows from the solve itself (no second evaluation of $S_I$); with several sources, or when $a_{kk} = 0$, $S_I(Y_k)$ is evaluated. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
+   1. **Form $Y_k$:** explicit predictor, the diagonal implicit solve if $a_{kk} \ne 0$, then $K_{I,k}$, then boundary conditions. With a single implicit source $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$ follows from the solve itself (no second evaluation of $S_I$); with several sources, or when $a_{kk} = 0$, $S_I(Y_k)$ is evaluated. Without implicit sources there is no $K_I$ (no pass, no implicit terms in the predictor). On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
    2. **MOOD checkpoint** ($k \ge 2$): with an explicit SSP tableau, test the forward Euler substep $W_{k-1} = Y_{k-1} + (\Delta t / C)\,K_{E,k-1}$ against the neighbourhood of $Y_{k-1}$; with any other tableau (or with `mood_substeps = false`), test $Y_k$ against the neighbourhood of $U^n$. Wherever it fails, lower orders, recompute $K_{E,k-1}$ only where it changed, re-form $Y_k$, and repeat until nothing fails. Details are on the [MOOD page](@ref "Multi-Dimensional Optimal Order Detection (MOOD)").
    3. **Move** the grid to $X_k$ (moving grids only).
    4. **Explicit RHS:** pre-gather pass (`update_content!`, every particle, boundary particles included so that both sides of a wall pair carry a reconstruction; up to about 20 % of a step in 3-D, where the ghost band is half the cloud), then flux pass (interior particles; on a domain with [moving pieces](@ref "Moving Boundaries") the moving-grid path runs with grid velocity zero, the pieces' ghosts are placed at every stage time and the cloud is swept after the step), giving $K_{E,k}$ and, on a moving grid, the grid velocities $K_{X,k}$.
@@ -66,6 +66,26 @@ All buffers (per-stage states $Y_k$ and right-hand sides $K_{E,k}$, $K_{I,k}$, p
 Stage 1 has no MOOD check: $Y_1$ contains no explicit flux contribution yet, so no order could change it.
 
 The element type of `dt` must be the grid's `T`.
+
+## One step driver for both pipelines
+
+The step above is written once, for this stepper and for the [`BlockTimeStepper`](@ref) (and a block state split over
+devices, [`BlockDevices`](@ref)): one driver runs the stage loop, the MOOD fixed point with its recomputation on the
+expanded set of changed orders, the candidate (the stage or the Euler substep) and the count of inadmissible candidates
+over *parts*. This stepper is the one-part case: its part is the grid and its state, its launches run over the particles
+(`foreach_particle`); a block stepper's part runs its launches over the (particle, block) pairs of its blocks
+(`foreach_block`), and the parts of a split state exchange their partial sums where a phase reduces over all blocks of a
+particle. A part type gives the phases that differ (the start of the step, the implicit sources, the boundary
+conditions, the right-hand side, the flag pass, the cross-block admissibility); the predictor, the substep, the stage
+geometry and the end of the step are shared. The features of the two pipelines are decided in that one place:
+
+| Feature | `GeneralRKTimeStepper` | `BlockTimeStepper` | Rule |
+|:--|:--|:--|:--|
+| Sources | point sources (`AbstractSourceTerm`: `evaluate_source`, `implicit_solve` of the whole state of a particle); the explicit ones are added inside the flux pass | block sources (`BlockSourceTerm`: a reduction over the blocks, then the update per block); the explicit ones in a pass after the flux pass | the sources of a pipeline are those that see its state: a block holds a part of the state |
+| Implicit sources, tableau without an implicit diagonal | applied explicitly, with a warning (an explicit tableau gets its explicit weights as the implicit part) | refused (an `ArgumentError`) | kept as they were: tests and the documentation rely on both, and block sources are stiff collision operators |
+| Implicit terms without implicit sources | none | none | no $K_I$ pass and no $K_I$ terms in the predictor (the standard stepper used to write zeros) |
+| Content form (Lagrangian movers with MUSCL) | yes | no | decided by the mover the flux pass sees: the conservative Lagrangian frame needs the frame velocity of every interface state, which a block cannot give (it sees the reduced frame velocity of each particle) |
+| MOOD cross-block admissibility | none (the PAD sees the whole state) | [`block_admissible`](@ref) | the PAD of the whole state, assembled from the blocks |
 
 ## Source term API
 
