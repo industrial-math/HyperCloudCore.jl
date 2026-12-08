@@ -322,7 +322,7 @@ function (::ExtrapolationBC{Q})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq,
     return nothing
 end
 function (bc::MirrorBC{Q, F, B})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos) where {Q, F, B}
-    _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), _WallOp(bc.op), Val(true), Val(B))
+    _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), _WallOp(_kernel_op(_storage_type(rhos_buffer), bc.op)), Val(true), Val(B))
     return nothing
 end
 
@@ -369,6 +369,21 @@ blocks as a further scratch array, `block_wall_reduce(op, eq, Y, N, nb, g, wall,
 `op(eq, U, wall)`.
 """
 uses_wall_state(op) = false
+
+# The form of a wall operator its kernels get ([`kernel_tables`](@ref), as the equation's: the operator itself unless its
+# package gives it one, e.g. a form whose type says which parts of the operator a wall needs). Every launch that hands a
+# `MirrorBC`'s operator to a kernel takes this form; the host-side hooks (`uses_wall_state`, `wall_reduction_type` of the
+# condition's checks, `wall_face`, `closes_wall_pairs`) get the operator itself, so the form must agree with it on
+# `uses_wall_state`.
+function _kernel_op(::Type{AT}, op) where {AT}
+    k = kernel_tables(AT, op)
+    uses_wall_state(k) == uses_wall_state(op) ||
+        throw(ArgumentError("the kernel form $(nameof(typeof(k))) of the wall operator $(nameof(typeof(op))) disagrees with it on `uses_wall_state`"))
+    return k
+end
+_kernel_op(::Type, ::Nothing) = nothing
+# The array type of the storage of a buffer (a `Growable`, an array or a view of one)
+_storage_type(x) = typeof(parent(x)).name.wrapper
 
 @inline _min_image(dx::Space{D, T}, L::Space{D, T}, Li::Space{D, T}) where {D, T} =
     Space{D, T}(ntuple(d -> dx[d] - L[d] * round(dx[d] * Li[d]), Val(D)))

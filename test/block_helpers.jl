@@ -265,6 +265,18 @@ HyperCloudCore.wall_reduction_type(::WallSumOp, ::DiscreteTransport) = Float64
     return s
 end
 @inline HyperCloudCore.block_wall_apply(::WallSumOp, eq::DiscreteTransport, U::State, b::Int, prm, wall, Y, N, nb, g) = U
+# An operator that reaches its kernels only in its kernel form (`kernel_tables`): `WallSumHost` has the host-side hooks only
+# (a kernel that got it failed with a MethodError), its form is `WallSumOp`; `WallProbeHost` the same for the standard
+# ghost fit; `BadFormOp`'s form disagrees with it on `uses_wall_state`
+struct WallSumHost end
+HyperCloudCore.uses_wall_state(::WallSumHost) = true
+HyperCloudCore.wall_reduction_type(::WallSumHost, ::DiscreteTransport) = Float64
+HyperCloudCore.Adapt.adapt_structure(::KernelTables, ::WallSumHost) = WallSumOp()
+struct WallProbeHost end
+HyperCloudCore.uses_wall_state(::WallProbeHost) = true
+HyperCloudCore.Adapt.adapt_structure(::KernelTables, ::WallProbeHost) = WallProbe()
+struct BadFormOp end
+HyperCloudCore.Adapt.adapt_structure(::KernelTables, ::BadFormOp) = WallProbe()
 
 # A backend that counts the kernel launches (runs them on the Polyester backend)
 # A backend that records the kernel instances of a computation for the host-side check of the kernel rules
