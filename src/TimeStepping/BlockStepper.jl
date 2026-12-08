@@ -1367,7 +1367,7 @@ end
 @inline function _mass_vec(eq::BlockOf, U, ::Val{L}) where {L}
     s = wall_block_species(eq.eq, eq.b)
     m = wall_mass(eq, U)
-    return SVector{L, typeof(m)}(ntuple(l -> l == s ? m : zero(m), Val(L)))
+    return SVector{L, typeof(m)}(ntuple(@inline(l -> l == s ? m : zero(m)), Val(L)))
 end
 # (in the kernels the species and the mass of a block come from the faces' table, `_mass_table`)
 @inline _wsp(w::WallFaces, eq::BlockOf) = (@inbounds w.mtab[eq.b])[2]

@@ -350,10 +350,10 @@ end
 # The velocity of the piece of `tag` at `x` (zero for a wall at rest)
 @inline function _wall_velocity(w::WallFaces, tag::Int, x::Space{D, T}) where {D, T}
     m = @inbounds w.motion[tag]
-    v = Space{D, T}(ntuple(d -> m[d], Val(D)))
-    c = Space{D, T}(ntuple(d -> m[D + D * D + d], Val(D)))
+    v = Space{D, T}(ntuple(@inline(d -> m[d]), Val(D)))
+    c = Space{D, T}(ntuple(@inline(d -> m[D + D * D + d]), Val(D)))
     r = x - c
-    return v + Space{D, T}(ntuple(a -> sum(ntuple(b -> m[D + (b - 1) * D + a] * r[b], Val(D))), Val(D)))      # v + Ω (x − c)
+    return v + Space{D, T}(ntuple(@inline(a -> sum(ntuple(@inline(b -> m[D + (b - 1) * D + a] * r[b]), Val(D)))), Val(D)))      # v + Ω (x − c)
 end
 # The moving piece a tag belongs to (0: none)
 _piece_of_tag(geom, tag::Int) = (hasproperty(geom, :piece_of_tag) && tag + 1 <= length(geom.piece_of_tag)) ? Int(geom.piece_of_tag[tag + 1]) : 0
@@ -366,8 +366,8 @@ _piece_of_tag(geom, tag::Int) = (hasproperty(geom, :piece_of_tag) && tag + 1 <= 
 # +d) and mass[F*_d(0, U)] (what it sends along −d, negative)
 @inline function _halves(inner, feq::HyperbolicPDE{D, M, T}, meq, U::State{M, T}, ::Val{L}) where {D, M, T, L}
     z  = zero(U)
-    fU = Flux{D, M, T}(ntuple(_ -> U, Val(D)))
-    fZ = Flux{D, M, T}(ntuple(_ -> z, Val(D)))
+    fU = Flux{D, M, T}(ntuple(@inline(_ -> U), Val(D)))
+    fZ = Flux{D, M, T}(ntuple(@inline(_ -> z), Val(D)))
     FU = flux(feq, U)
     FZ = flux(feq, z)
     Fp = inner(fU, fZ, FU, FZ, feq)
@@ -442,7 +442,7 @@ end
     @inbounds w.loctag[tag] || return @inbounds (w.half[i], w.ehalf[tag])
     h = @inbounds w.lhalf[i]
     H = length(eltype(w.half))
-    return SVector{H, T}(ntuple(j -> (@inbounds h[j]), Val(H))), SVector{H, T}(ntuple(j -> (@inbounds h[H + j]), Val(H)))
+    return SVector{H, T}(ntuple(@inline(j -> (@inbounds h[j])), Val(H))), SVector{H, T}(ntuple(@inline(j -> (@inbounds h[H + j])), Val(H)))
 end
 # The closure of the pair of layer particle `i` with a ghost of the closing `tag` (slot weight `c`, sorting direction
 # `dir`: the particle is the left state of the axes with dir_d > 0): per conserved quantity the density λ = −a / b of the
@@ -451,7 +451,7 @@ end
 @inline _pair_closure(w::WallFaces{F, EMIT, LOC, P, L}, i, tag, c, dir) where {F, EMIT, LOC, P, L} = _face_closure(_pair_halves(w, i, tag)..., c, dir, Val(L))
 @inline function _face_closure(hp, he, c::Space{D, T}, dir::Space{D, T}, ::Val{L}) where {D, T, L}
     q = ntuple(@inline(s -> _face_closure_q(hp, he, c, dir, s)), Val(L))
-    return SVector{L, T}(map(x -> x[1], q)), SVector{L, T}(map(x -> x[2], q)), SVector{L, T}(map(x -> x[3], q))
+    return SVector{L, T}(map(@inline(x -> x[1]), q)), SVector{L, T}(map(@inline(x -> x[2]), q)), SVector{L, T}(map(@inline(x -> x[3]), q))
 end
 @inline function _face_closure_q(hp, he, c::Space{D, T}, dir::Space{D, T}, s::Int) where {D, T}
     o = (s - 1) * 2D
@@ -744,7 +744,7 @@ end
             kji = is_boundary[j] ? 0 : _reverse_slot(indices, ranges, j, p)
             σ = kji == 0 ? zero(T) : role[j] == 0x00 ? one(T) : T(0.5)
             c = kji == 0 ? zero(eltype(dw)) : (T(2) * V[j]) * dw[kji]
-            rev[k] = SVector{N1, T}(ntuple(a -> a == 1 ? σ : c[a - 1], Val(N1)))
+            rev[k] = SVector{N1, T}(ntuple(@inline(a -> a == 1 ? σ : c[a - 1]), Val(N1)))
         end
     end
     return nothing
@@ -1069,7 +1069,7 @@ end
             b  = b0 + c - 1 + off
             sp = wall_block_species(eq, b)
             x = slot[(c - 1) * N + p]
-            r += SVector{L, T}(ntuple(s -> s == sp ? x : zero(T), Val(L)))
+            r += SVector{L, T}(ntuple(@inline(s -> s == sp ? x : zero(T)), Val(L)))
         end
         resid[p] = r
     end
