@@ -61,16 +61,22 @@ closes_wall_pairs(bc::MirrorBC) = closes_wall_pairs(bc.op)
 
 The parameters of a wall face of the operator `op` for the equation `eq` (a bits type, the same for every closing
 condition of a run: one entry per boundary tag in the kernels), handed to [`wall_emission`](@ref). Implemented by the
-physics package for the operators whose [`closes_wall_pairs`](@ref) can be `true`.
+physics package for the operators whose [`closes_wall_pairs`](@ref) can be `true`; the default forwards to the
+[`parent_equation`](@ref) of a block equation.
 """
-function wall_face end
+wall_face(op, eq) = _parent_wall_face(parent_equation(eq), op, eq)
+_parent_wall_face(::Nothing, op, eq) = throw(ArgumentError("`wall_face` is not implemented for $(typeof(op)) on $(typeof(eq))"))
+_parent_wall_face(parent, op, eq) = wall_face(op, parent)
 
 """
     wall_species(eq) -> Int
 
-The number `L` of quantities a closed wall conserves one by one (the species of a mixture; `1` for a single gas).
+The number `L` of quantities a closed wall conserves one by one (the species of a mixture; `1` for a single gas). The
+default forwards to the [`parent_equation`](@ref) of a block equation.
 """
-function wall_species end
+wall_species(eq) = _parent_wall_species(parent_equation(eq), eq)
+_parent_wall_species(::Nothing, eq) = throw(ArgumentError("`wall_species` is not implemented for $(typeof(eq))"))
+_parent_wall_species(parent, eq) = wall_species(parent)
 
 """
     wall_mass(eq, U::State) -> SVector{L}

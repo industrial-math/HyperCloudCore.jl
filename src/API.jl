@@ -267,9 +267,12 @@ The force per unit area that the fluid with the stress moments `m` ([`stress_mom
 point of it: `wall.normal` points out of the fluid into the wall, `wall.velocity` is the velocity of the wall there.
 For an inviscid fluid the pressure along the normal, `p n`; for a kinetic model the momentum flux in the frame of the
 wall, `φ n` with `φ_ab = ∫ (v_a − w_a)(v_b − w_b) f dv`, which is the momentum the molecules hand to a wall that
-neither absorbs nor emits mass. Host side (evaluated per point of a body's surface).
+neither absorbs nor emits mass. Host side (evaluated per point of a body's surface). The default forwards to the
+[`parent_equation`](@ref) of a block equation.
 """
-wall_traction(eq, m, wall) = throw(ArgumentError("`wall_traction` is not implemented for this equation"))
+wall_traction(eq, m, wall) = _parent_wall_traction(parent_equation(eq), eq, m, wall)
+_parent_wall_traction(::Nothing, eq, m, wall) = throw(ArgumentError("`wall_traction` is not implemented for this equation"))
+_parent_wall_traction(parent, eq, m, wall) = wall_traction(parent, m, wall)
 
 # =========================================================================
 # 2. SOURCE TERM API

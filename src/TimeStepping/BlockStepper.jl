@@ -1,5 +1,5 @@
 export BlockState, BlockTimeStepper, BlockOf, num_blocks, block_flux, block_max_eigenvalue, block_admissible, block_view, set_block_states!,
-       block_wave_speed, block_is_admissible, block_transport_speeds, block_moments
+       block_wave_speed, block_is_admissible, block_transport_speeds, block_moments, parent_equation
 export AbstractBlockSource, AbstractExplicitBlockSource, AbstractImplicitBlockSource, BlockSourceTerm
 export reduction_type, block_reduce, block_source, block_implicit_solve, block_partial, finalize_reduction
 export block_fluid_velocity, wall_reduction_type, block_wall_reduce, block_wall_apply
@@ -28,8 +28,8 @@ one for any equation. A block equation whose blocks are linear diagonal transpor
 their speeds ([`block_transport_speeds`](@ref)) instead of `block_flux`, which then defaults to `a_{b,d} .* U`: the
 per-component upwind dissipation of the numerical fluxes. The rest of the block contract (per block: the signed speed,
 the admissibility, the shifted bound, the contribution of the block to the per-particle moments ([`block_moments`](@ref))
-and stress moments; across the blocks: the finalizers of the moments into the admissibility and the fluid velocity) is
-optional, see the API page.
+and stress moments; across the blocks: the finalizers of the moments into the admissibility and the fluid velocity; the
+whole equation it is a block form of, [`parent_equation`](@ref)) is optional, see the API page.
 """
 num_blocks(::HyperbolicPDE) = 1
 
@@ -193,6 +193,17 @@ is an error. Runs inside kernels.
 """
 finalize_fluid_velocity(eq::HyperbolicPDE, m) =
     error("`finalize_fluid_velocity` not implemented for $(typeof(eq)) (needed by a Lagrangian mover in the block pipeline)")
+
+"""
+    parent_equation(eq) -> HyperbolicPDE or nothing
+
+The whole equation a block equation is the block form of (a discrete-velocity model in blocks: the model with its
+state in one `SVector`), `nothing` (the default) for an equation that is not one. HyperCloudCore's defaults of the
+host-side hooks that do not depend on the layout of the state forward to it: [`wall_species`](@ref),
+[`wall_face`](@ref) and [`wall_traction`](@ref), so that a block form implements them only where they differ.
+Host-only.
+"""
+parent_equation(eq) = nothing
 
 """
     wall_reduction_type(op, eq) -> Type or nothing

@@ -64,6 +64,7 @@ equation's own; an equation of several blocks implements:
 | `finalize_admissible(eq, m) -> Bool` | MOOD's PAD across the blocks from the summed moments (positivity) | `true`: no cross-block check |
 | `finalize_fluid_velocity(eq, m) -> Space{D,T}` | Lagrangian movers on blocks, from the summed moments | an error |
 | `block_stress_moments(eq, U, b) -> SVector` | free bodies on blocks (with `wall_traction`), per block | `nothing` |
+| `parent_equation(eq)` | the whole equation of a block form: `wall_species`, `wall_face` and `wall_traction` forward to it | `nothing` |
 | `wall_reduction_type(op, eq)`, `block_wall_reduce`, `block_wall_apply` | a `MirrorBC` operator that needs all blocks of a ghost | `nothing`: the operator acts block by block |
 
 HyperCloudCore sums the per-block hooks over the blocks of a particle and owns the indexing of the block-major state

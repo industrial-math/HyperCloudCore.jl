@@ -220,6 +220,7 @@ block_moments
 finalize_admissible
 block_fluid_velocity
 finalize_fluid_velocity
+parent_equation
 wall_reduction_type
 block_wall_reduce
 block_wall_apply
