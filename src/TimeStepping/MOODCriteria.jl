@@ -387,7 +387,7 @@ function _check_criterion(c::Union{MOODsmin, MOODsprod, ShockOnly, MOODNAD}, eq,
         throw(ArgumentError("$name$(c isa MOODNAD ? " with `primitive = true`" : "") reads the whole state of a particle and is not available on the block pipeline"))
     if c isa ShockOnly
         has_shock_sensor(eq) || throw(ArgumentError("ShockOnly needs `shock_sensor` of the equation, which $(typeof(eq)) does not implement"))
-        has_cached_gradients(interp) || throw(ArgumentError("ShockOnly needs a scheme with cached gradients (e.g. MUSCL)"))
+        cached_gradients(interp) === nothing && throw(ArgumentError("ShockOnly needs a scheme with cached gradients (e.g. MUSCL)"))
         _check_criterion(c.criterion, eq, interp)
     elseif c isa MOODsmin
         has_specific_entropy(eq) || throw(ArgumentError("MOODsmin needs `specific_entropy` of the equation (`has_specific_entropy`), which $(typeof(eq)) does not implement"))

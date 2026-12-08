@@ -214,8 +214,7 @@ The end of `MUSCL.jl` defines the hooks that tell the time stepper and MOOD abou
 ```julia
 order_reach(::MUSCL, ::MOODStrategy) = 1     # 2 for EPD2
 divergence_degree(::MUSCL)                     # full divergence degree, for the assembled CFL estimate (`cached_weights = false`)
-has_cached_gradients(::MUSCL) = true          # enables MOODu2's curvature test
-cached_gradients(m::MUSCL) = m.gradients
+cached_gradients(m::MUSCL) = m.gradients      # enables MOODu2's curvature test (default `nothing`)
 ```
 
 They have to come after the `MUSCL` type definition. The time-stepping files never name `MUSCL` themselves.

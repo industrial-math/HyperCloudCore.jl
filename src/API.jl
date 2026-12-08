@@ -1,10 +1,10 @@
-export flux, max_eigenvalue, is_admissible, prim2cons, cons2prim, wave_speed, fluid_velocity, transport_speeds
+export flux, max_eigenvalue, is_admissible, cons2prim, wave_speed, fluid_velocity, transport_speeds
 export nonadvective_rate, state_scale, specific_entropy, entropy_density, has_specific_entropy, has_entropy_density
 export shock_sensor, has_shock_sensor
 export stress_moments_type, stress_moments, block_stress_moments, wall_traction
 export evaluate_source, implicit_solve
 export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, scheme_order, divergence_degree, order_reach
-export has_cached_gradients, cached_gradients
+export cached_gradients
 
 # =========================================================================
 # 1. PDE API (Physical Equations)
@@ -90,19 +90,9 @@ Called inside kernels (with a constant `d` after inlining: unroll over the axes 
 @inline transport_speeds(eq::HyperbolicPDE, d::Int) = nothing
 
 """
-    prim2cons(eq::HyperbolicPDE, V::State) -> State
-
-The conservative state of the primitive state `V`; the inverse of [`cons2prim`](@ref). Optional: the default is the
-identity (an equation whose primitive and conservative variables agree needs no method). HyperCloudCore itself never
-calls it (a physics package uses it for initial data given in primitive variables).
-"""
-@inline prim2cons(eq::HyperbolicPDE, u::State) = u
-
-"""
     cons2prim(eq::HyperbolicPDE, U::State) -> State
 
-The primitive state of the conservative state `U`; the inverse of [`prim2cons`](@ref). Optional: the default is the
-identity. Read by [`MOODNAD`](@ref) with `primitive = true`. Runs inside kernels.
+The primitive state of the conservative state `U`. Optional: the default is the identity. Read by [`MOODNAD`](@ref) with `primitive = true`. Runs inside kernels.
 """
 @inline cons2prim(eq::HyperbolicPDE, u::State) = u
 
@@ -142,7 +132,7 @@ only for these movers. A scalar equation (`M = 1`) moves along its characteristi
 
 What the equation does to a state besides transporting it: along a particle path `DU/Dt = −N(U, ∇U)`, and this returns
 `|N|` per component (term by term, so nothing cancels) for the state `U` with the gradient `G` (`G[d]` is `∂U/∂x_d` for
-`d = 1 … D`, e.g. the coefficients a scheme caches, see [`has_cached_gradients`](@ref)). An exact solution leaves the
+`d = 1 … D`, e.g. the coefficients a scheme caches, see [`cached_gradients`](@ref)). An exact solution leaves the
 range of the states it is transported from by at most `Δt |N|` in a step `Δt`: the discrete maximum principle belongs
 to the transport alone, and [`MOODu3`](@ref) relaxes it by this much.
 
@@ -397,26 +387,18 @@ set `C ⊕ reach`. Defaults to 0; MUSCL overrides (1, or 2 for `EPD2`). Optional
 order_reach(g::DivergenceInterpolator, s::MOODStrategy) = 0
 
 """
-    has_cached_gradients(interp) -> Bool
+    cached_gradients(interp::DivergenceInterpolator) -> AbstractVector{SVector{B_LEN, State{M, T}}} or nothing
 
-Trait for schemes that keep per-particle reconstruction coefficients between the pre-gather and flux passes (MUSCL),
-which they return by [`cached_gradients`](@ref) (default: `false`). `MOODu2` uses the second-order coefficients
-`D+1 … 2D` for its curvature test, `MOODu3`, `MOODk` and `ShockOnly` the first derivatives. Read inside kernels (a
-compile-time branch), so it is declared rather than derived.
-"""
-@inline has_cached_gradients(::DivergenceInterpolator) = false
-
-"""
-    cached_gradients(interp::DivergenceInterpolator) -> AbstractVector{SVector{B_LEN, State{M, T}}}
-
-The per-particle reconstruction coefficients a scheme keeps between its pre-gather and flux passes, for schemes for
-which [`has_cached_gradients`](@ref) is `true`. Entry `i` holds the (limited) coefficients of the reconstruction
+The per-particle reconstruction coefficients a scheme keeps between its pre-gather and flux passes (MUSCL), `nothing`
+(the default) for a scheme without such a cache. Entry `i` holds the (limited) coefficients of the reconstruction
 polynomial of particle `i`, which are its derivatives (the MLS basis carries the Taylor prefactors), in the order of
 the basis: `1 … D` the first derivatives, `D+1 … 2D` the pure second derivatives `∂_dd U` (degree ≥ 2), then the
 mixed and higher terms. `MUSCL` returns its `gradients` buffer, valid after its pre-gather pass (`update_content!`)
-of the current stage. The default throws an error.
+of the current stage. `MOODu2` uses the second-order coefficients for its curvature test, `MOODu3`, `MOODk` and
+`ShockOnly` the first derivatives. Read inside kernels: `cached_gradients(g) === nothing` is decided by the type of
+the scheme at compile time.
 """
-cached_gradients(g::DivergenceInterpolator) = error("`cached_gradients` not implemented for $(typeof(g))")
+@inline cached_gradients(g::DivergenceInterpolator) = nothing
 
 
 # =========================================================================

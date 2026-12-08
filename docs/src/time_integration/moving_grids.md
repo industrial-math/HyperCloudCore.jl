@@ -24,7 +24,7 @@ The second equation is the original PDE seen from a frame moving with $w_i$. Hyp
 | `flux(a, U)` | $F_d(U) - w_d\, U$ |
 | `wave_speed(a, U, d)` | $\partial F_d/\partial U - w_d$ (scalar equations) |
 | `max_eigenvalue(a, U, d)` | `max_eigenvalue(eq, U, d, w_d)` = $\max \lvert\lambda_d - w_d\rvert$ |
-| `prim2cons`, `cons2prim` | forwarded to `eq` |
+| `cons2prim` | forwarded to `eq` |
 
 Every scheme therefore reconstructs, upwinds and dissipates with respect to the *relative* velocity, without knowing that the grid moves. For $w = u$ in linear advection the relative flux vanishes identically and the state is carried exactly; the test suite checks this for every scheme. This frame is used for the `PrescribedMover` (a smooth velocity) and for every scheme other than MUSCL.
 

@@ -18,7 +18,6 @@
         @test_throws ErrorException max_eigenvalue(eq, u, 1)
         @test_throws ErrorException wave_speed(eq, u, 1)
         @test_throws ErrorException fluid_velocity(eq, u)
-        @test prim2cons(eq, u) == u
         @test cons2prim(eq, u) == u
     end
 
@@ -72,7 +71,7 @@
         @test_throws ErrorException scheme_order(g)
         @test update_content!(g, 1, u, 1:5, nothing, nothing) === nothing
         @test order_reach(g, EPD1()) == 0
-        @test has_cached_gradients(g) == false
+        @test HyperCloudCore.cached_gradients(g) === nothing
     end
 
     @testset "TimeStepper default" begin
@@ -640,7 +639,6 @@ end
     HyperCloudCore.scheme_order(w::NoCacheMUSCL) = scheme_order(w.inner)
     HyperCloudCore.divergence_degree(w::NoCacheMUSCL) = divergence_degree(w.inner)
     HyperCloudCore.order_reach(w::NoCacheMUSCL, s::MOODStrategy) = order_reach(w.inner, s)
-    HyperCloudCore.has_cached_gradients(w::NoCacheMUSCL) = has_cached_gradients(w.inner)
     HyperCloudCore.cached_gradients(w::NoCacheMUSCL) = HyperCloudCore.cached_gradients(w.inner)
 
     N1 = 60; eq = make_advection_1d(); dt = 0.4 * (2 / N1)

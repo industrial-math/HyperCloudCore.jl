@@ -18,7 +18,6 @@ function LinearAdvection(velocities, ::Type{T}=eltype(velocities[1])) where {T}
     return LinearAdvection{D, M, T, L}(vel_svec, max_eigs)
 end
 
-@inline prim2cons(::LinearAdvection, U::State) = U
 @inline cons2prim(::LinearAdvection, W::State) = W
 
 @inline function flux(eq::LinearAdvection{D, M, T}, U::State) where {D, M, T}

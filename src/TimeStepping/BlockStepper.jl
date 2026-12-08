@@ -1054,7 +1054,7 @@ function _launch_flag_pass!(ts::BlockTimeStepper, eq, pg, i::Int, cand_sub::Bool
     # MOODu2, MOODu3 and MOODk read the scheme's gradient cache (the curvature test, the second differences), which
     # holds another block's gradients or none: the block's own gradients at the previous stage are gathered first, into
     # the cache of its launch slot (the chunks of the flux pass). A criterion says so with `_reads_gradients`
-    regather = _reads_gradients(crit) && has_cached_gradients(interp)
+    regather = _reads_gradients(crit) && cached_gradients(interp) !== nothing
     stride   = _slot_stride(stages, pg)
     rec      = _mood_record(work.diagnostics, parts)       # (cut per block by the launch: every pair writes its own entries)
     for blocks in (regather ? _launch_chunks(ts, nb) : (1:nb,))

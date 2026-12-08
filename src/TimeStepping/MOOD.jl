@@ -90,7 +90,7 @@ end
 @inline _edge_level(::EPD2, pg, i) = _nb_min_order(pg, i)
 
 # Locality (`order_reach`), CFL degree (`divergence_degree`) and cached-gradient access
-# (`has_cached_gradients`, `cached_gradients`) have generic defaults in API.jl; the scheme-specific
+# (`cached_gradients`) have generic defaults in API.jl; the scheme-specific
 # overrides live next to the scheme (MUSCL block at the end of MUSCL.jl), so this file loads first.
 
 # =========================================================================
@@ -263,8 +263,8 @@ end
     any(violating) || return false, ev
 
     # The curvature override needs cached gradients with a degree-2 reconstruction, i.e. a scheme
-    # that caches them (trait) at consistency order ≥ 3. Otherwise behave like MOODu1.
-    if !has_cached_gradients(g) || scheme_order(g) < 3 || pg.core.particle_orders[p_idx] < 3
+    # that caches them at consistency order ≥ 3. Otherwise behave like MOODu1.
+    if cached_gradients(g) === nothing || scheme_order(g) < 3 || pg.core.particle_orders[p_idx] < 3
         return true, _u2_note_all(ev, violating, MOOD_DMP | MOOD_NO_TOLERANCE | MOOD_EXTREMUM_OFF, newRho, minU, maxU, rho_i, δ)
     end
     flagged = false
@@ -433,7 +433,6 @@ end
     end
     return v
 end
-@inline _u3_gradients(g) = has_cached_gradients(g) ? cached_gradients(g) : nothing
 
 # What `MOODu3` and `MOODk` read of the second differences of the previous stage over the stencil of particle `p_idx`
 # (`nbs` the neighbour states, `_second_difference`): their extrema `Lmin`, `Lmax` over the particle and its neighbours,
@@ -443,7 +442,7 @@ end
     ranges, indices, weights = pg.neighbor.ranges, pg.neighbor.indices, get_weights(pg)
     dists   = get_distances(pg)
     near_sq = (T(_U2_RATIO_RADIUS) * minimum(pg.meta.dx))^2
-    grads = _u3_gradients(g)
+    grads = cached_gradients(g)
     L_i, near = _second_difference(p_idx, U_prev, nbs, ranges, weights, dists, grads)
     Lmin, Lmax = L_i, L_i
     minAbs = abs.(L_i); maxAbs = minAbs
@@ -472,8 +471,9 @@ end
 # the cap relative to the scale of the state; zero without a step or cached gradients
 @inline _u3_tolerance(c::MOODu3, g, p_idx, rho_i::State, scale::State, pg, aux::Nothing, eq) = (zero(rho_i), zero(rho_i))
 @inline function _u3_tolerance(c::MOODu3{T}, g, p_idx, rho_i::State{M, T}, scale::State{M, T}, pg, aux::Tuple{T, T}, eq) where {M, T}
-    has_cached_gradients(g) || return (zero(rho_i), zero(rho_i))
-    @inbounds G = cached_gradients(g)[p_idx]
+    grads = cached_gradients(g)
+    grads === nothing && return (zero(rho_i), zero(rho_i))
+    @inbounds G = grads[p_idx]
     return (aux[1] * nonadvective_rate(eq, rho_i, G), aux[2] * scale)
 end
 

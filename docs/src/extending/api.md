@@ -26,7 +26,7 @@ discrete-velocity model) gives its per-component speeds and gets its flux and it
 | `is_admissible(eq, U) -> Bool` | MOOD's physical admissibility detection (PAD) | all components finite |
 | `nonadvective_rate(eq, U, G) -> State` | the tolerance of `MOODu3`: what the equation does to a state besides transporting it | zero |
 | `state_scale(eq, U) -> State` | `MOODu3`: the scale of each component (the cap of that tolerance, jumps, noise) | `abs.(U)` |
-| `cons2prim(eq, U)`, `prim2cons(eq, V)` | `MOODNAD` with `primitive = true` reads `cons2prim`; `prim2cons` is for the physics package's initial data | identity |
+| `cons2prim(eq, U)` | `MOODNAD` with `primitive = true` | identity |
 | `specific_entropy(eq, U) -> Real` | `MOODsmin` (the minimum principle of the specific entropy) | none; `has_specific_entropy(eq)` is derived from the method |
 | `entropy_density(eq, U) -> Real` | `MOODsprod` (eMOOD's entropy production) | none; `has_entropy_density(eq)` is derived from the method |
 | `shock_sensor(eq, U, G) -> (div u, Σ_d \|∂_d p\| / p)` | `ShockOnly` (GP-MOOD's detection) | none; `has_shock_sensor(eq)` is derived from a method with an untyped `G` |
@@ -38,12 +38,11 @@ discrete-velocity model `transport_speeds` with `fluid_velocity` and `is_admissi
 a precomputed bound, cheaper than the maximum over the components). The traits `has_specific_entropy`,
 `has_entropy_density`, `has_shock_sensor` and `stress_moments_type` are evaluated on the host when a stepper or a body
 is built; a package declares them only where the derivation cannot see its method (an equation that is not a
-`HyperbolicPDE`, a sensor with a typed gradient argument). `has_cached_gradients` of a scheme is read inside kernels
-and stays declared.
+`HyperbolicPDE`, a sensor with a typed gradient argument).
 
 Write PDE-dependent code against these methods rather than against fields of `eq`. On moving grids the schemes
 receive the PDE wrapped in an `ALEFrame` or a `LagrangianFrame`, which forward `flux` (relative to the frame),
-`max_eigenvalue` (as the shifted bound), `wave_speed` (shifted), `transport_speeds` (`ALEFrame` only), `prim2cons` and
+`max_eigenvalue` (as the shifted bound), `wave_speed` (shifted), `transport_speeds` (`ALEFrame` only) and
 `cons2prim`; the MOOD criteria and the sources always get the equation itself.
 
 ## A block equation
@@ -96,7 +95,7 @@ split over devices (see `AbstractBlockSource` on [Block States](@ref)).
 | `uses_slot_buffers(interp) -> Bool` | optional | `false` if the scheme never writes the per-slot flux buffers (default `true`) |
 | `divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order) |
 | `order_reach(interp, strategy) -> Int` | optional | hops over which fluxes depend on neighbours' orders (default 0) |
-| `has_cached_gradients(interp)`, `cached_gradients(interp)` | optional | enables `MOODu2`'s curvature test and the tolerance of `MOODu3`; the second differences of `MOODu3` and `MOODk` are taken against the linear reconstruction |
+| `cached_gradients(interp)` | optional (default `nothing`: no cache) | enables `MOODu2`'s curvature test and the tolerance of `MOODu3`; the second differences of `MOODu3` and `MOODk` are taken against the linear reconstruction |
 
 Inside the functor:
 

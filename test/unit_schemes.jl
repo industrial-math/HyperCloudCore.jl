@@ -658,7 +658,6 @@ end
     HyperCloudCore.flux(::PositiveAdvection, U::State{1, Float64}) = Flux{1, 1, Float64}((U,))
     HyperCloudCore.max_eigenvalue(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
     HyperCloudCore.wave_speed(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
-    HyperCloudCore.prim2cons(::PositiveAdvection, U::State) = U
     HyperCloudCore.cons2prim(::PositiveAdvection, U::State) = U
     HyperCloudCore.is_admissible(::PositiveAdvection, U::State{1, Float64}) = U[1] >= 0
     eqp = PositiveAdvection()
@@ -830,7 +829,7 @@ end
         ale2 = ALEFrame(eq, Space{1, Float64}(-c))
         @test flux(ale2, u)[1][1] ≈ 2c * 0.8
         @test max_eigenvalue(ale2, u, 1) ≈ 2c
-        @test prim2cons(ale, u) == u && cons2prim(ale, u) == u
+        @test cons2prim(ale, u) == u
     end
 
     @testset "Lagrangian transport is exact for every scheme" begin

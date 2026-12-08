@@ -5,7 +5,6 @@ struct IsothermalEuler{T} <: HyperbolicPDE{1, 2, T}
 end
 IsothermalEuler(c::Real = 1.0) = IsothermalEuler{float(typeof(c))}(float(c))
 
-@inline prim2cons(::IsothermalEuler, U::State) = U
 @inline cons2prim(::IsothermalEuler, W::State) = W
 @inline function flux(eq::IsothermalEuler{T}, U::State{2, T}) where {T}
     ρ, m = U[1], U[2]
