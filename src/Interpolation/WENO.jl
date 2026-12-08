@@ -36,8 +36,6 @@ struct WENO{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS} <: DivergenceInterpolator
     interpolators::INTERPS
 end
 
-@inline update_size!(::WENO, ::Int) = nothing
-@inline update_content!(::WENO, args...) = nothing
 @inline scheme_order(::WENO{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
 
 function WENO(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0) where {T}

@@ -2,7 +2,7 @@ export MLSWeightFunction, AbstractBoundaryCondition, NoGridMover, GridMover
 export AbstractSlopeLimiter, DivergenceInterpolator, NumericalFluxFunction
 export HyperbolicPDE
 export AbstractSourceTerm, AbstractExplicitSourceTerm, AbstractImplicitSourceTerm, NoExplicitSource, NoImplicitSource
-export TimeStepper, MOODStrategy, MOODCriterion, Halo, MOOD, NoMOOD, NoStrategy
+export TimeStepper, MOODStrategy, MOODCriterion, MOOD, NoMOOD, NoStrategy
 
 """
     MLSWeightFunction
@@ -12,7 +12,7 @@ Base type for Moving Least Squares (MLS) kernel weight functions.
 # API Requirements
 - Must be callable as `(wf::MLSWeightFunction)(r²::Real) -> Real`, returning the scaling weight for a given **squared**
   distance `r²` (the neighbour search passes squared distances, which saves a square root per pair).
-- Should track its internal cutoff/interpolation range.
+- `get_cutoff(wf) -> Real`: the interaction radius (the neighbour search range).
 """
 abstract type MLSWeightFunction end
 
@@ -37,7 +37,10 @@ struct NoGridMover <: GridMover end
 Base type for particle grid boundary conditions.
 
 # API Requirements
-- Evaluators must implement a dispatch handling ghost particle modifications, typically matching the internal signature required by `apply_boundary_conditions!`.
+- The functor `(bc)(pg, rhos_buffer, tag, ts, eq, t)`: sets the states of the ghost particles of boundary tag `tag` in
+  `rhos_buffer` (called by `apply_boundary_conditions!` for every tag of the domain's `bc_map`). A condition that reads
+  the state of the step start adds the method with the extra last argument `reference`.
+- Optional: `requires_shape(bc)` (`true` if it needs a shape-based domain, default `false`).
 """
 abstract type AbstractBoundaryCondition end
 
@@ -78,7 +81,8 @@ Base type for discrete maximum principles (DMP) and physical admissibility check
 
 # API Requirements
 - Must implement the functor: `(m::MOOD{<:MOODStrategy, C})(interp, p_idx, U_prev_i, nb_slice, U_cand_i, pg, U_prev) -> Bool`, where `U_prev` is the state vector of the previous stage (neighbour states via `neighbour_states(U_prev, pg)`)
-- Returns `true` if the locally updated state `f_new` violates the criterion, triggering an order drop.
+- Returns `true` if the candidate state `U_cand_i` violates the criterion, triggering an order drop. See the MOOD page
+  for the optional hooks of a criterion.
 """
 abstract type MOODCriterion end
 "Criterion that never flags; `MOOD()` disables order reduction."
@@ -117,14 +121,18 @@ Central component for executing spatial reconstruction and computing the flux di
 
 # API Requirements
 - Must implement the primary execution functor: `(::DivergenceInterpolator)(eq::HyperbolicPDE, i::Int, f_i::State, nb_slice::OrdinalRange, pg::ParticleGrid, U::AbstractVector{State}, ib::InteractionBuffer, strategy::MOODStrategy) -> State{M, T}`,
-  where `U` is the stage state vector (`f_i == U[i]`); neighbour states are read through
-  `neighbour_states(U, pg)[k]` / `neighbour_differences(U, pg, f_i)[k]` for a slot `k` of `nb_slice`, and
-  `ib` holds the per-slot scratch (`df_flux`, `df_scratch`, `mask`). (Note: The return value is typically scaled by 2.0 depending on the internal integration rules).
-- Must implement `update_size!(interp, N_particles)` for memory allocation.
-- Optional: `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` for the pre-pass (e.g., caching gradients; default: no-op).
+  the divergence `∇·F` at particle `i` (the stepper's right-hand side is its negative), where `U` is the stage state
+  vector (`f_i == U[i]`); neighbour states are read through `neighbour_states(U, pg)[k]` /
+  `neighbour_differences(U, pg, f_i)[k]` for a slot `k` of `nb_slice`, and `ib` holds the per-slot scratch (`df_flux`,
+  `df_scratch`, `mask`).
 - Must implement `@inline scheme_order(interp) -> Int`: the maximum **consistency order**. Every
   scheme reads `pg.core.particle_orders` in this convention (MUSCL: reconstruction degree = order − 1).
-- Optional: `prepare_geometry!(interp, pg)` (refresh geometry-dependent caches), `uses_slot_buffers(interp)` (`false` if the per-slot flux buffers are never used), `divergence_degree(interp)`, `order_reach(interp, strategy)` (see `API.jl`); on moving grids the interpolator receives the PDE wrapped in an `ALEFrame`.
+- Optional (see `API.jl`): `update_size!(interp, N_particles)` (grow per-particle buffers), `update_content!(interp, i,
+  f_i, nb_slice, pg, U, ib)` (the pre-pass, e.g. caching gradients), `prepare_geometry!(interp, pg)` (refresh
+  geometry-dependent caches), all no-ops by default; `uses_slot_buffers(interp)` (`false` if the per-slot flux buffers
+  are never used), `divergence_degree(interp)`, `order_reach(interp, strategy)`, `has_cached_gradients(interp)` /
+  `cached_gradients(interp)`. On moving grids the interpolator receives the PDE wrapped in an `ALEFrame` or a
+  `LagrangianFrame`.
 """
 abstract type DivergenceInterpolator end
 
@@ -137,10 +145,15 @@ Defines the spatial dimensions `D`, number of equations `M` and numeric type `T`
 # API Requirements
 - `flux(eq::HyperbolicPDE, U::State)`: Returns the analytical `Flux{D, M, T}`.
 - `max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int)`: Returns the maximum local wave speed in dimension `d`.
+
+Both are derived for the two special structures: a linear diagonal transport implements `transport_speeds(eq, d)`
+instead (flux `a_d .* U`, bound `maximum(abs.(a_d))`), a scalar equation (`M = 1`) gets `max_eigenvalue` from its
+signed speed `wave_speed(eq, U, d)`.
+
 # Optional API
-- `prim2cons(eq, U)` / `cons2prim(eq, U)`: Conversion utilities between state representations.
 - `wave_speed(eq, U, d)`: the signed characteristic speed of a scalar equation (`M = 1`), for the upwind schemes,
-  WENO and `UpwindFlux`. The other optional hooks are listed in `API.jl` and on the docs page of the API.
+  WENO and `UpwindFlux`. The other optional hooks (moving grids, MOOD, free bodies, block equations) are listed in
+  `API.jl` and on the docs page of the API, with the feature that needs each.
 """
 abstract type HyperbolicPDE{D, M, T} end
 

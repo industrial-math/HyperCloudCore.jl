@@ -31,8 +31,6 @@ struct CentralDivergence{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS} <: DivergenceIn
     interpolators::INTERPS
 end
 
-@inline update_size!(::CentralDivergence, ::Int) = nothing
-@inline update_content!(::CentralDivergence, args...) = nothing
 @inline scheme_order(::CentralDivergence{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
 
 # The MLS gradient interpolators of degrees `1 … order` (the per-particle order picks one; Central, WENO and Upwind)

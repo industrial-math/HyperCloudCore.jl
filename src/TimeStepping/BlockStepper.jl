@@ -27,16 +27,24 @@ package on every block with the same grid, stencils and weights.
 Every `HyperbolicPDE` is a block equation with one block: the defaults are `num_blocks = 1`,
 `block_flux = flux` and `block_max_eigenvalue = max_eigenvalue`, so the block pipeline reproduces the standard
 one for any equation. A block equation whose blocks are linear diagonal transports (a discrete-velocity model) gives
-their speeds too ([`block_transport_speeds`](@ref)): the per-component upwind dissipation of the numerical fluxes.
+their speeds ([`block_transport_speeds`](@ref)) instead of `block_flux`, which then defaults to `a_{b,d} .* U`: the
+per-component upwind dissipation of the numerical fluxes. The rest of the block contract (per block: the signed speed,
+the admissibility, the shifted bound; across the blocks: the admissibility, the fluid velocity, the stress moments, in
+their additive forms for a state split over devices) is optional, see the API page.
 """
 num_blocks(::HyperbolicPDE) = 1
 
 """
     block_flux(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> Flux{D, W, T}
 
-Physical flux of block `b` of a block equation (see [`num_blocks`](@ref)); the default is `flux(eq, U)`.
+Physical flux of block `b` of a block equation (see [`num_blocks`](@ref)). The default is the linear diagonal transport
+`a_{b,d} .* U` of a block equation that gives its [`block_transport_speeds`](@ref) `a_{b,d}` (a discrete-velocity model
+implements those instead), else `flux(eq, U)` (an ordinary equation run as one block).
 """
-@inline block_flux(eq::HyperbolicPDE, U::State, b::Int) = flux(eq, U)
+@inline block_flux(eq::HyperbolicPDE, U::State, b::Int) = _block_flux_default(block_transport_speeds(eq, 1, b), eq, U, b)
+@inline _block_flux_default(::Nothing, eq, U, b::Int) = flux(eq, U)
+@inline _block_flux_default(::StaticVector, eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) where {D, W, T} =
+    Flux{D, W, T}(ntuple(@inline(d -> block_transport_speeds(eq, d, b) .* U), Val(D)))
 
 """
     block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int) -> T
@@ -81,16 +89,20 @@ dissipation of a Lagrangian frame vanishes where it should.
 The rest of the equation contract per block, which the schemes, numerical fluxes and MOOD call on the
 [`BlockOf`](@ref) wrapper: the signed speed of a block of one component ([`wave_speed`](@ref); `UpwindFlux`, the
 upwind divergences, WENO), the physical admissibility of the block's candidate (MOOD's PAD per block;
-[`block_admissible`](@ref) adds the check across the blocks). The defaults are the equation's own
-`wave_speed(eq, U, d)` and `is_admissible(eq, U)`: exact for an ordinary equation run as one block
-(the block is the whole state), and `is_admissible` defaults to "every component finite" for any equation. A
-block equation with several blocks implements them per block where its schemes need them.
+[`block_admissible`](@ref) adds the check across the blocks). The defaults are the speed of a block of one component
+that gives its [`block_transport_speeds`](@ref) (a discrete-velocity block of one velocity), else the equation's own
+`wave_speed(eq, U, d)`, and `is_admissible(eq, U)`: exact for an ordinary equation run as one block (the block is the
+whole state), and `is_admissible` defaults to "every component finite" for any equation. A block equation with
+several blocks implements them per block where its schemes need them.
 
 `block_wave_speed` replaces the deprecated `block_velocity` (the `W × W` advection matrix of the block, of which only
 the entry `[1, 1]` was read): the default is `block_velocity(eq, U, d, b)[1, 1]`, so that an equation that still
-implements it keeps working for now, and that in turn defaults to the equation's own `wave_speed`.
+implements it keeps working for now (without block transport speeds), and that in turn defaults to the equation's own
+`wave_speed`.
 """
-@inline block_wave_speed(eq::HyperbolicPDE, U::State, d::Int, b::Int) = block_velocity(eq, U, d, b)[1, 1]
+@inline block_wave_speed(eq::HyperbolicPDE, U::State, d::Int, b::Int) = _block_wave_speed(block_transport_speeds(eq, d, b), eq, U, d, b)
+@inline _block_wave_speed(a::StaticVector{1}, eq, U, d::Int, b::Int) = @inbounds a[1]
+@inline _block_wave_speed(a, eq, U, d::Int, b::Int) = block_velocity(eq, U, d, b)[1, 1]
 
 """
     block_is_admissible(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> Bool
@@ -104,9 +116,11 @@ the family); the default is `is_admissible(eq, U)`.
     block_admissible(eq::HyperbolicPDE, Y, N, nb, p) -> Bool
 
 Physical admissibility of particle `p` of a block equation across its blocks (the PAD of MOOD in the block
-pipeline; block `b` of the particle is `Y[(b - 1) N + p]`): the default `true` leaves the per-block check (every
-block finite, `is_admissible` of the `BlockOf` wrapper) as the only one; a discrete-velocity model adds the
-positivity of the moments here. Runs inside kernels.
+pipeline; block `b` of the particle is `Y[(b - 1) N + p]`): a discrete-velocity model checks the positivity of the
+moments here. The default is the additive form (`finalize_admissible` of `block_admissible_partial` over all blocks, see
+[`admissible_partial_type`](@ref)) for an equation that gives it, else `true`, which leaves the per-block check (every
+block finite, `is_admissible` of the `BlockOf` wrapper) as the only one. An equation implements the additive form (which
+a state split over devices needs too) rather than this function. Runs inside kernels.
 """
 @inline block_admissible(eq::HyperbolicPDE, Y, N::Int, nb::Int, p::Int) = _block_admissible(admissible_partial_type(eq), eq, Y, N, nb, p)
 @inline _block_admissible(::Nothing, eq, Y, N, nb, p) = true
@@ -117,7 +131,10 @@ positivity of the moments here. Runs inside kernels.
 
 The fluid velocity of particle `p` of a block equation across its blocks (block `b` at `Y[(b - 1) N + p]`): what a
 `LagrangianMover` or `ScaledLagrangianMover` moves the particle with in the block pipeline (a discrete-velocity
-model: the mean velocity of the moments). Runs inside kernels. No default.
+model: the mean velocity of the moments). Runs inside kernels. The default is the additive form
+(`finalize_fluid_velocity` of `block_fluid_velocity_partial` over all blocks, see
+[`fluid_velocity_partial_type`](@ref)) for an equation that gives it, else an error: an equation implements the additive
+form (which a state split over devices needs too) rather than this function.
 """
 @inline block_fluid_velocity(eq::HyperbolicPDE, Y, N::Int, nb::Int, p::Int) = _block_fluid_velocity(fluid_velocity_partial_type(eq), eq, Y, N, nb, p)
 @inline _block_fluid_velocity(::Nothing, eq, Y, N, nb, p) =
