@@ -836,7 +836,8 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
             ts.explicit_sources, ts.work.dirty, full, moving, t, zero(State{M, T}), zero(Space{D, T}))   # (20 arguments)
     walls = _scheme_flux(interp)
     if walls isa WallFaces
-        _wall_flux_pass!(_rhs_flux!, backend, walls, pg, args, Val(10), split)   # (the particles away from the walls with the plain flux)
+        # (the particles away from the walls with the plain flux, those next to them without the wall pairs, then the pairs)
+        _wall_flux_pass!(_rhs_flux!, backend, walls, pg, args, Val(10), split, (eq, Y, K_E, ts.work.dirty, full, zero(State{M, T})))
     else
         split ? _foreach_particle_paths(_rhs_flux!, backend, N, args, Val(10)) : foreach_particle(_rhs_flux!, backend, N, args)
     end

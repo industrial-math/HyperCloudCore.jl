@@ -25,7 +25,7 @@ exactly. A wall holds the mass when both sums vanish for it.
    a = \mathrm{mass}\big[c\cdot F^*(U_i, 0)\big], \qquad b = \mathrm{mass}\big[c\cdot F^*(0, E)\big], \qquad \lambda = -\frac{a}{b},
    ```
 
-   $a$ what the particle sends, $b$ what the wall sends, and for a flux that is linear in the states the mass flux $a + \lambda b$ of the pair is zero by construction, whatever the direction of the pair and wherever the ghost sits. A pair with $a \le 0$ or $b \ge 0$ cannot be closed (the weights of a one-sided stencil can point that way) and keeps $U_i$ on both sides. Both numbers are sums over the axes of the half mass fluxes $\mathrm{mass}[F^*_d(U, 0)]$ and $\mathrm{mass}[F^*_d(0, U)]$ of the two states (per conserved quantity), which a pass before the flux pass evaluates once per layer particle; the flux pass gets $\lambda$ of a pair from $2D$ numbers per side and quantity. The ghost's state enters the fluxes no more; it still enters the gradients of its neighbours and the stencils of the limiter and of MOOD.
+   $a$ what the particle sends, $b$ what the wall sends, and for a flux that is linear in the states the mass flux $a + \lambda b$ of the pair is zero by construction, whatever the direction of the pair and wherever the ghost sits. A pair with $a \le 0$ or $b \ge 0$ cannot be closed (the weights of a one-sided stencil can point that way) and keeps $U_i$ on both sides. Both numbers are sums over the axes of the half mass fluxes $\mathrm{mass}[F^*_d(U, 0)]$ and $\mathrm{mass}[F^*_d(0, U)]$ of the two states (per conserved quantity), which a pass before the flux pass evaluates once per layer particle; the pass of the wall pairs gets $\lambda$ of a pair from $2D$ numbers per side and quantity. The ghost's state enters the fluxes no more; it still enters the gradients of its neighbours and the stencils of the limiter and of MOOD.
 2. **The pair defects next to the wall are handed back through the wall's emission.** With the residual of a band particle $q$ (an interior particle with a layer particle in its stencil; a layer particle has a ghost of a closing wall in its stencil) and what a layer particle $p$ receives from the wall,
 
    ```math
@@ -40,7 +40,20 @@ exactly. A wall holds the mass when both sums vanish for it.
 
    where $\tilde r$ are the residuals after the band particles outside the layer have handed theirs to the layer particles of their stencil. So $\sum_p \mu_p e_p = \sum_q r_q$: the layer gets back what the band lost. The pieces of the budget do not vanish particle by particle for a consistent solution (they cancel over the depth of the layer), which is why the factor is spread over the stencil; $\mu$ is kept in $[-1, \text{cap}]$ (a wall emits no less than nothing).
 
-The scaled emission is the scheme's own divergence of the emitted parts, computed by the same flux pass in an emission mode, so it takes the weights the pass took (the cached fit, the dynamic fit of a particle MOOD lowered, the buffered fit). MOOD's partial passes recompute the fluxes of some particles of a stage: the residuals of those are recomputed, the factors of all, and the others get the difference to the factor their right-hand side holds.
+The scaled emission is the scheme's own divergence of the emitted parts: it is contracted with the slot weights the flux pass took (the cached fit, or the dynamic fit of a particle MOOD lowered). MOOD's partial passes recompute the fluxes of some particles of a stage: the residuals of those are recomputed, the factors of all, and the others get the difference to the factor their right-hand side holds.
+
+**The passes.** On a device every hook of the walls compiled into MUSCL's flux kernel costs registers and local memory in each of its work-items, so the flux kernel carries no wall state of the pairs with the ghosts:
+
+| pass | over | does |
+|:-----|:-----|:-----|
+| half fluxes (and local faces) | the layer | the half mass fluxes of the particle's state (block pipeline: summed over its blocks); next to a wall with local faces its local face and the half fluxes in the wall's frame (a launch of its own) |
+| flux pass, away from the walls | role 0 | the flux the faces wrap, as without walls |
+| flux pass, next to the walls | band and layer | the same flux; the slots of the ghosts of closing walls are skipped, and the residual of the interior pairs is accumulated |
+| wall pairs | the layer (whose fluxes are computed) | per slot of a ghost of a closing wall: the density of the emission from the half fluxes, the pair's flux difference $c \cdot (F^*(U_i, \lambda E + \chi U_i) - F(U_i))$ added to the right-hand side, what the particle sends, and what a pair that cannot be closed carries into the residual |
+| factors | band and layer | $Z$, the handing over and $\mu$ (three passes) |
+| emission | the layer | $c \cdot F^*(0, \mu \lambda E)$ per slot of a ghost of a closing wall, subtracted from the right-hand side |
+
+The wall pairs and the emission loop over the particle's slots directly (no reconstruction, no MOOD order, no scheme dispatch); on a device they run, like the flux pass, once for the particles with the cached fit and once for the others (whose dynamic fit they factorise themselves).
 
 **The volumes have to be a quadrature up to the wall.** What is conserved is $\sum V U$ with the grid's volumes. The default [`ShepardVolumes`](@ref) give a particle on a wall a whole cell, and their content is not the mass: in a 1-D tube next to a hot wall it is conserved to round-off while the mass by the trapezoid rule changes by $4.6\cdot10^{-3}$ at 50 particles (and by $6.9\cdot10^{-5}$ with MLS volumes). Use [`MLSVolumes`](@ref) (`:volumes => :mls` in the `Grid` namespace).
 
