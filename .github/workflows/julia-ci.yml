@@ -14,7 +14,7 @@ on:
 
 concurrency:
   # cancel intermediate runs of the same pull request
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-edited' || '' }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
 permissions:
