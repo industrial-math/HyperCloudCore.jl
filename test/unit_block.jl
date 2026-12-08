@@ -4,6 +4,7 @@
 # =========================================================================
 
 @isdefined(block_pg_1d) || include("block_helpers.jl")
+using HyperCloudCore: kernel_ir_findings
 
 @testset "Block pipeline" begin
     @testset "State arrays are passed explicitly: the mass and the time step of a separate array, the BC reference" begin
@@ -314,6 +315,18 @@
         _, Y_r = run(TabledTransport(eq_p; scale = -1.0))
         _, Y_m = run(DiscreteTransport(Val(2), [(-v[1],) for v in speeds]))
         @test Y_r == Y_m && Y_r != Y_p
+        # the host-side check of the kernel rules (kernel_ir.jl): the plain transport reads its speeds with a run-time
+        # index into the equation (an argument of the flux kernel), the tabled one from the array
+        rb = RecordingBackend(Any[])
+        run(eq_p; backend = rb)
+        dyn = reduce(vcat, [f.dynamic for f in kernel_ir_findings(rb.launches)])
+        @test any(l -> occursin("discrete_transport.jl", l), dyn)
+        rb = RecordingBackend(Any[])
+        run(eq_t; backend = rb)
+        found = kernel_ir_findings(rb.launches)
+        @test length(found) > 5 && all(f -> isempty(f.dynamic), found)
+        # (and no closure kept as a call in the kernels of the block step)
+        @test !any(f -> any(c -> occursin(r"^(#\d+|\S*##\d+) ", c), f.calls), found)
     end
 
     @testset "Boundary conditions per block (inflow Dirichlet, outflow) and the KernelAbstractions CPU backend" begin

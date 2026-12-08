@@ -267,6 +267,13 @@ end
 @inline HyperCloudCore.block_wall_apply(::WallSumOp, eq::DiscreteTransport, U::State, b::Int, prm, wall, Y, N, nb, g) = U
 
 # A backend that counts the kernel launches (runs them on the Polyester backend)
+# A backend that records the kernel instances of a computation for the host-side check of the kernel rules
+# (`HyperCloudCore.kernel_ir_findings`)
+struct RecordingBackend <: HyperCloudCore.ExecutionBackend
+    launches::Vector{Any}
+end
+HyperCloudCore.foreach_particle(body::F, b::RecordingBackend, N::Int, args::Tuple) where {F} =
+    (HyperCloudCore.record_launch!(b.launches, body, args); foreach_particle(body, PolyesterBackend(), N, args))
 struct CountingBackend <: HyperCloudCore.ExecutionBackend end
 const LAUNCHES = Ref(0)
 HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = (LAUNCHES[] += 1; foreach_particle(body, PolyesterBackend(), N, args))

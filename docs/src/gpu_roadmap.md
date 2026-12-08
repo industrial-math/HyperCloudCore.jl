@@ -32,6 +32,14 @@ set_backend!(CUDABackend())                 # from CUDA.jl (likewise ROCBackend(
   `(A * B) * C`). A call that is not inlined and gets the equation, or anything else that lives in the arguments, gets
   a pointer into them, with the same copy of all arguments as a consequence.
 
+Both were found with a compiler probe outside the repository that builds the CUDA kernels of a run for `sm_70` without
+a GPU (the run on a recording `KABackend`, the arguments through `cudaconvert`, the kernels through CUDA.jl's compiler
+configuration and `ptxas -v`) and reports their registers, local memory, the source lines of the run-time indices and the
+calls that were not inlined; it matched a V100 profile to within 16 bytes. Without CUDA packages,
+`HyperCloudCore.kernel_ir_findings` (`src/KernelIR.jl`, with a recording backend of the tests, `record_launch!`) checks
+the same two things on the host: it records the launches of a run and looks at the optimised Julia IR of every kernel
+body for calls that were not inlined and for run-time indices into a static vector that comes from the arguments (the
+block tests and HyperCloud's tests of the conservative walls run it on their kernels).
 
 ## Tables for the kernels
 
