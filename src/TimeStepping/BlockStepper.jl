@@ -1013,7 +1013,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
     # walls that close their pairs (`WallFaces`): the half fluxes of the particles next to them before the pass, the
     # residuals of the blocks after every launch, the closure at the end
     walls = _scheme_flux(interp)
-    walls isa WallFaces && _wall_before_flux!(walls, eq, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
+    walls isa WallFaces && _wall_before_flux!(walls, eq, ts.block_table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
     for blocks in _launch_chunks(ts, nb)
         args = (PerBlock(stages.Y_stages[i]), isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
                 stages.work.changed, true)
@@ -1369,8 +1369,14 @@ end
     m = wall_mass(eq, U)
     return SVector{L, typeof(m)}(ntuple(l -> l == s ? m : zero(m), Val(L)))
 end
-@inline _scale(eq::BlockOf, U, s) = (@inbounds s[wall_block_species(eq.eq, eq.b)]) * U
-@inline _mask(eq::BlockOf, χ) = @inbounds χ[wall_block_species(eq.eq, eq.b)]
+# (in the kernels the species and the mass of a block come from the faces' table, `_mass_table`)
+@inline _wsp(w::WallFaces, eq::BlockOf) = (@inbounds w.mtab[eq.b])[2]
+@inline _scale(w, eq::BlockOf, U, s) = (@inbounds s[_wsp(w, eq)]) * U
+@inline _mask(w, eq::BlockOf, χ) = @inbounds χ[_wsp(w, eq)]
+@inline _wmass(w, eq::BlockOf, x) = _tab_mass((@inbounds w.mtab[eq.b])[1], x)
+# The block `b` of `eq` with its row of the stepper's table of transport speeds (`nothing`: none)
+@inline _blockof(eq, ::Nothing, b::Int) = BlockOf(eq, b)
+@inline _blockof(eq, table, b::Int) = BlockOf(eq, b, (@inbounds table[b]))
 # (a block: its residual into the launch slot's array, gathered per species after the launch, the flux pass's first and the
 # wall pairs' added; what the particle sends is the same for every block and stored by one of them)
 @inline _wall_resid_zero(w::WallFaces, eq::BlockOf) = zero(eltype(w.slot))
