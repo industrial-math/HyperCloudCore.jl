@@ -18,7 +18,7 @@
 # particles: the same for every backend of one element type (round-off aside).
 
 using HyperCloudCore, StaticArrays, LinearAlgebra, Printf
-import HyperCloudCore: flux, max_eigenvalue, velocity
+import HyperCloudCore: flux, max_eigenvalue, wave_speed
 
 const T      = Dict("Float64" => Float64, "Float32" => Float32)[get(ENV, "BENCH_T", "Float64")]
 const n      = parse(Int, get(ENV, "BENCH_N", "250"))
@@ -39,20 +39,18 @@ end
 set_backend!(PolyesterBackend())                                 # grids are built on the host
 
 # Diagonal linear system: equation m is advected with speed c[d][m] along axis d.
-struct DiagAdvection{D, M, T, L} <: HyperbolicPDE{D, M, T}
+struct DiagAdvection{D, M, T} <: HyperbolicPDE{D, M, T}
     c::SVector{D, SVector{M, T}}
     amax::SVector{D, T}
-    jac::SVector{D, SMatrix{M, M, T, L}}
 end
 function DiagAdvection{D, M, T}(c::SVector{D, SVector{M, T}}) where {D, M, T}
     amax = SVector{D, T}(ntuple(d -> maximum(abs, c[d]), Val(D)))
-    jac  = SVector{D, SMatrix{M, M, T, M * M}}(ntuple(d -> SMatrix{M, M, T}(Diagonal(c[d])), Val(D)))
-    return DiagAdvection{D, M, T, M * M}(c, amax, jac)
+    return DiagAdvection{D, M, T}(c, amax)
 end
 @inline flux(eq::DiagAdvection{D, M, T}, U::State{M, T}) where {D, M, T} = Flux{D, M, T}(ntuple(d -> eq.c[d] .* U, Val(D)))
 @inline max_eigenvalue(eq::DiagAdvection, U::State, d::Int) = eq.amax[d]
 @inline max_eigenvalue(eq::DiagAdvection{D, M, T}, U::State, d::Int, shift::Real) where {D, M, T} = maximum(abs, eq.c[d] .- T(shift))
-@inline velocity(eq::DiagAdvection, U::State, d::Int) = eq.jac[d]
+@inline wave_speed(eq::DiagAdvection, U::State, d::Int) = eq.c[d][1]      # (read for M = 1 only)
 
 dx    = one(T) / n
 geom  = get_rectangular_domain(T, ntuple(_ -> 0.0, D), ntuple(_ -> 1.0, D); is_periodic = ntuple(_ -> true, D))
