@@ -21,7 +21,7 @@ F_{\text{num},d} = \tfrac12 \left( F_d(U_L) + F_d(U_R) - s_d\, (U_R - U_L) \righ
 \qquad s_d = \max\big(\lambda_d(U_L), \lambda_d(U_R)\big),
 ```
 
-with $\lambda_d$ from `max_eigenvalue(eq, U, d)`. It needs no eigen-decomposition and works for any system.
+with $\lambda_d$ from `max_eigenvalue(eq, U, d)` (the wave speed bound at `shift = 0`). It needs no eigen-decomposition and works for any system.
 
 ### Linear diagonal transport
 
@@ -52,7 +52,7 @@ falling back to $|{\tt wave\_speed}(eq, U_L, d)|$ when $|U_R - U_L| \le \sqrt{\v
 
 ## On moving grids
 
-On a moving grid the stepper passes the PDE wrapped in an `ALEFrame`, whose flux is $F - wU$, whose `max_eigenvalue` is the shifted spectrum and whose [`wave_speed`](@ref) is the shifted speed. Both fluxes therefore dissipate with the *relative* wave speed without any change to the flux code. For the full reduction in dissipation, the PDE should implement the four-argument `max_eigenvalue(eq, U, d, shift)` (see [Moving Grids (ALE)](@ref)); with [`transport_speeds`](@ref) its default is the exact `maximum(|a_d − shift|)`.
+On a moving grid the stepper passes the PDE wrapped in an `ALEFrame`, whose flux is $F - wU$, whose `max_eigenvalue` is the shifted spectrum and whose [`wave_speed`](@ref) is the shifted speed. Both fluxes therefore dissipate with the *relative* wave speed without any change to the flux code. The frame calls the equation's wave speed bound `max_eigenvalue(eq, U, d, shift)` with its velocity as the shift (see [Moving Grids (ALE)](@ref)); the defaults of a scalar equation (`|wave_speed − shift|`) and of [`transport_speeds`](@ref) (`maximum(|a_d − shift|)`) are exact.
 
 ## Writing your own
 

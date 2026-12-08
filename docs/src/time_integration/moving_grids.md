@@ -23,7 +23,7 @@ The second equation is the original PDE seen from a frame moving with $w_i$. Hyp
 |---|---|
 | `flux(a, U)` | $F_d(U) - w_d\, U$ |
 | `wave_speed(a, U, d)` | $\partial F_d/\partial U - w_d$ (scalar equations) |
-| `max_eigenvalue(a, U, d)` | `max_eigenvalue(eq, U, d, w_d)` = $\max \lvert\lambda_d - w_d\rvert$ |
+| `max_eigenvalue(a, U, d)` | `max_eigenvalue(eq, U, d, w_d)` = $\max \lvert\lambda_d - w_d\rvert$ (a shift of the frame adds to `w_d`) |
 | `cons2prim` | forwarded to `eq` |
 
 Every scheme therefore reconstructs, upwinds and dissipates with respect to the *relative* velocity, without knowing that the grid moves. For $w = u$ in linear advection the relative flux vanishes identically and the state is carried exactly; the test suite checks this for every scheme. This frame is used for the `PrescribedMover` (a smooth velocity) and for every scheme other than MUSCL.
@@ -76,10 +76,10 @@ The MOOD checkpoint for stage $k$ recomputes $K_{E,k-1}$, so the geometry is swi
 
 ```julia
 fluid_velocity(eq, U) -> Space{D, T}                       # Lagrangian movers only
-max_eigenvalue(eq, U, d, shift) -> T                       # optional, recommended
+max_eigenvalue(eq, U, d, shift) -> T                       # the wave speed bound (always required)
 ```
 
-The default of the four-argument `max_eigenvalue` is the safe bound $\max|\lambda_d| + |w_d|$. That keeps the scheme stable but gives it more dissipation than the relative speed calls for. Override it with the exact $\max_k |\lambda_{d,k} - w_d|$ to obtain the full benefit of a Lagrangian frame; this matters for Rusanov fluxes in particular. An equation with linear diagonal transport ([`transport_speeds`](@ref)) gets the exact value by default, and its Rusanov flux dissipates every component with its own relative speed $|a_{k,d} - w_d|$ in both frames.
+The wave speed bound is one hook for every frame: `max_eigenvalue(eq, U, d, shift)` is $\max_k |\lambda_{d,k} - \mathrm{shift}|$, the grid at rest calls it with `shift = 0` (the three-argument form) and the frames with the frame velocity $w_d$. With the exact relative bound a Lagrangian frame gets its full reduction of the dissipation; this matters for Rusanov fluxes in particular. A scalar equation gets the exact $|\text{wave\_speed}(U) - w_d|$ by default, an equation with linear diagonal transport ([`transport_speeds`](@ref)) the exact $\max_k |a_{k,d} - w_d|$, and its Rusanov flux dissipates every component with its own relative speed $|a_{k,d} - w_d|$ in both frames. An equation that still implements only the three-argument form of 0.9 runs on moving grids with the safe bound $\max|\lambda_d| + |w_d|$ (a system without transport speeds; deprecated, the stepper warns).
 
 ## Limitations
 
