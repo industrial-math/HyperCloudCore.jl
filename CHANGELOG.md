@@ -10,7 +10,109 @@ changelog.
 
 ## [Unreleased]
 
-See the open pull requests; filled in at release.
+A breaking release: the API contracts were simplified after the design review of 2026-12-06. A physics package writes
+fewer methods (HyperCloud: 144 → about 100 methods on this package's functions). See *Migration* at the end of this
+section.
+
+### Breaking
+
+- `velocity(eq, U, d)` (an `M × M` matrix of which only `[1, 1]` was read) is replaced by the scalar
+  `wave_speed(eq, U, d)`, `block_velocity` by `block_wave_speed`; the deprecated names are removed. (#66, #74)
+- `has_entropy` is split into `has_specific_entropy` (`MOODsmin`) and `has_entropy_density` (`MOODsprod`); both are
+  derived from the methods an equation implements. The exported underscore names `_extract_order`,
+  `_divergence_degree`, `_order_reach` are `scheme_order`, `divergence_degree`, `order_reach`. (#66, #71, #74)
+- The option `reset_orders_per_stage` and the step's separate state argument `ts(eq, pg, t, dt, U)` are removed; the
+  builders refuse the `Time` key. (#66)
+- One wave-speed bound: equations implement `max_eigenvalue(eq, U, d, shift)` (the bound of `|λ − shift|`); the
+  3-argument form is the shift-0 call. Scalar equations get `abs(wave_speed − shift)`, transports
+  `maximum(abs.(a_d .- shift))` by default; the over-dissipative default `max_eigenvalue + |shift|` is gone. An
+  equation with only the 3-argument form keeps working with a deprecation warning when the stepper is built. Block
+  equations: `block_max_eigenvalue(eq, U, d, b, shift)`. (#76)
+- Block equations give their moments per block: `block_moments(eq, U::State{W}, b)`; the stepper sums them over the
+  blocks (or a part's block range on split states) and owns all state indexing. This replaces the additive
+  reductions `admissible_partial_type`/`block_admissible_partial`, `fluid_velocity_partial_type`/
+  `block_fluid_velocity_partial` and the sources' `reduction_partial_type`/`block_partial(st, p, Y, …)`;
+  `block_stress_moments(eq, U, b)` is per block too. `block_admissible`, `block_fluid_velocity` and `block_reduce` are
+  no longer extension hooks. Argument order of the reduction hooks: state, `dt_coeff`, then `(p, pg, t)`:
+  `finalize_reduction(st, m, dt_coeff, p, pg, t)`, `grid_velocity(mover, eq, U, p, pg, t)`. (#75)
+- `block_data` and the 4-argument `block_flux` are removed: a discrete-velocity model gives
+  `transport_speeds`/`block_transport_speeds` instead. (#67)
+- The wall-face hooks: Core closes the wall pairs with the run's own flux; `wall_half_fluxes`, `wall_half_zero`,
+  `wall_pair_state`/`_emission`/`_outflow`/`_target` and `wall_local_zero` are removed, `wall_emission(face, eq, loc)`
+  is new, `wall_local_face(face, eq, U_i, w)` loses its `half` argument. (#69)
+- `BlockTimeStepper(eq, inner::GeneralRKTimeStepper, sources)` and `ts.inner` are removed (`ts.stages`); the
+  `GeneralIMEXTimeStepper` alias, the 0.9.1 form of `compute_explicit_rhs!` and the six-argument boundary-condition
+  call are removed (conditions implement `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`). (#74)
+- `prim2cons` moves to HyperCloud (Core never called it); `has_cached_gradients` is gone,
+  `cached_gradients(interp) === nothing` means no cache. (#74)
+- `BlockDevices` refuses free bodies (the split step left them at rest). (#68)
+
+### Added
+
+- `transport_speeds(eq, d)` / `block_transport_speeds(eq, d, b)`: the speeds of a linear diagonal transport;
+  `RusanovFlux`, `UpwindFlux` and `AlignedRusanovFlux` give such an equation the per-component upwind dissipation,
+  and `flux`, `max_eigenvalue`, `wave_speed` and the block flux derive from them. (#67, #71)
+- `build_block_timestepper(context, sources; …)` with the options of `build_timestepper`. (#68)
+- `parent_equation(eq)`: a block form names its whole equation, and the wall hooks (`wall_species`, `wall_face`,
+  `wall_traction`) forward to it. (#75)
+- Derived defaults: `max_eigenvalue` and `fluid_velocity` of scalar equations from `wave_speed`, the entropy and
+  shock-sensor traits and `stress_moments_type` from the methods an equation has, `update_size!` of a scheme as a
+  no-op. (#71)
+- Docs: Verification and Benchmarks pages (the measured results moved out of the explanations), a Changelog page,
+  API contract tables that match the code. (#73)
+
+### Changed
+
+- The standard and block pipelines share one block step over parts (`StageBuffers`; `BlockDevices` only adds the
+  exchanges), one MOOD criterion setup, one outflow donor search and one ghost fit (the standard condition is the
+  one-block case of the weights form: ghost states change at round-off, at most 1.8e-14 relative in Float64; the
+  block scratch shrinks to 16 bytes per particle). (#68, #70, #77); the standard stepper is the one-part case of the block step driver, which decides the feature differences of the two pipelines in one place (#78)
+- A one-block ordinary equation run through the block pipeline on a moving grid gets its exact shifted bound and
+  matches the standard stepper (it differed by 3e-3). (#76)
+- Block runs differ at round-off (≤ 5e-14) from the per-block summation of the moments. (#75)
+- Compilation: the `WallFaces` constructor is inferred for concrete arguments only, which removes about 150 s from
+  the first run of every session (and of every test process). (#72)
+- The wall-face flux pass runs in three launches (bulk, band, layer), and the wall kernels carry less state. (#64, #69)
+
+### Fixed
+
+- MOODu3 had no tolerance on the block pipeline. (#63)
+- Wall faces at degree ≥ 3, the clearance velocity of free bodies, block `K_I`, MOOD forcing, float types, domain
+  checks, `Moving` at t = 0, free-body clearance and knots (A1 review). (#58, #60, #61)
+- The SSP coefficient is taken from the tableau as given (implicit sources with an explicit tableau got a substep
+  ratio of 0). (#68)
+- Wall faces are refused outside MUSCL; unwrapped closing walls warn. (#65)
+
+### Removed
+
+- The non-conservative jump (`nc_jump`) and `pre_solve_update!`. (#62)
+
+### Migration
+
+| Old | New |
+|:--|:--|
+| `velocity(eq, U, d)` | `wave_speed(eq, U, d)` (a scalar) |
+| `block_velocity` | `block_wave_speed` |
+| `has_entropy` | implement `specific_entropy` / `entropy_density` (the traits follow) |
+| `_extract_order`, `_divergence_degree`, `_order_reach` | `scheme_order`, `divergence_degree`, `order_reach` |
+| `max_eigenvalue(eq, U, d)` (and a shifted 4-arg form) | `max_eigenvalue(eq, U, d, shift)` only |
+| `block_max_eigenvalue(eq, U, d, b)` | `block_max_eigenvalue(eq, U, d, b, shift)` |
+| `admissible_partial_type`, `block_admissible_partial`, `fluid_velocity_partial_type`, `block_fluid_velocity_partial` | `block_moments(eq, U, b)` + `finalize_admissible`/`finalize_fluid_velocity` |
+| overriding `block_admissible` / `block_fluid_velocity` | implement the finalizers |
+| `reduction_partial_type`, `block_partial(st, p, Y, N, nb, blocks, pg, t)` | nothing (the equation's moments), or `block_partial(st, eq, U, b)` |
+| `finalize_reduction(st, p, m, pg, t, dt_coeff)` | `finalize_reduction(st, m, dt_coeff, p, pg, t)` |
+| `block_stress_moments(eq, Y, N, nb, p)` | `block_stress_moments(eq, U, b)` |
+| `grid_velocity(mover, eq, p, U, pg, t)` | `grid_velocity(mover, eq, U, p, pg, t)` |
+| `host_reduction(f(Y, N, nb, blocks, p), devs, P)` | `host_reduction(f(U, b), devs)` |
+| `block_data`, 4-argument `block_flux` | `transport_speeds` / `block_transport_speeds` |
+| `wall_pair_*`, `wall_half_*`, `wall_local_zero` | `wall_emission`, `wall_local_face(face, eq, U_i, w)` |
+| `ts.inner`, `BlockTimeStepper(eq, ts, src)` | `ts.stages`, `BlockTimeStepper(eq, ts.stages, src)` |
+| `GeneralIMEXTimeStepper` | `GeneralRKTimeStepper` |
+| `compute_explicit_rhs!` with 8 arguments | the 10-argument form |
+| six-argument boundary-condition functor | add the 7th argument `reference` |
+| `HyperCloudCore.prim2cons` | `HyperCloud.prim2cons` |
+| `has_cached_gradients(g)` | `cached_gradients(g) !== nothing` |
+| `reset_orders_per_stage` | removed |
 
 ## [0.9.17] - 2026-12-06
 
