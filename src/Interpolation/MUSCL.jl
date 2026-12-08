@@ -672,6 +672,13 @@ end
 
 @inline function _streamed_dynamic_b(::Val{B0}, ::Val{q}, muscl::MUSCL{D, M, T}, eq, i, f_i, nb_slice, pg, U, ib, strategy,
                                      eff_order_i) where {B0, q, D, M, T}
+    how, ok = _dynamic_weights(Val(B0), Val(q), muscl, nb_slice, pg)
+    ok || return zero(State{M, T})
+    return _flux_loop(muscl, eq, i, f_i, nb_slice, pg, U, ib, strategy, eff_order_i, how)
+end
+# The slot weights of the dynamic fit of degree `q` over the slots `nb_slice` (the moment matrix assembled and factorised once,
+# every slot's weights solved from it, `_slot_weight`), and whether the moment matrix could be factorised
+@inline function _dynamic_weights(::Val{B0}, ::Val{q}, muscl::MUSCL{D, M, T}, nb_slice, pg) where {B0, q, D, M, T}
     B    = B0 + 1
     invL = one(T) / minimum(pg.meta.dx)
     dists, wts = get_distances(pg), get_weights(pg)
@@ -681,8 +688,35 @@ end
         N_s += wts[k] * (p * p')
     end
     C, ok = _cholesky_moment(N_s)
-    ok || return zero(State{M, T})
-    return _flux_loop(muscl, eq, i, f_i, nb_slice, pg, U, ib, strategy, eff_order_i, DynamicWeights{q}(C, invL))
+    return DynamicWeights{q}(C, invL), ok
+end
+
+# The slot weights of particle `i` for a pass outside the flux loop that contracts flux differences of some of its slots
+# itself (the passes of `WallFaces`): `f(how, args...)` with the weights the flux pass of the particle uses (the cached ones
+# where `cached`, `_muscl_cached`, else those of its dynamic fit); `z` where the dynamic fit is singular (the flux pass gives
+# the particle a zero divergence then). `path` is `Val(:all)` or one pass of a split (`Val(:common)` compiles only the cached
+# weights, `Val(:rare)` only the dynamic ones, see `_CommonPath`); the caller skips the particles of the other pass (`_on_path`).
+@inline function _with_slot_weights(f::F, ::Val{P}, cached::Bool, muscl::MUSCL{D, M, T, B, MO, DO}, i::Int, nb_slice, pg, z,
+                                    args::Tuple) where {F, P, D, M, T, B, MO, DO}
+    P === :common && return f(CachedWeights(), args...)
+    (P === :all && cached) && return f(CachedWeights(), args...)
+    div_idx = @inbounds _divergence_index(Val(DO), Val(D), pg.core.particle_orders[i], length(nb_slice))
+    return _dispatch_dynamic_weights(f, div_idx, Val(_full_div_idx(Val(MO), Val(DO), Val(D))), muscl, nb_slice, pg, z, args)
+end
+@inline _on_path(::Val{:all}, cached::Bool) = true
+@inline _on_path(::Val{:common}, cached::Bool) = cached
+@inline _on_path(::Val{:rare}, cached::Bool) = !cached
+@generated function _dispatch_dynamic_weights(f, div_idx::Int, ::Val{IMAX}, muscl, nb_slice, pg, z, args) where {IMAX}
+    expr = :(_dynamic_weights_call(f, Val($(IMAX - 1)), muscl, nb_slice, pg, z, args))
+    for idx in (IMAX - 1):-1:2
+        expr = :(div_idx == $idx ? _dynamic_weights_call(f, Val($(idx - 1)), muscl, nb_slice, pg, z, args) : $expr)
+    end
+    return Expr(:block, Expr(:meta, :inline), expr)
+end
+@inline function _dynamic_weights_call(f::F, ::Val{q}, muscl::MUSCL{D}, nb_slice, pg, z, args::Tuple) where {F, q, D}
+    how, ok = _dynamic_weights(basis_length(Val(D), Val(q)), Val(q), muscl, nb_slice, pg)
+    ok || return z
+    return f(how, args...)
 end
 
 include("MUSCL_hooks.jl")

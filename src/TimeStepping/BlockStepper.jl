@@ -1041,14 +1041,21 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
     end
     if walls isa WallFaces
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
-        layer = _wall_layer_list!(walls, pg)
-        emit = _with_flux(interp, _emission(walls))
-        for blocks in _launch_chunks(ts, nb)
-            # (the pre-pass is not repeated: the emission pass replaces both interface states of every pair)
-            args = (PerBlockEq(eq, ts.block_table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), walls.role, pg.neighbor.ranges,
-                    PerSlot(stages.int_buffer, stride), PerSlot((emit, ts.grad_scratch), N), stages.mood.strategy, pg, zero(State{W, T}))
-            foreach_block(_wall_emit_body!, backend, N, blocks, args; block_offset = off, list = layer)
-        end
+        # (the emission pass over the layer and all blocks in one launch: it has no scratch per launch slot)
+        args = (PerBlockEq(eq, ts.block_table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
+        _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
+    end
+    return nothing
+end
+# A pass of the wall faces over the listed particles and the blocks `blocks`, on a device in the two passes of a split
+# (`args[K]` the path, see `_wall_listed_paths`)
+function _wall_block_paths(body::F, backend, interp, N::Int, blocks, args::Tuple, ::Val{K}, off::Int, list) where {F, K}
+    list[2] > 0 || return nothing
+    if _split_paths(interp, backend)
+        foreach_block(body, backend, N, blocks, _replace_at(args, Val(K), Val(:common)); block_offset = off, list)
+        foreach_block(body, backend, N, blocks, _replace_at(args, Val(K), Val(:rare)); block_offset = off, list)
+    else
+        foreach_block(body, backend, N, blocks, args; block_offset = off, list)
     end
     return nothing
 end
