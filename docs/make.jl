@@ -66,6 +66,8 @@ makedocs(
             "Abstract Types" => "extending/types.md",
             "Builders"       => "extending/builders.md",
         ],
+        "Verification" => "verification.md",
+        "Benchmarks"   => "benchmarks.md",
         "AI Signoff Report" => "aisignoff.md",
     ],
 )

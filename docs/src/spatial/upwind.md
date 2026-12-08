@@ -21,7 +21,7 @@ UpwindDivergence(T, D, M, order, alg::Symbol, flux::NumericalFluxFunction; div_o
 **Classic.** For each neighbour, the numerical flux between $U_i$ and $U_j$ is evaluated (no reconstruction) and
 
 ```math
-\nabla\cdot F_i \approx 2\, \mathcal D^{(1)}_i\big[\, F_{\text{num},ij} - F(U_i) + \text{nc\_jump}_{ij} \,\big].
+\nabla\cdot F_i \approx 2\, \mathcal D^{(1)}_i\big[\, F_{\text{num},ij} - F(U_i) \,\big].
 ```
 
 See [Numerical Flux Functions](@ref) for the factor 2. The divergence is zero if the particle has fewer than $D + 1$ neighbours (the degree-1 divergence fit has an intercept: $D + 1$ unknowns).

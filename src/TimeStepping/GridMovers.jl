@@ -117,9 +117,8 @@ and the scheme adds to every pair flux difference the term `(w_ij − w_i) ⊗ U
 the conservative form of `D U/D t` in point values (`d(V U)/dt = −V div(F − wU)` with `dV/dt = V div w`, both
 through the same discrete divergence). With the particle's frozen velocity ([`ALEFrame`](@ref)) the update is
 `−div F + w_i·∇U`, a non-conservative product where `w` jumps: a Lagrangian cloud gained mass at a shock at a rate
-independent of the resolution and the shock did not converge to its position (Sod with Euler and BGK, VK and
-EPD2: +0.1–0.5 % of the mass by t = 0.2, the shock 0.011–0.017 too far at every N; the less dissipative the flux,
-the larger the gain). See the moving-grid docs for the measurements.
+independent of the resolution and the shock did not converge to its position (the less dissipative the flux, the
+larger the gain; the measurements are on the [Verification](@ref "The Lagrangian frame: mass and shocks") page).
 """
 struct LagrangianFrame{D, M, T, EQ <: HyperbolicPDE{D, M, T}, KV, VV} <: HyperbolicPDE{D, M, T}
     eq::EQ

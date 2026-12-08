@@ -14,7 +14,7 @@ U_{ij} = U_i + \sum_{\beta} c_{i,\beta}\, p_\beta\!\left(\tfrac12 x_{ij}\right),
 U_{ji} = U_j + \sum_{\beta} c_{j,\beta}\, p_\beta\!\left(-\tfrac12 x_{ij}\right).
 ```
 
-- The divergence is $2\,\mathcal D_i\big[F_{\text{num}}(U_{ij}, U_{ji}) - F(U_i) + \text{nc\_jump}\big]$.
+- The divergence is $2\,\mathcal D_i\big[F_{\text{num}}(U_{ij}, U_{ji}) - F(U_i)\big]$.
 
 ## Construction
 
@@ -45,8 +45,7 @@ least-squares fit of degree $q$ is accurate to $O(h^q)$ for even $q$ but to $O(h
 first monomial the fit misses, $x^{q+1}$, is odd for even $q$ and aliases into the gradient (it projects
 onto $x$), while for odd $q$ it is even and orthogonal to the gradient. Degree $o - 1$ is therefore enough
 for even orders, but MUSCL3 and MUSCL5 were only second and fourth order with it. Fitting the divergence
-of an odd order with degree $o$ restores the order (smooth advection on 20 % jittered grids: MUSCL3 EOC
-2.0 → 3.0, errors 7× smaller). It does not depend on the reconstruction degree: reconstruction degree 2
+of an odd order with degree $o$ restores the order ([Verification](@ref "MUSCL schemes")). It does not depend on the reconstruction degree: reconstruction degree 2
 with divergence degree 2 is second order, with divergence degree 3 third order.
 
 The higher degree has two conditions, checked per particle (`_divergence_index`):
@@ -85,12 +84,7 @@ stencil has too few neighbours (1-D MUSCL3 with $R = 2.5\Delta x$: 4 neighbours,
 cache (`div_weights`, and with it `dweights`) holds every particle's fit at full order *of the degree its stencil
 carries*: the inverse moment matrix of that degree, zero-padded to the full size (the basis is graded, so this is exactly
 the lower-degree fit). Such particles therefore hit the cache, and the CFL estimate sums the weights of the fit in use.
-Up to 0.7.9 the cache was built for the full degree only: it was never hit there (every RHS assembled and factorised
-the lower-degree fit), and the time step came from weights the scheme does not use, $\sum |c_{ij}|\,\Delta x$ = 1.500
-against 0.644 for the fit in use, i.e. a step 2.3 times smaller than the CFL number implies (MUSCL5 with
-$R = 3.5\Delta x$: 1.6 times smaller). Measured on 1-D MUSCL3, $R = 2.5\Delta x$, $N = 2\cdot 10^5$, 8 threads: 16.0 → 12.1 ms
-per step, plus the 2.3 times larger step; errors and EOC of the 1-D convergence runs are unchanged (relative $L^2$
-errors agree to $4\cdot 10^{-4}$ of their value).
+(Up to 0.7.9 the cache was built for the full degree only, so such particles never hit it and the CFL estimate used weights the scheme does not use; see [Verification](@ref "MUSCL schemes") and [Benchmarks](@ref "Cost of the cached MUSCL weights").)
 
 ## The two passes
 
@@ -133,11 +127,7 @@ reconstruction only: no mixed-degree pairs, and the mass error is the integrated
 Without drops the scheme is identical to the plain flux. The price is a more diffusive fallback where MOOD
 drops (the full sum `Σ_d s_d |c_ij,d|` of a high-degree weight set is larger than that of degree 1).
 
-Measured on a 2-D cloud (`R = 5.5 Δx`, jitter 0.2, MUSCL5 with MOOD EPD1/u2, `div_order = 5`), relative mass
-drift at 50² / 100² / 200²: box advection to `t = 1` goes from `+8.0e-3 / +6.2e-3 / +2.0e-3` with the adaptive
-degree to `−1.1e-3 / −5.8e-4 / +5.9e-5` (lattice: `1e-14`), with the same extrema; 2-D Burgers to `t = 3`
-(shock) from `−6.1e-2 / −5.4e-2 / −5.0e-2` to `+7e-5 / −2.4e-4 / −2.2e-4` with no overshoot. The fixed
-degree with the geometric dissipation keeps the mass but overshoots by 11–13 % (box) and 6 % (Burgers).
+On jittered clouds the uniform degree with the aligned flux keeps the mass of box advection and of a Burgers shock to $10^{-3}$ and better without overshoot, where the adaptive degree changes it by up to 6 % and the fixed degree with the geometric dissipation overshoots by 6 to 13 % ([Verification](@ref "MUSCL schemes")).
 
 ## Moment-corrected first-order dissipation
 
@@ -174,13 +164,7 @@ surrounded by its neighbours, and favours the far neighbours, which keeps the ad
   dissipation acts on jumps of size ``O(h^k)``, and a particle that MOOD drops to order 1 sits next to a
   discontinuity, where the ``O(1)`` consistency error is of the size the fallback accepts anyway.
 
-Measured (1-D periodic sine, linear advection, MUSCL1/RK2, AlignedRusanov, CFL 0.4, `t = 10`), L1 error for
-`N = 400 / 1600 / 6400 / 25600` at jitter 0.4: `0.375 / 0.203 / 0.181 / 0.180` without and
-`0.386 / 0.133 / 0.036 / 0.0092` with the correction (first order); the phase lag drops from `0.046` periods to
-`1.2e-3 / 7.7e-5 / 4.9e-6 / 3.0e-7`. The gain needs the diffusion error to fall below the lag: at
-`N = 400`, and in 2-D up to `200²` (sine, `t = 2`, jitter 0.2), the first-order diffusion dominates and the
-added dissipation raises the error by 1–4 %. On a lattice the weights vanish to round-off and the scheme is
-unchanged.
+With the correction the first-order scheme converges at first order on jittered clouds where it stalled before, and the phase lag vanishes under refinement; where the first-order diffusion dominates (coarse clouds) the added dissipation raises the error by a few percent. On a lattice the weights vanish to round-off and the scheme is unchanged ([Verification](@ref "MUSCL schemes")).
 
 ## Streamed divergence
 
