@@ -5,7 +5,7 @@
 # scheme; the flux of a block depends on that block alone, so the right-hand side needs no exchange. What couples the
 # blocks are per-particle reductions (the source parameters, the frame velocity of a moving grid, the cross-block
 # admissibility of MOOD, the kinetic walls' parameters): the devices exchange their partial sums, (D + 2) N numbers
-# at a time, through host buffers (summed in block order), plus the MOOD flags (an OR) and, for a kinetic wall whose
+# at a time, through host buffers (summed in part order), plus the MOOD flags (an OR) and, for a kinetic wall whose
 # operator reads other blocks of a ghost, the mirrored ghost rows. The step runs in lockstep phases over the parts.
 # =========================================================================
 export BlockDevices, BlockPart, host_state, host_reduction
@@ -71,10 +71,11 @@ is the step of [`BlockTimeStepper`](@ref) (the same code, over a list of parts) 
 exchanges, through host buffers, the per-particle partial sums of the reductions, the MOOD flags and the mirrored ghost
 rows of the kinetic walls:
 
-- the sources give their reduction in the additive form ([`reduction_partial_type`](@ref)), the frame velocity of a
-  Lagrangian mover in [`fluid_velocity_partial_type`](@ref), the cross-block admissibility of MOOD in
-  [`admissible_partial_type`](@ref) (an equation that implements `block_admissible` without it is refused); the sums
-  are formed in block order on the host;
+- the per-particle reductions are sums over the blocks of per-block contributions: the sources' parameters
+  ([`block_partial`](@ref), by default the equation's [`block_moments`](@ref)), the frame velocity of a Lagrangian
+  mover and the cross-block admissibility of MOOD (the equation's `block_moments`, finalized by
+  [`finalize_fluid_velocity`](@ref) and [`finalize_admissible`](@ref)); every part sums its blocks, the sums over the
+  parts are formed in part order on the host;
 - the MOOD flag pass runs per part, the flags are OR-ed over the parts, the drop pass runs on every part (the same
   orders everywhere), as does every host-side decision;
 - a kinetic wall: the mirrored ghost rows of all blocks are gathered per tag, or per group of walls with the same
@@ -137,22 +138,16 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
                                                    (parts[j].ts.explicit_sources..., parts[j].ts.implicit_sources...))) &&
             throw(ArgumentError("BlockDevices: parts $j and $k share a source's parameter array; build the sources per part"))
     end
-    # the additive forms the exchange needs
-    for st in (p1.ts.explicit_sources..., p1.ts.implicit_sources...)
-        reduction_partial_type(st.term) === nothing &&
-            throw(ArgumentError("BlockDevices: the source $(typeof(st.term)) gives no additive form of its reduction (`reduction_partial_type`)"))
-    end
-    if !(p1.ts.stages.mood.criterion isa NoMOOD) && admissible_partial_type(eq) === nothing && _overrides_block_admissible(eq)
-        throw(ArgumentError("BlockDevices: $(typeof(eq)) implements `block_admissible` without its additive form (`admissible_partial_type`), which a split state needs"))
-    end
-    _lagrangian_type(p1.pg.mover) && fluid_velocity_partial_type(eq) === nothing &&
-        throw(ArgumentError("BlockDevices: a Lagrangian mover on a split state needs the additive form of `block_fluid_velocity` (`fluid_velocity_partial_type`)"))
+    _lagrangian_type(p1.pg.mover) && _contribution_type(block_moments, (eq,), eq) === nothing &&
+        throw(ArgumentError("BlockDevices: a Lagrangian mover in the block pipeline needs the equation's `block_moments` (and `finalize_fluid_velocity`)"))
     return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
 end
-# Whether an equation implements `block_admissible` itself (the default is `true`, additive form or not)
-function _overrides_block_admissible(eq::HyperbolicPDE{D, W, T}) where {D, W, T}
-    m = which(block_admissible, Tuple{typeof(eq), Vector{State{W, T}}, Int, Int, Int})
-    return Base.unwrap_unionall(m.sig).parameters[2] !== HyperbolicPDE
+# The type of the moments the cross-block admissibility exchanges: `nothing` for an equation without moments or without its
+# own `finalize_admissible` (the default `true` needs no exchange). Host-only.
+function _admissible_moments_type(eq)
+    P = _contribution_type(block_moments, (eq,), eq)
+    (P === nothing || !_overrides(finalize_admissible, Tuple{typeof(eq), P}, Tuple{HyperbolicPDE, Any})) && return nothing
+    return P
 end
 
 """
@@ -205,30 +200,30 @@ _exchange_sum!(devs::BlockDevices, ::Type{P}, N::Int) where {P} =
 _exchange_max!(devs::BlockDevices{D, W, T}, get::F, N::Int) where {D, W, T, F} = _exchange!(max, devs, (:max, T), T, zero(T), get, N)
 _exchange_or!(devs::BlockDevices, get::F, N::Int) where {F} = _exchange!(|, devs, Bool, Bool, false, get, N)
 
-# Kernel bodies (see Backend.jl) of the exchanged reductions: the partial over the part's blocks (the part's array seen
-# with global block indices), and the finalization from the summed partials
-@inline function _block_partial_body!(p, out, st, Y, N, nb, blocks, pg, is_boundary, t)
+# Kernel bodies (see Backend.jl) of the exchanged reductions: the sum of the per-block contributions over the part's `nb`
+# blocks (global block indices `off + 1 … off + nb`), and the finalization from the sums over the parts
+@inline function _block_partial_body!(p, out, st, eq, Y, N, nb, off, is_boundary)
     is_boundary[p] && return nothing
-    out[p] = block_partial(st, p, Y, N, nb, blocks, pg, t)
+    out[p] = _sum_blocks(block_partial, (st, eq), Y, N, nb, off, p)
     return nothing
 end
 @inline function _block_finalize_body!(p, params, st, sums, pg, is_boundary, t, dt_coeff)
     is_boundary[p] && return nothing
-    params[p] = finalize_reduction(st, p, sums[p], pg, t, dt_coeff)
+    params[p] = finalize_reduction(st, sums[p], dt_coeff, p, pg, t)
     return nothing
 end
-@inline function _velocity_partial_body!(p, out, eq, Y, N, nb, blocks, is_boundary)
+@inline function _velocity_partial_body!(p, out, eq, Y, N, nb, off, is_boundary)
     is_boundary[p] && return nothing
-    out[p] = block_fluid_velocity_partial(eq, Y, N, nb, blocks, p)
+    out[p] = _sum_blocks(block_moments, (eq,), Y, N, nb, off, p)
     return nothing
 end
 @inline function _velocity_finalize_body!(p, w, eq, sums, alpha, is_boundary, zero_space)
     w[p] = is_boundary[p] ? zero_space : alpha * finalize_fluid_velocity(eq, sums[p])
     return nothing
 end
-@inline function _admissible_partial_body!(p, out, eq, Y, N, nb, blocks, is_boundary, dirty, full)
+@inline function _admissible_partial_body!(p, out, eq, Y, N, nb, off, is_boundary, dirty, full)
     (is_boundary[p] || !(full || dirty[p])) && return nothing
-    out[p] = block_admissible_partial(eq, Y, N, nb, blocks, p)
+    out[p] = _sum_blocks(block_moments, (eq,), Y, N, nb, off, p)
     return nothing
 end
 @inline function _admissible_finalize_body!(p, triggered, eq, sums, is_boundary, dirty, full)
@@ -318,16 +313,14 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 
 # The reduction of source `n` (explicit or implicit) at the stage array of index `i`: the partials over every part's
 # blocks, the sum, the parameters on every part
-function _reduce_source!(devs::BlockDevices, parts, which::Val, n::Int, i::Int, t_i, dt_coeff)
+function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff)
     N  = first(parts).pg.meta.N
-    nb = num_blocks(devs.pde)
-    P  = reduction_partial_type(_part_source(first(parts), which, n).term)
+    P  = _contribution_type(block_partial, (_part_source(first(parts), which, n).term, eq), eq)
     _foreach_part(parts) do pt
         st  = _part_source(pt, which, n)
         buf = _part_scratch!(pt, P, N)
-        off = first(pt.bs.blocks) - 1
         foreach_particle(_block_partial_body!, get_backend(), N,
-            (buf, st.term, _OffsetBlocks(parent(_part_stage(pt, i)), off * N), N, nb, pt.bs.blocks, pt.pg, pt.pg.core.is_boundary, t_i))
+            (buf, st.term, eq, parent(_part_stage(pt, i)), N, _num_local(pt.ts), _block_offset(pt.ts), pt.pg.core.is_boundary))
     end
     _exchange_sum!(devs, P, N)
     _foreach_part(parts) do pt
@@ -351,18 +344,17 @@ function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int
     return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing)
 end
 
-# The frame velocity of a Lagrangian mover from the exchanged partials (`fluid_velocity_partial_type`); the other
-# movers do not read the state across the blocks
+# The frame velocity of a Lagrangian mover from the exchanged moments (`block_moments`); the other movers do not read the
+# state across the blocks
 function _frame_velocity!(devs::BlockDevices{D, W, T}, parts, eq, i::Int, t_i) where {D, W, T}
     pg1 = first(parts).pg
     _lagrangian_type(pg1.mover) || return _local_frame_velocity!(parts, eq, i, t_i)
     N  = pg1.meta.N
-    nb = num_blocks(eq)
-    P  = fluid_velocity_partial_type(eq)
+    P  = _contribution_type(block_moments, (eq,), eq)
     _foreach_part(parts) do pt
         buf = _part_scratch!(pt, P, N)
         foreach_particle(_velocity_partial_body!, get_backend(), N,
-            (buf, eq, _OffsetBlocks(parent(pt.ts.stages.Y_stages[i]), (first(pt.bs.blocks) - 1) * N), N, nb, pt.bs.blocks, pt.pg.core.is_boundary))
+            (buf, eq, parent(pt.ts.stages.Y_stages[i]), N, _num_local(pt.ts), _block_offset(pt.ts), pt.pg.core.is_boundary))
     end
     _exchange_sum!(devs, P, N)
     _foreach_part(parts) do pt
@@ -374,24 +366,22 @@ function _frame_velocity!(devs::BlockDevices{D, W, T}, parts, eq, i::Int, t_i) w
 end
 
 # The partials of the cross-block admissibility of the candidate `i` on every part, summed (the host sum returned)
-function _devices_admissible_sums!(devs::BlockDevices, parts, i::Int, cand_sub::Bool, full::Bool, N::Int)
+function _devices_admissible_sums!(devs::BlockDevices, parts, P::Type, i::Int, cand_sub::Bool, full::Bool, N::Int)
     eq = devs.pde
-    P  = admissible_partial_type(eq)
-    nb = num_blocks(eq)
     _foreach_part(parts) do pt
         buf = _part_scratch!(pt, P, N)
         foreach_particle(_admissible_partial_body!, get_backend(), N,
-            (buf, eq, _OffsetBlocks(_block_candidate_array(pt.ts, i, cand_sub), (first(pt.bs.blocks) - 1) * N), N, nb, pt.bs.blocks,
+            (buf, eq, _block_candidate_array(pt.ts, i, cand_sub), N, _num_local(pt.ts), _block_offset(pt.ts),
              pt.pg.core.is_boundary, parent(_part_work(pt).dirty), full))
     end
     return _exchange_sum!(devs, P, N)
 end
-# The cross-block admissibility of the candidates from the exchanged partials (`admissible_partial_type`; without one
-# the default `block_admissible`, `true`, holds)
+# The cross-block admissibility of the candidates from the exchanged moments (without moments or `finalize_admissible`
+# the default, `true`, holds)
 function _cross_flags!(devs::BlockDevices, parts, eq, i::Int, cand_sub::Bool, full::Bool, N::Int)
-    P = admissible_partial_type(eq)
+    P = _admissible_moments_type(eq)
     P === nothing && return nothing
-    _devices_admissible_sums!(devs, parts, i, cand_sub, full, N)
+    _devices_admissible_sums!(devs, parts, P, i, cand_sub, full, N)
     _foreach_part(parts) do pt
         work = _part_work(pt)
         foreach_particle(_admissible_finalize_body!, get_backend(), N,
@@ -405,9 +395,9 @@ end
 _cross_in_kernel(::BlockDevices) = Val(false)
 function _count_inadmissible_flags(devs::BlockDevices, parts, eq, i::Int, cand_sub::Bool, N::Int)
     flags = copy(_exchange_or!(devs, pt -> parent(_part_work(pt).scratch), N))
-    P = admissible_partial_type(eq)
+    P = _admissible_moments_type(eq)
     if P !== nothing
-        sums = _devices_admissible_sums!(devs, parts, i, cand_sub, true, N)
+        sums = _devices_admissible_sums!(devs, parts, P, i, cand_sub, true, N)
         isb  = Array(view(first(parts).pg.core.is_boundary, 1:N))
         for p in 1:N
             isb[p] && continue
@@ -418,26 +408,24 @@ function _count_inadmissible_flags(devs::BlockDevices, parts, eq, i::Int, cand_s
 end
 
 """
-    host_reduction(f, devs::BlockDevices, ::Type{P}) -> Vector{P}
+    host_reduction(f, devs::BlockDevices) -> Vector{P}
 
-The sum over all blocks of a per-particle partial `f(Y, N, nb, blocks, p)` (a kernel function: `Y` the block-major
-state of a part seen with global block indices, `blocks` the part's range), run on every part and summed on the host
-in block order, for every particle (ghosts included); `P` is the partial type (`+`, `zero`). What a snapshot of a
-split state reduces (the moments: `host_reduction((Y, N, nb, blocks, p) -> block_moments(bk, Y, N, nb, p, blocks), devs,
-SVector{D + 2, T})`).
+The sum over all blocks of the per-block contribution `f(U::State{W}, b)` (a kernel function of the state `U` of the
+global block `b` of a particle, additive over the blocks, of the type `P` of `f` at the zero state), summed over every
+part's blocks and over the parts on the host, for every particle (ghosts included). What a snapshot of a split state
+reduces: the moments, `host_reduction((U, b) -> block_moments(eq, U, b), devs)`.
 """
-function host_reduction(f::F, devs::BlockDevices, ::Type{P}) where {F, P}
-    N  = first(devs.parts).pg.meta.N
-    nb = num_blocks(devs.pde)
+function host_reduction(f::F, devs::BlockDevices{D, W, T}) where {F, D, W, T}
+    N = first(devs.parts).pg.meta.N
+    P = typeof(f(zero(State{W, T}), 1))
     _foreach_part(devs.parts) do pt
         buf = _part_scratch!(pt, P, N)
-        foreach_particle(_host_reduction_body!, get_backend(), N,
-            (buf, f, _OffsetBlocks(parent(pt.bs.data), (first(pt.bs.blocks) - 1) * N), N, nb, pt.bs.blocks))
+        foreach_particle(_host_reduction_body!, get_backend(), N, (buf, f, parent(pt.bs.data), N, pt.bs.nb, first(pt.bs.blocks) - 1))
     end
     return copy(view(_exchange_sum!(devs, P, N), 1:N))
 end
-@inline function _host_reduction_body!(p, out, f, Y, N, nb, blocks)
-    out[p] = f(Y, N, nb, blocks, p)
+@inline function _host_reduction_body!(p, out, f, Y, N, nb, off)
+    out[p] = _sum_blocks(f, (), Y, N, nb, off, p)
     return nothing
 end
 

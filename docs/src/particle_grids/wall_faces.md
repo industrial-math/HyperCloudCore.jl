@@ -89,7 +89,7 @@ For a wall that moves, or whose emission depends on the gas (`wall_face_local(op
 | `wall_local_face(face, eq, U_i, w)` | what the emission of the pairs of a particle needs of the wall besides the face of its tag (a bits value): for a kinetic wall its Maxwellian at the wall's velocity `w` next to the particle and, for a wall at the temperature of the gas, at the particle's temperature; once per particle and pass, and once on a zero state for its type |
 | `wall_emission(face, eq, loc)` | the emission with the local face `loc` |
 
-In the block pipeline (`wall_faces(…; blocks = true)`, the default for an equation of several blocks) `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of a particle, `wall_emission(face, BlockOf(eq, b), loc)` gives one block of the emission, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
+In the block pipeline (`wall_faces(…; blocks = true)`, the default for an equation of several blocks) `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of a particle (e.g. with the summed [`block_moments`](@ref)), `wall_emission(face, BlockOf(eq, b), loc)` gives one block of the emission, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
 
 The closure of one pair can be checked on the host with `HyperCloudCore._wall_pair_ghost(flux, eq, face, U_i, c, dir[, loc, w])`, which gives the ghost side, the densities and what the particle sends (HyperCloud's tests do).
 

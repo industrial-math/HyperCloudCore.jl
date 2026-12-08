@@ -22,8 +22,8 @@ A block equation is a `HyperbolicPDE{D, W, T}` whose state type is one block of 
 standard one on a static grid and with a prescribed mover: bit for bit with periodic, `FixedDirichlet` and
 `OutflowBC` boundaries, to round-off with the fit-based conditions (`ExtrapolationBC`, `MirrorBC`), whose ghost
 fits the block pipeline evaluates as weights of the donor stencil's states. The defaults end there: a source has to
-be written as a block source (below), a Lagrangian mover needs [`block_fluid_velocity`](@ref), which has no
-default, and runs in the frozen-velocity frame where the standard stepper with MUSCL uses its conservative
+be written as a block source (below), a Lagrangian mover needs the equation's moments ([`block_moments`](@ref),
+[`finalize_fluid_velocity`](@ref)), which have no default, and runs in the frozen-velocity frame where the standard stepper with MUSCL uses its conservative
 Lagrangian frame (see [Moving grids on blocks](@ref)), and a `MirrorBC` operator gets `BlockOf(eq, b)`, so one
 whose method is typed on the equation itself is refused at the start of the step.
 
@@ -70,10 +70,13 @@ f_b = block_view(bs, b)                            # the states of block b
 ## Source terms in two passes
 
 A source of a block equation needs the whole distribution of a particle (the moments) but updates every
-block on its own. The contract of [`AbstractBlockSource`](@ref) splits it accordingly: `block_reduce` turns
+block on its own. The contract of [`AbstractBlockSource`](@ref) splits it accordingly: the reduction turns
 the blocks of a particle into a small bits value of parameters (for a BGK model the moments and the
 exponential parameters of the Maxwellian, for the mixture the species' velocities and temperatures after
-the stage), stored per particle in a [`BlockSourceTerm`](@ref); `block_source` and `block_implicit_solve`
+the stage), stored per particle in a [`BlockSourceTerm`](@ref). It is additive over the blocks: every block contributes
+[`block_partial`](@ref) (by default the equation's [`block_moments`](@ref), the moments of the velocities it holds),
+HyperCloudCore sums the contributions of a particle's blocks ([`block_reduce`](@ref)) and [`finalize_reduction`](@ref)
+turns the sum into the parameters; `block_source` and `block_implicit_solve`
 then update one block from those parameters. The stepper runs the reduction once per stage and source
 (with `dt_coeff = Δt a_ii` for an implicit solve, `0` for an explicit evaluation) and the per-block pass
 after it. Implicit terms need an IMEX tableau; at its stages without an implicit diagonal they are
@@ -86,7 +89,7 @@ increments add up).
 MOOD works as in the standard stepper, with the particle's order shared by all its blocks: at every
 checkpoint the flag pass runs once per block (the criterion on the block's components against the block's
 previous stage, the per-block admissibility that every block is finite), [`block_admissible`](@ref) adds the
-cross-block check (for a discrete-velocity model the positivity of the moments), and one drop pass lowers the
+cross-block check ([`finalize_admissible`](@ref) of the summed moments; for a discrete-velocity model their positivity), and one drop pass lowers the
 order of every flagged particle; the previous stage's right-hand side is then recomputed on the affected
 particles for all blocks (the explicit sources reuse their parameters there) and the candidates are re-formed,
 until nothing is flagged. The Euler substeps of SSP tableaus, the forcing halos and the diagnostics
@@ -101,8 +104,8 @@ split over devices), so its result does not depend on the block width.
 ## Moving grids on blocks
 
 On a moving grid the frame velocity of every particle is reduced before each flux pass: a prescribed mover gives
-it as usual, the Lagrangian movers through [`block_fluid_velocity`](@ref) (the mean velocity of the moments of a
-discrete-velocity model). The flux pass then runs in the frozen-velocity ALE frame of the particle, `F − w_i U`
+it as usual, the Lagrangian movers through [`block_fluid_velocity`](@ref) (the mean velocity of the summed moments of a
+discrete-velocity model, [`finalize_fluid_velocity`](@ref)). The flux pass then runs in the frozen-velocity ALE frame of the particle, `F − w_i U`
 with the wave speed bound [`block_max_eigenvalue`](@ref)`(eq, U, d, b, w_i)` (the exact `|λ − w|` of a
 block's velocities makes the dissipation vanish where the block moves with the frame), the positions are stage
 variables as in the standard stepper and the volumes are re-estimated at the end of the step. The conservative
@@ -176,26 +179,23 @@ depends on that block alone, so the right-hand side needs no exchange; what coup
 reductions. Both run **one block step over a list of parts and an exchange object**: the stepper of a whole state is
 the one part, whose exchanges do nothing (its reductions read all blocks in one kernel, `block_reduce`,
 `block_admissible`, and nothing goes through the host); a split state runs the same phases in lockstep over its
-parts and exchanges their **partial sums** through host buffers (summed in block order, `(D + 2) N` numbers at a
-time):
+parts and exchanges their **partial sums** through host buffers (summed in part order, `(D + 2) N` numbers at a
+time). Every reduction is a sum of per-block contributions, so a part sums those of its blocks and the parts' sums
+add up to the whole; no hook of the physics package sees the split:
 
-- the sources, in the additive form of [`reduction_partial_type`](@ref), [`block_partial`](@ref) (the contribution
-  of a block range, which adds up over ranges: the moments of those velocities) and [`finalize_reduction`](@ref)
-  (the parameters from the sum); a source that gives it gets `block_reduce` for free, so the single stepper runs
-  the same arithmetic;
-- the frame velocity of a Lagrangian mover ([`fluid_velocity_partial_type`](@ref), [`block_fluid_velocity_partial`](@ref),
-  [`finalize_fluid_velocity`](@ref): density and momentum) and the cross-block admissibility of MOOD
-  ([`admissible_partial_type`](@ref), [`block_admissible_partial`](@ref), [`finalize_admissible`](@ref)), each with
-  the same fallback to the direct form;
+- the sources' [`block_partial`](@ref) (by default the equation's [`block_moments`](@ref)), finalized on every part by
+  [`finalize_reduction`](@ref);
+- the equation's moments for the frame velocity of a Lagrangian mover ([`finalize_fluid_velocity`](@ref)) and for the
+  cross-block admissibility of MOOD ([`finalize_admissible`](@ref); exchanged only when the equation has one);
 - the MOOD flags, OR-ed over the parts before the drop pass that every part runs (the same orders everywhere);
 - for a kinetic wall, the mirrored ghost rows of all blocks, gathered per tag or per group of walls with the same
   condition object, as the single stepper groups them (`nb × ghosts` states, the ghosts being few), and read through
   the same indices as the whole scratch: every part then runs the operator's reduction and application on them
   unchanged, so the walls are those of the single stepper bit for bit (no additive form of a wall is needed; a
   specular reflection's flux balance reads the whole distribution twice);
-- [`host_reduction`](@ref) gives a user's per-particle partial (a snapshot's moments) summed over the parts.
+- [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
 
-An equation that implements `block_admissible` without the additive form is refused, as are moving boundary pieces, free bodies,
+Refused on a split state: a Lagrangian mover for an equation without moments, moving boundary pieces, free bodies,
 the particle adaptivity and the reordering (host events of the single stepper), the wall faces (their closure sums
 over all blocks of a state) and the MOOD diagnostics (recorded per stepper, with no reading of the parts as one). The result agrees with the single stepper to round-off (the partials are added in a different order).
 A device run needs several GPUs; the exchange goes through the host.
@@ -216,7 +216,10 @@ block_admissible
 block_wave_speed
 block_is_admissible
 block_transport_speeds
+block_moments
+finalize_admissible
 block_fluid_velocity
+finalize_fluid_velocity
 wall_reduction_type
 block_wall_reduce
 block_wall_apply
@@ -235,19 +238,12 @@ reduction_type
 block_reduce
 block_source
 block_implicit_solve
-reduction_partial_type
 block_partial
 finalize_reduction
 BlockDevices
 BlockPart
 host_state
 host_reduction
-fluid_velocity_partial_type
-block_fluid_velocity_partial
-finalize_fluid_velocity
-admissible_partial_type
-block_admissible_partial
-finalize_admissible
 HyperCloudCore.get_time_step(::ParticleGrid{D, W, T}, ::HyperbolicPDE{D, W, T}, ::Any, ::BlockState{W, T}) where {D, W, T}
 HyperCloudCore.get_time_step(::BlockDevices{D, W, T}) where {D, W, T}
 ```

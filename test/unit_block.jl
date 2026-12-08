@@ -341,9 +341,9 @@
         @test maximum(maximum(abs, u) for u in view(pg_f.rhos, 1:N)) < 1.31
     end
 
-    @testset "Block sources: the reduction over the blocks, implicit (IMEX) and explicit, bit-identical to the standard stepper" begin
-        # (the stage states and K_I are bit-identical; the flux pass compiled with another argument tuple differs by an
-        # ulp in K_E: fused multiply-adds in the MLS sums, not a formula difference)
+    @testset "Block sources: the reduction over the blocks, implicit (IMEX) and explicit, the standard stepper to round-off" begin
+        # (the mean is summed per block, then over the blocks, in the standard stepper over all components at once; the
+        # flux pass compiled with another argument tuple differs by an ulp in K_E: fused multiply-adds in the MLS sums)
         # implicit, ARS222 (its first stage has a_11 = 0: the explicit evaluation path of an implicit source)
         dev, bs, pg_b = relaxation_runs((BlockSourceTerm(MeanRelaxation(0.05)),), (MeanRelaxationFull(0.05),), IMEX_ARS222_Tableau(Float64))
         @test dev < 1e-13
@@ -381,7 +381,11 @@
         struct VectorParams <: AbstractImplicitBlockSource end
         HyperCloudCore.reduction_type(::VectorParams) = Vector{Float64}
         @test_throws ArgumentError BlockSourceTerm(VectorParams())
-        @test_throws ErrorException HyperCloudCore.block_reduce(MeanRelaxation(1.0) isa MeanRelaxation ? VectorParams() : VectorParams(), 1, nothing, 1, 1, nothing, 0.0, 0.0)
+        # a source without a per-block contribution on an equation without moments (no `block_partial`, no `block_moments`)
+        struct NoPartial <: AbstractExplicitBlockSource end
+        HyperCloudCore.reduction_type(::NoPartial) = Float64
+        @test_throws ArgumentError BlockTimeStepper(SpeedTransport(eq_b), interp, (BlockSourceTerm(NoPartial()),), RK2_SSP_Tableau(Float64))
+        @test_throws ErrorException HyperCloudCore.finalize_reduction(NoPartial(), 1.0, 0.0, 1, nothing, 0.0)
     end
     @testset "MOOD on blocks: the criterion per block, one order per particle, the cross-block admissibility" begin
         speeds = [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)]
@@ -666,7 +670,7 @@
         @test_throws ArgumentError BlockDevices(eq_b, [mk_part(1:2), mk_part(3:4)])
     end
 
-    @testset "MOODu2 on blocks and the additive form of a reduction" begin
+    @testset "MOODu2 on blocks and the per-block reductions" begin
         sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
         eq_f = DiscreteTransport(Val(8), sym)
         eq_b = DiscreteTransport(Val(2), sym)
@@ -682,20 +686,19 @@
         @test dev < 1e-12
         @test any(mood_flags(ts_b)) && mood_flags(ts_b) == mood_flags(ts_f)
         @test pg_b.core.particle_orders[1:pg_b.meta.N] == pg_f.core.particle_orders[1:pg_f.meta.N]
-        # the additive form: the mean relaxation from partial sums over block ranges
-        # partials over two ranges add up to the whole; the stepper's reduction equals the direct one
+        # the per-block reductions: the source's reduction is the finalized sum of its blocks' contributions, the moments
+        # of the equation the sum of the blocks' moments (in block order), also read from the block state on the host
         pg = block_pg_1d(10, 2)
         bs0 = BlockState(eq_b, pg)
         set_block_states!((x, b) -> State{2, Float64}(1 + x[1] + 0.1b, 2 - x[1] + 0.2b), bs0, pg)
         Y = parent(bs0.data)
-        pa = HyperCloudCore.block_partial(PartialMean(0.1), 3, Y, 10, 4, 1:2, pg, 0.0)
-        pb = HyperCloudCore.block_partial(PartialMean(0.1), 3, Y, 10, 4, 3:4, pg, 0.0)
-        whole = HyperCloudCore.block_partial(PartialMean(0.1), 3, Y, 10, 4, 1:4, pg, 0.0)
-        @test pa + pb == whole
-        @test HyperCloudCore.block_reduce(PartialMean(0.1), 3, Y, 10, 4, pg, 0.0, 0.01) ≈ HyperCloudCore.block_reduce(MeanRelaxation(0.1), 3, Y, 10, 4, pg, 0.0, 0.01)
-        # the run with the additive source equals the run with the direct one, hence the standard run, to round-off
-        dev3, _, _ = relaxation_runs((BlockSourceTerm(PartialMean(0.05)),), (MeanRelaxationFull(0.05),), IMEX_ARS222_Tableau(Float64))
-        @test dev3 < 1e-13
+        parts = [HyperCloudCore.block_partial(MeanRelaxation(0.1), eq_b, Y[(b - 1) * 10 + 3], b) for b in 1:4]
+        @test HyperCloudCore.block_reduce(MeanRelaxation(0.1), eq_b, Y, 10, 4, 0.01, 3, pg, 0.0) == foldl(+, parts) |> m -> m[1] / m[2]
+        @test HyperCloudCore.block_reduce(MeanRelaxation(0.1), eq_b, Y, 10, 4, 0.01, 3, pg, 0.0) ≈ sum(sum, Y[3:10:40]) / 8
+        m3 = block_moments(eq_b, Y, 10, 4, 3)
+        @test m3 == block_moments(eq_b, bs0, 3) && m3 ≈ SVector(sum(sum, Y[3:10:40]), sum(b -> sum(Y[(b - 1) * 10 + 3] .* first.(eq_b.speeds[2b - 1:2b])), 1:4))
+        @test block_fluid_velocity(eq_b, Y, 10, 4, 3) == finalize_fluid_velocity(eq_b, m3) && block_admissible(eq_b, Y, 10, 4, 3)
+        @test block_moments(SpeedTransport(eq_b), Y, 10, 4, 3) === nothing && block_admissible(SpeedTransport(eq_b), Y, 10, 4, 3)
     end
 
     @testset "MOODk on blocks: the scale over all blocks, the implicit increment, a split state" begin
@@ -733,7 +736,7 @@
         # passes), the implicit increment that of every part's blocks; flags, orders and states as the single stepper's
         mk_part(r) = begin
             pg = block_pg_1d(60, 2; jitter = 0.05)
-            ts = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), mood, (BlockSourceTerm(PartialMean(0.05)),), IMEX_ARS222_Tableau(Float64); blocks = r)
+            ts = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), mood, (BlockSourceTerm(MeanRelaxation(0.05)),), IMEX_ARS222_Tableau(Float64); blocks = r)
             bsp = BlockState(eq_b, pg; blocks = r)
             set_block_states!((x, b) -> State{2, Float64}(1 + (abs(x[1]) < 0.3) * (1 + 0.1 * (2b - 1)), 1 + (abs(x[1]) < 0.3) * (1 + 0.1 * 2b)), bsp, pg)
             BlockPart(pg, ts, bsp)
@@ -784,7 +787,7 @@
         pre = MOOD(EPD1(), BeforeImplicit(MOODu1(1e-3)))
         mk_part(r) = begin
             pg = block_pg_1d(60, 2)
-            ts = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), pre, (BlockSourceTerm(PartialMean(0.05)),), IMEX_ARS222_Tableau(Float64); blocks = r)
+            ts = BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), pre, (BlockSourceTerm(MeanRelaxation(0.05)),), IMEX_ARS222_Tableau(Float64); blocks = r)
             bsp = BlockState(eq_b, pg; blocks = r)
             set_block_states!((x, b) -> State{2, Float64}(1 + (abs(x[1]) < 0.3) * (1 + 0.1 * (2b - 1)), 1 + (abs(x[1]) < 0.3) * (1 + 0.1 * 2b)), bsp, pg)
             BlockPart(pg, ts, bsp)
@@ -1143,24 +1146,24 @@
         N  = 60
         dt = 0.3 * (2 / N) / 2.0
 
-        # 1. transport with inflow/outflow, the implicit mean relaxation in its additive form (ARS222): two and three parts
+        # 1. transport with inflow/outflow, the implicit mean relaxation (ARS222; its per-block sums exchanged): two and three parts
         for ranges in ([1:1, 2:4], [1:2, 3:4], [1:1, 2:2, 3:4])
-            devs = split(eq2, ranges, () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(PartialMean(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
-            ts1, pg1, bs1 = single(eq2, () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(PartialMean(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
+            devs = split(eq2, ranges, () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(MeanRelaxation(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
+            ts1, pg1, bs1 = single(eq2, () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(MeanRelaxation(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
             advance!((t, d) -> (devs(t, d); ts1(eq2, pg1, bs1, t, d)), 0.2, dt)
             @test maxdiff(host_state(devs), view(parent(bs1.data), 1:(4 * bs1.N[]))) < 1e-12
             @test all(((pt, r),) -> pt.bs.blocks == r && pt.ts.blocks == r, zip(devs.parts, ranges))
             @test get_time_step(devs) == get_time_step(pg1, eq2, ts1.stages.divergence_interpolator, bs1)
         end
         # against the eight-component standard run as well (the single block stepper is within 1e-13 of it)
-        devs = split(eq2, [1:1, 2:4], () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(PartialMean(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
+        devs = split(eq2, [1:1, 2:4], () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(MeanRelaxation(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
         advance!((t, d) -> devs(t, d), 0.2, dt)
         pg_f = full_run(eq8, () -> grid(N, 8), box; sources = () -> (MeanRelaxationFull(0.05),), tableau = IMEX_ARS222_Tableau(Float64))
         Yd = host_state(devs)
         Nt = pg_f.meta.N                                                           # (the grid's particles, ghosts included: the stride of the layout)
         @test maximum(maximum(abs(Yd[(b - 1) * Nt + i][k] - pg_f.rhos[i][(b - 1) * 2 + k]) for b in 1:4, k in 1:2) for i in 1:Nt) < 1e-12
 
-        # 2. MOOD u1 with the cross-block admissibility in its additive form (the guarded equation): the same flags and
+        # 2. MOOD u1 with the cross-block admissibility from the exchanged moments (the guarded equation): the same flags and
         #    orders on every part as in the single stepper, states to round-off
         g2 = GuardedTransport(eq2)
         mood = MOOD(EPD1(), MOODu1(1e-3))
@@ -1187,7 +1190,7 @@
         end
         @test_throws ArgumentError BlockDevices(g2, sh)
 
-        # 3. a Lagrangian mover: the frame velocity from the exchanged density and momentum partials
+        # 3. a Lagrangian mover: the frame velocity from the exchanged moments (density and momentum)
         devs = split(eq2, [1:3, 4:4], () -> grid(N, 2; periodic = true, mover = LagrangianMover()), wave)
         ts1, pg1, bs1 = single(eq2, () -> grid(N, 2; periodic = true, mover = LagrangianMover()), wave)
         advance!((t, d) -> (devs(t, d); ts1(eq2, pg1, bs1, t, d)), 0.2, dt)
@@ -1202,8 +1205,8 @@
         advance!((t, d) -> (devs(t, d); ts1(eq2, pg1, bs1, t, d)), 0.3, dt)
         @test host_state(devs) == collect(view(parent(bs1.data), 1:(4 * bs1.N[])))
         @test all(i -> all(isfinite, host_state(devs)[i]), 1:(4 * bs1.N[]))
-        # the host reduction of a user's partial: the sum of the components of every interior particle
-        tot = host_reduction((Y, N, nb, blocks, p) -> sum(b -> sum(Y[(b - 1) * N + p]), blocks), devs, Float64)
+        # the host reduction of a user's per-block contribution: the sum of the components of every particle
+        tot = host_reduction((U, b) -> sum(U), devs)
         @test all(i -> tot[i] ≈ sum(b -> sum(bs1.data[(b - 1) * bs1.N[] + i]), 1:4), 1:bs1.N[])
         # (the two walls are one condition (equal immutable objects): one wall pass over the ghosts of both tags on the
         # split state too, the ghost rows gathered for the group, bit for bit the single stepper above)
@@ -1216,16 +1219,13 @@
         # (the removed `reset_orders_per_stage` is refused here as in `build_timestepper`)
         @test_throws ArgumentError build_block_timestepper(ctx, (); time_conf = Dict{Symbol, Any}(:reset_orders_per_stage => true))
 
-        # 5. the refusals: parts that do not cover the blocks, a source without the additive form, an equation whose
-        #    cross-block admissibility has none, a wall operator without one
+        # 5. the refusals: parts that do not cover the blocks, a Lagrangian mover for an equation without moments
         parts2 = devs.parts
         @test_throws ArgumentError BlockDevices(eq2, parts2[1:2])
         @test_throws ArgumentError BlockDevices(eq2, [parts2[1], parts2[3]])
         @test_throws ArgumentError BlockState(eq2, grid(N, 2); blocks = 2:5)
         @test_throws ArgumentError BlockTimeStepper(eq2, interp(2), RK3_SSP_Tableau(Float64); blocks = 0:2)
-        @test_throws ArgumentError split(eq2, [1:2, 3:4], () -> grid(N, 2), box; sources = () -> (BlockSourceTerm(MeanRelaxation(0.05)),), tableau = IMEX_ARS222_Tableau(Float64))
-        @test HyperCloudCore._overrides_block_admissible(g2) && !HyperCloudCore._overrides_block_admissible(eq2)
-        @test_throws ArgumentError split(GuardedNoPartial(eq2), [1:2, 3:4], () -> grid(N, 2; periodic = true), box; mood)
+        @test_throws ArgumentError split(SpeedTransport(eq2), [1:2, 3:4], () -> grid(N, 2; periodic = true, mover = LagrangianMover()), wave)
         # parts with other MOOD settings (the first part without MOOD skipped it on the others; mixed substep checks
         # crashed the compiler) and a part without blocks (a later "step cannot be zero")
         mkp(r, md; kw...) = (pg = grid(N, 2); BlockPart(pg, BlockTimeStepper(eq2, interp(2), md, (), RK3_SSP_Tableau(Float64); blocks = r, kw...),
