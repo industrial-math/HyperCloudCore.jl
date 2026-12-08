@@ -12,7 +12,7 @@ export reorder!
 """
     num_blocks(eq::HyperbolicPDE) -> Int
     block_flux(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> Flux{D, W, T}
-    block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int) -> T
+    block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int, shift::Real) -> T
 
 The contract of a **block equation**: a system of `nb · W` components whose transport is block diagonal, so
 that block `b` (components `(b − 1) W + 1 … b W`, a `State{W, T}`) has a flux and wave speeds of its own that
@@ -23,8 +23,8 @@ the moments). Such an equation is a `HyperbolicPDE{D, W, T}` (its state type is 
 package on every block with the same grid, stencils and weights.
 
 Every `HyperbolicPDE` is a block equation with one block: the defaults are `num_blocks = 1`,
-`block_flux = flux` and `block_max_eigenvalue = max_eigenvalue`, so the block pipeline reproduces the standard
-one for any equation. A block equation whose blocks are linear diagonal transports (a discrete-velocity model) gives
+`block_flux = flux` and `block_max_eigenvalue = max_eigenvalue` (with the shift), so the block pipeline reproduces the
+standard one for any equation, also on a moving grid. A block equation whose blocks are linear diagonal transports (a discrete-velocity model) gives
 their speeds ([`block_transport_speeds`](@ref)) instead of `block_flux`, which then defaults to `a_{b,d} .* U`: the
 per-component upwind dissipation of the numerical fluxes. The rest of the block contract (per block: the signed speed,
 the admissibility, the shifted bound, the contribution of the block to the per-particle moments ([`block_moments`](@ref))
@@ -46,12 +46,21 @@ implements those instead), else `flux(eq, U)` (an ordinary equation run as one b
     Flux{D, W, T}(ntuple(@inline(d -> block_transport_speeds(eq, d, b) .* U), Val(D)))
 
 """
+    block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int, shift::Real) -> T
     block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int) -> T
 
-Largest absolute wave speed of block `b` along axis `d` (see [`num_blocks`](@ref)); the default is
-`max_eigenvalue(eq, U, d)`.
+The wave speed bound of block `b` (see [`num_blocks`](@ref)): the largest `|λ − shift|` of the block along axis `d`, the
+[`max_eigenvalue`](@ref) of the block, in the frame moving at `shift` (a moving grid: the frames pass the velocity of
+the frame). The five-argument form is the hook; the four-argument form is `shift = 0`. The default is the equation's own
+`max_eigenvalue(eq, U, d, shift)`: an ordinary equation run as one block keeps its exact shifted bound. A block equation
+implements it (a discrete-velocity model: the largest relative node speed over the velocities, so that the dissipation of
+a Lagrangian frame vanishes where it should). Up to 0.9 the four-argument form was the hook, with the default
+`block_max_eigenvalue(eq, U, d, b) + |shift|` on moving grids; a block equation that still implements only that form is
+refused when the stepper is built.
 """
-@inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int) = max_eigenvalue(eq, U, d)
+@inline block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State, d::Int, b::Int) where {D, W, T} =
+    block_max_eigenvalue(eq, U, d, b, zero(T))
+@inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int, shift::Real) = max_eigenvalue(eq, U, d, shift)
 
 """
     block_transport_speeds(eq::HyperbolicPDE{D, W, T}, d::Int, b::Int) -> State{W, T} or nothing
@@ -70,16 +79,6 @@ equation copied the whole equation (a kernel argument) to local memory in every 
 `BlockOf(eq, b)` and call this function (inside kernels).
 """
 @inline block_transport_speeds(eq::HyperbolicPDE, d::Int, b::Int) = transport_speeds(eq, d)
-
-"""
-    block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, d::Int, b::Int, shift::Real) -> T
-
-The largest `|λ − shift|` of block `b` along axis `d`: the wave speed bound in the frame moving at `shift` (a moving
-grid, `ALEFrame`). The default `block_max_eigenvalue(eq, U, d, b) + |shift|` is a safe bound; a block equation whose
-spectrum is known (a discrete-velocity model: its velocities) gives the exact value, so that the numerical
-dissipation of a Lagrangian frame vanishes where it should.
-"""
-@inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int, shift::Real) = block_max_eigenvalue(eq, U, d, b) + abs(shift)
 
 """
     block_wave_speed(eq::HyperbolicPDE{D, 1, T}, U::State{1, T}, d::Int, b::Int) -> T
@@ -233,7 +232,7 @@ block_wall_apply(op, eq, U, b, params, wall, Y, N, nb, g) = error("`block_wall_a
     BlockOf(eq, b[, speeds]) <: HyperbolicPDE{D, W, T}
 
 Block `b` of a block equation as an ordinary PDE of `W` components: `flux` is `block_flux(eq, ·, b)`,
-`max_eigenvalue` is `block_max_eigenvalue(eq, ·, d, b)` and `transport_speeds` is
+`max_eigenvalue` is `block_max_eigenvalue(eq, ·, d, b, shift)` and `transport_speeds` is
 `block_transport_speeds(eq, d, b)`, so the schemes and numerical fluxes run on the block unchanged. The block index
 is a field (a run-time value): one compiled kernel serves every block. `speeds`: the block's transport speeds along
 every axis (an `SVector{D, State{W, T}}`, the row of the stepper's table, see [`block_transport_speeds`](@ref)), from
@@ -253,7 +252,6 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 @inline transport_speeds(w::BlockOf, d::Int) = _block_speeds(w.speeds, w, d)
 @inline _block_speeds(::Nothing, w::BlockOf, d::Int) = block_transport_speeds(w.eq, d, w.b)
 @inline _block_speeds(a::SVector, w::BlockOf, d::Int) = @inbounds a[d]
-@inline max_eigenvalue(w::BlockOf, U::State, d::Int) = block_max_eigenvalue(w.eq, U, d, w.b)
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int, shift::Real) = block_max_eigenvalue(w.eq, U, d, w.b, shift)
 # (a missing forward silently fell back on the generic defaults: an admissibility of the equation was ignored on the
 # block form, a velocity-based scheme failed)
@@ -263,6 +261,25 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 # of several holds a part of the state, which has no rate of its own beyond transport (the defaults)
 @inline nonadvective_rate(w::BlockOf, U::State, G) = num_blocks(w.eq) == 1 ? nonadvective_rate(w.eq, U, G) : zero(U)
 @inline state_scale(w::BlockOf, U::State) = num_blocks(w.eq) == 1 ? state_scale(w.eq, U) : abs.(U)
+
+# The wave speed bound of a block equation, checked when the stepper is built (host-only; see `_check_max_eigenvalue`):
+# `block_max_eigenvalue(eq, U, d, b, shift)` is the hook. The four-argument form, the hook up to 0.9, is refused: its
+# default is now the shift-0 call of the hook, so an equation that implements only it would not be called on moving grids
+# and, without a bound of the whole equation, would recurse. Without either, the defaults take the equation's own bound.
+function _check_max_eigenvalue(w::BlockOf{D, W, T}) where {D, W, T}
+    E = typeof(w.eq)
+    _overrides(block_max_eigenvalue, Tuple{E, State{W, T}, Int, Int, T}, Tuple{HyperbolicPDE, State, Int, Int, Real}) &&
+        return nothing
+    if _overrides(block_max_eigenvalue, Tuple{E, State{W, T}, Int, Int}, Tuple{HyperbolicPDE, State, Int, Int})
+        throw(ArgumentError("$E implements `block_max_eigenvalue(eq, U, d, b)`: the hook of the wave speed bound of a " *
+                            "block is now `block_max_eigenvalue(eq, U, d, b, shift)` (the largest |λ − shift| of block " *
+                            "`b`), whose value at `shift = 0` is the four-argument form"))
+    end
+    num_blocks(w.eq) > 1 && !any(_max_eigenvalue_forms(w.eq)) && transport_speeds(w.eq, 1) === nothing &&
+        throw(ArgumentError("`block_max_eigenvalue(eq, U, d, b, shift)` (the wave speed bound of a block) is not " *
+                            "implemented for $E"))
+    return _check_max_eigenvalue(w.eq)
+end
 
 # =========================================================================
 # BLOCK SOURCE TERMS: a reduction over the blocks, then the update per block

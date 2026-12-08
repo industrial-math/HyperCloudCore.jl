@@ -88,6 +88,48 @@
     end
 end
 
+# The wave speed bound: `max_eigenvalue(eq, U, d, shift)` is the hook, the three-argument form its value at shift 0
+struct _LegacyBoundEq <: HyperbolicPDE{1, 2, Float64} end             # (the hook of 0.9: the three-argument form only)
+HyperCloudCore.max_eigenvalue(::_LegacyBoundEq, U::State, d::Int) = 2.0 + U[1]
+struct _NoBoundEq <: HyperbolicPDE{1, 2, Float64} end                 # (a system with neither form)
+struct _LegacyBlockBoundEq <: HyperbolicPDE{1, 1, Float64} end        # (the block hook of 0.9: four arguments)
+HyperCloudCore.num_blocks(::_LegacyBlockBoundEq) = 2
+HyperCloudCore.block_max_eigenvalue(::_LegacyBlockBoundEq, U::State, d::Int, b::Int) = 1.0
+@testset "The wave speed bound: the shifted hook, its derived defaults, the deprecated three-argument form" begin
+    v, y = State{1, Float64}(0.5), State{2, Float64}(0.25, 1.0)
+    w = Space{1, Float64}(0.75)
+    # the shifted form is the hook, the three-argument form is shift 0, bit for bit (`x − 0 == x`)
+    @test max_eigenvalue(IsothermalEuler(1.0), y, 1) === max_eigenvalue(IsothermalEuler(1.0), y, 1, 0.0) === abs(1.0 / 0.25) + 1.0
+    @test max_eigenvalue(IsothermalEuler(1.0), y, 1, 4.0) == 1.0
+    # the scalar default from the signed speed, the exact |λ − shift| (it was |λ| + |shift|), in the frames as well
+    @test max_eigenvalue(Burgers(), v, 1, 0.75) == 0.25 == max_eigenvalue(ALEFrame(Burgers(), w), v, 1)
+    @test max_eigenvalue(LagrangianFrame(Burgers(), 0.5), v, 1) == 0.25                    # (the frame velocity α u)
+    @test max_eigenvalue(_SpeedOnlyEq(), v, 1, -1.0) == 0.0
+    # an ordinary equation run as one block keeps its exact shifted bound (`num_blocks`: the block pipeline reproduces
+    # the standard one), also in the moving frame of the block stepper
+    @test block_max_eigenvalue(Burgers(), v, 1, 1, 0.75) == 0.25 == max_eigenvalue(ALEFrame(BlockOf(Burgers(), 1), w), v, 1)
+    @test block_max_eigenvalue(IsothermalEuler(1.0), y, 1, 1) === max_eigenvalue(IsothermalEuler(1.0), y, 1)
+    @test_logs HyperCloudCore._check_max_eigenvalue(Burgers())
+    @test_logs HyperCloudCore._check_max_eigenvalue(BlockOf(DiscreteTransport(Val(2), [(1.0,), (-1.0,), (0.5,), (2.0,)]), 1))
+    # the deprecated three-argument form keeps working: called where the grid is at rest (the CFL step, the fluxes), and
+    # `max_eigenvalue(eq, U, d) + |shift|` in the moving frames; the stepper warns when it is built
+    leg = _LegacyBoundEq()
+    @test max_eigenvalue(leg, y, 1) == 2.25 && max_eigenvalue(leg, y, 1, -0.5) == 2.75
+    @test HyperCloudCore._get_Lambda(leg, y, Val(1)) == Space{1, Float64}(2.25)
+    @test HyperCloudCore.max_eigenvalues(leg, Flux{1, 2, Float64}((y,)), Flux{1, 2, Float64}((2y,))) == SVector(2.5)
+    @test max_eigenvalue(ALEFrame(leg, w), y, 1) == 3.0 == max_eigenvalue(ALEFrame(BlockOf(leg, 1), w), y, 1)
+    @test_deprecated HyperCloudCore._check_max_eigenvalue(leg)
+    @test_deprecated HyperCloudCore._check_max_eigenvalue(BlockOf(leg, 1))
+    # neither form (a system without transport speeds): the two defaults would call each other; refused when the
+    # stepper is built, with the hook named
+    @test_throws ArgumentError HyperCloudCore._check_max_eigenvalue(_NoBoundEq())
+    @test_throws ArgumentError HyperCloudCore._check_max_eigenvalue(BlockOf(_NoBoundEq(), 1))
+    @test_logs HyperCloudCore._check_max_eigenvalue(_SpeedsOnlyEq())                       # (the transport default)
+    # a block equation with the four-argument block form of 0.9 only: refused (no shim for block equations)
+    @test_throws ArgumentError HyperCloudCore._check_max_eigenvalue(BlockOf(_LegacyBlockBoundEq(), 1))
+    @test_throws ArgumentError HyperCloudCore._check_max_eigenvalue(BlockOf(_BlockSpeedsEq(), 1))
+end
+
 @testset "Parameter casting & branchless math" begin
     @test param2uvec(5.0) == SVector(5.0)
     @test param2uvec((1.0, 2.0, 3.0)) == SVector(1.0, 2.0, 3.0)

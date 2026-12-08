@@ -12,7 +12,8 @@ export cached_gradients
 # Every default below either is the right answer for every equation that does not override it, or derives the hook
 # from a more basic one of the same equation: a linear diagonal transport (`transport_speeds`) gets `flux` and
 # `max_eigenvalue`, a scalar equation (`M = 1`) with its signed speed (`wave_speed`) gets `max_eigenvalue` and
-# `fluid_velocity`. A hook with neither throws an error that names it.
+# `fluid_velocity`. A hook with neither throws an error that names it (the wave speed bound: when the stepper is built,
+# `_check_max_eigenvalue`).
 
 """
     flux(eq::HyperbolicPDE{D, M, T}, U::State{M, T}) -> Flux{D, M, T}
@@ -27,18 +28,35 @@ linear diagonal transport: an equation that gives its [`transport_speeds`](@ref)
     Flux{D, M, T}(ntuple(@inline(d -> transport_speeds(eq, d) .* u), Val(D)))
 
 """
+    max_eigenvalue(eq::HyperbolicPDE{D, M, T}, U::State{M, T}, d::Int, shift::Real) -> T
     max_eigenvalue(eq::HyperbolicPDE{D, M, T}, U::State{M, T}, d::Int) -> T
 
-The largest absolute wave speed (eigenvalue of the flux Jacobian `∂F_d/∂U`) at the state `U` along axis `d`: the
-dissipation of [`RusanovFlux`](@ref) and the CFL step. Required, with two derived defaults: `maximum(abs.(a_d))` for an
-equation that gives its [`transport_speeds`](@ref) `a_d` (an equation with a precomputed bound may still override it, it
-is cheaper), and `abs(wave_speed(eq, U, d))` for a scalar equation (`M = 1`) that gives its [`wave_speed`](@ref). Runs
-inside kernels.
+The wave speed bound: the largest `|λ − shift|` over the eigenvalues `λ` of the flux Jacobian `∂F_d/∂U` at the state
+`U` along axis `d`, the largest absolute wave speed in a frame moving at `shift` along `d`. It sets the dissipation of
+[`RusanovFlux`](@ref) and the CFL step. The four-argument form is the hook an equation implements; the three-argument
+form is the bound in the frame at rest, `max_eigenvalue(eq, U, d, zero(T))`, what the CFL step and the fluxes on a grid
+at rest call. On a moving grid the frames ([`ALEFrame`](@ref), [`LagrangianFrame`](@ref)) pass the velocity of the
+frame as `shift`, so that the dissipation scales with the relative wave speed (`shift = u` on a Lagrangian particle).
+
+Required, with two derived defaults: the exact `maximum(abs.(a_d .- shift))` for a linear diagonal transport that gives
+its [`transport_speeds`](@ref) `a_d` (an equation with a precomputed bound may still override it, it is cheaper), and
+`abs(wave_speed(eq, U, d) - shift)` for a scalar equation (`M = 1`) that gives its [`wave_speed`](@ref). Runs inside
+kernels.
+
+An equation that implements only the three-argument form (the hook up to HyperCloudCore 0.9) keeps working for now: on
+a grid at rest its own method is called, and on a moving grid a system (`M > 1`) without transport speeds gets the
+bound `max_eigenvalue(eq, U, d) + |shift|` (safe, but more dissipative than the relative speed calls for), a scalar
+equation the default from `wave_speed`. Building a stepper warns about it (a deprecation warning).
 """
-@inline max_eigenvalue(eq::HyperbolicPDE, u::State, dim::Int) = _max_eigenvalue(transport_speeds(eq, dim), eq, u, dim)
-@inline _max_eigenvalue(a::StaticVector, eq, u, dim::Int) = maximum(abs, a)
-@inline _max_eigenvalue(::Nothing, eq::HyperbolicPDE{D, 1}, u::State, dim::Int) where {D} = abs(wave_speed(eq, u, dim))
-@inline _max_eigenvalue(::Nothing, eq, u, dim::Int) = error("`max_eigenvalue` not implemented for $(typeof(eq))")
+@inline max_eigenvalue(eq::HyperbolicPDE{D, M, T}, u::State, dim::Int) where {D, M, T} = max_eigenvalue(eq, u, dim, zero(T))
+@inline max_eigenvalue(eq::HyperbolicPDE, u::State, dim::Int, shift::Real) = _max_eigenvalue(transport_speeds(eq, dim), eq, u, dim, shift)
+@inline _max_eigenvalue(a::StaticVector{M, T}, eq, u, dim::Int, shift::Real) where {M, T} = maximum(abs.(a .- T(shift)))
+@inline _max_eigenvalue(::Nothing, eq::HyperbolicPDE{D, 1, T}, u::State, dim::Int, shift::Real) where {D, T} =
+    abs(wave_speed(eq, u, dim) - T(shift))
+# The deprecated route: a system that implements only the three-argument bound. One that implements neither form would
+# recurse between the two defaults; `_check_max_eigenvalue` refuses it when the stepper is built.
+@inline _max_eigenvalue(::Nothing, eq::HyperbolicPDE{D, M, T}, u::State, dim::Int, shift::Real) where {D, M, T} =
+    max_eigenvalue(eq, u, dim) + abs(T(shift))
 
 """
     is_admissible(eq::HyperbolicPDE, U::State) -> Bool
@@ -49,19 +67,6 @@ non-finite states (NaN or Inf); systems with an admissible set (e.g. positive de
 the Euler equations) add a method. Runs inside kernels.
 """
 @inline is_admissible(eq::HyperbolicPDE, U::State) = all(isfinite, U)
-
-"""
-    max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, shift::Real)
-
-Maximum absolute eigenvalue of the flux Jacobian along `d` after shifting the spectrum by
-`-shift` (used by `ALEFrame` on moving grids). The default is the exact `maximum(|a_d − shift|)` of the
-[`transport_speeds`](@ref) `a_d` of an equation that gives them, else `max_eigenvalue(eq, U, d) + |shift|`,
-a safe bound; PDEs whose spectrum is known can override it with the exact `max |λ - shift|`
-to recover the full dissipation reduction of a Lagrangian frame.
-"""
-@inline max_eigenvalue(eq::HyperbolicPDE, u::State, dim::Int, shift::Real) = _shifted_max_eigenvalue(transport_speeds(eq, dim), eq, u, dim, shift)
-@inline _shifted_max_eigenvalue(::Nothing, eq, u, dim::Int, shift::Real) = max_eigenvalue(eq, u, dim) + abs(shift)
-@inline _shifted_max_eigenvalue(a::StaticVector{M, T}, eq, u, dim::Int, shift::Real) where {M, T} = maximum(abs.(a .- T(shift)))
 
 """
     transport_speeds(eq::HyperbolicPDE{D, M, T}, d::Int) -> State{M, T} or nothing
@@ -78,10 +83,10 @@ largest wave speed:
   particle's velocity, `transport_speeds(ALEFrame(eq, w), d) = a_d .- w_d`; `LagrangianFrame`: the frame velocity of the
   mean interface state of the pair, so the frame itself has no state-independent speeds);
 - `UpwindFlux` with `M = 1` takes `|a_{1,d}|` instead of the secant speed;
-- the default of the shifted bound [`max_eigenvalue`](@ref)`(eq, U, d, shift)` is the exact `maximum(|a_d − shift|)`;
-- the defaults of [`flux`](@ref) (`a_d .* U`) and of [`max_eigenvalue`](@ref)`(eq, U, d)` (`maximum(abs.(a_d))`) follow
-  from the speeds, so a linear diagonal transport implements `transport_speeds` instead of them (it may still override
-  `max_eigenvalue` with a precomputed bound, which is cheaper than the maximum over the components);
+- the defaults of [`flux`](@ref) (`a_d .* U`) and of the wave speed bound [`max_eigenvalue`](@ref)`(eq, U, d, shift)`
+  (the exact `maximum(abs.(a_d .- shift))`) follow from the speeds, so a linear diagonal transport implements
+  `transport_speeds` instead of them (it may still override `max_eigenvalue` with a precomputed bound, which is cheaper
+  than the maximum over the components);
 - the block pipeline tabulates the speeds of every block once ([`block_transport_speeds`](@ref)) and its flux pass
   reads them from that table.
 
@@ -103,7 +108,7 @@ The characteristic speed `∂F_d/∂U` of a scalar equation (`M = 1`) at the sta
 speed the schemes upwind with. Read by the upwind divergences ([`TiwariAlgorithm`](@ref), [`PraveenAlgorithm`](@ref)),
 [`WENO`](@ref) (both for `M = 1` only) and by [`UpwindFlux`](@ref) for `M = 1` (where the secant of the flux has lost
 its digits); a system (`M > 1`) does not need it. Optional: only for these schemes; a scalar equation that gives it gets
-the defaults of [`max_eigenvalue`](@ref)`(eq, U, d) = |wave_speed(eq, U, d)|` and of [`fluid_velocity`](@ref) (the
+the defaults of [`max_eigenvalue`](@ref)`(eq, U, d, shift) = |wave_speed(eq, U, d) − shift|` and of [`fluid_velocity`](@ref) (the
 speeds along all axes). The default is the speed of a scalar linear transport that gives its
 [`transport_speeds`](@ref) (`a_d[1]`). Runs inside kernels.
 
@@ -221,6 +226,29 @@ _overrides(f, S::Type{<:Tuple}, G::Type{<:Tuple}) = which(f, S) !== which(f, G)
 _state_type(::HyperbolicPDE{D, M, T}) where {D, M, T} = State{M, T}
 _state_type(eq) = State
 _implements(f, eq, rest::Type...) = _overrides(f, Tuple{typeof(eq), _state_type(eq), rest...}, Tuple{Any, State, rest...})
+
+# The wave speed bound, checked when a stepper is built (host-only): `max_eigenvalue(eq, U, d, shift)` is the hook. An
+# equation that implements only the three-argument form (the hook up to 0.9) gets a deprecation warning; a system that
+# implements neither form and has no derived default (no transport speeds) would recurse between the two defaults
+# inside the kernels: refused here with an error that names the hook.
+function _check_max_eigenvalue(eq::HyperbolicPDE{D, M, T}) where {D, M, T}
+    has3, has4 = _max_eigenvalue_forms(eq)
+    has4 && return nothing
+    if has3
+        Base.depwarn("`max_eigenvalue(eq, U, d)` is deprecated as the hook of the wave speed bound, implement " *
+                     "`max_eigenvalue(eq, U, d, shift)` (the largest |λ − shift|) for $(typeof(eq)) instead; the three-" *
+                     "argument form is its value at `shift = 0` (until then a moving grid gets " *
+                     (M == 1 ? "`|wave_speed(eq, U, d) − shift|`" : transport_speeds(eq, 1) === nothing ?
+                      "`max_eigenvalue(eq, U, d) + |shift|`" : "the bound of the transport speeds") * ")", :max_eigenvalue)
+    elseif M > 1 && transport_speeds(eq, 1) === nothing
+        throw(ArgumentError("`max_eigenvalue(eq, U, d, shift)` (the wave speed bound, the largest |λ − shift|) is not " *
+                            "implemented for $(typeof(eq))"))
+    end
+    return nothing
+end
+_max_eigenvalue_forms(eq::HyperbolicPDE{D, M, T}) where {D, M, T} =
+    (_overrides(max_eigenvalue, Tuple{typeof(eq), State{M, T}, Int}, Tuple{HyperbolicPDE, State, Int}),
+     _overrides(max_eigenvalue, Tuple{typeof(eq), State{M, T}, Int, T}, Tuple{HyperbolicPDE, State, Int, Real}))
 
 """
     stress_moments_type(eq) -> Type{SVector{K, T}} or nothing

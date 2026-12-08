@@ -91,7 +91,9 @@ end
     F = flux(a.eq, U)
     return Flux{D, M, T}(ntuple(d -> F[d] - a.w[d] * U, Val(D)))
 end
-@inline max_eigenvalue(a::ALEFrame, U::State, d::Int) = max_eigenvalue(a.eq, U, d, a.w[d])
+# (the bound of the equation shifted by the frame's velocity; a shift of the frame itself adds to it, `shift = 0` on a call
+# of the three-argument form)
+@inline max_eigenvalue(a::ALEFrame, U::State, d::Int, shift::Real) = max_eigenvalue(a.eq, U, d, a.w[d] + shift)
 @inline wave_speed(a::ALEFrame, U::State, d::Int) = wave_speed(a.eq, U, d) - a.w[d]
 # (a linear diagonal transport stays one in the frame, with the relative speeds; `nothing` stays `nothing`)
 @inline transport_speeds(a::ALEFrame, d::Int) = _relative_speeds(transport_speeds(a.eq, d), @inbounds a.w[d])
@@ -138,7 +140,7 @@ LagrangianFrame(eq::HyperbolicPDE{D, M, T}, alpha::Real, K_V, V) where {D, M, T}
     w = frame_velocity(fr, U)
     return Flux{D, M, T}(ntuple(d -> F[d] - w[d] * U, Val(D)))
 end
-@inline max_eigenvalue(fr::LagrangianFrame, U::State, d::Int) = max_eigenvalue(fr.eq, U, d, frame_velocity(fr, U)[d])
+@inline max_eigenvalue(fr::LagrangianFrame, U::State, d::Int, shift::Real) = max_eigenvalue(fr.eq, U, d, frame_velocity(fr, U)[d] + shift)
 @inline wave_speed(fr::LagrangianFrame, U::State, d::Int) = wave_speed(fr.eq, U, d) - frame_velocity(fr, U)[d]
 @inline cons2prim(fr::LagrangianFrame, W::State) = cons2prim(fr.eq, W)
 @inline is_admissible(fr::LagrangianFrame, U::State) = is_admissible(fr.eq, U)

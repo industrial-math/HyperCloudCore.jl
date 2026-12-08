@@ -122,12 +122,11 @@ HyperCloudCore.num_blocks(g::SpeedTransport) = HyperCloudCore.num_blocks(g.eq)
 @inline HyperCloudCore.block_transport_speeds(g::SpeedTransport{D, W, T}, d::Int, b::Int) where {D, W, T} =
     State{W, T}(ntuple(k -> (@inbounds g.eq.speeds[(b - 1) * W + k][d]), Val(W)))
 @inline HyperCloudCore.block_flux(g::SpeedTransport, U::State, b::Int) = HyperCloudCore.block_flux(g.eq, U, b)
-@inline HyperCloudCore.block_max_eigenvalue(g::SpeedTransport, U::State, d::Int, b::Int) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b)
+@inline HyperCloudCore.block_max_eigenvalue(g::SpeedTransport, U::State, d::Int, b::Int, shift::Real) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b, shift)
 # one block: the standard form
 const SpeedTransport1{D, W, T} = SpeedTransport{D, W, T, <:DiscreteTransport{D, W, T, 1}}
 @inline HyperCloudCore.transport_speeds(g::SpeedTransport1, d::Int) = HyperCloudCore.block_transport_speeds(g, d, 1)
 @inline flux(g::SpeedTransport1, U::State) = flux(g.eq, U)
-@inline max_eigenvalue(g::SpeedTransport1, U::State, d::Int) = max_eigenvalue(g.eq, U, d)
 @inline fluid_velocity(g::SpeedTransport1, U::State) = fluid_velocity(g.eq, U)
 
 # A block equation with a cross-block admissibility: the mean over all components must stay above 1.5 (and the standard
@@ -138,9 +137,9 @@ end
 GuardedTransport(eq::DiscreteTransport{D, W, T}) where {D, W, T} = GuardedTransport{D, W, T, typeof(eq)}(eq)
 HyperCloudCore.num_blocks(g::GuardedTransport) = HyperCloudCore.num_blocks(g.eq)
 @inline HyperCloudCore.block_flux(g::GuardedTransport, U::State, b::Int) = HyperCloudCore.block_flux(g.eq, U, b)
-@inline HyperCloudCore.block_max_eigenvalue(g::GuardedTransport, U::State, d::Int, b::Int) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b)
+@inline HyperCloudCore.block_max_eigenvalue(g::GuardedTransport, U::State, d::Int, b::Int, shift::Real) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b, shift)
 @inline flux(g::GuardedTransport, U::State) = flux(g.eq, U)
-@inline max_eigenvalue(g::GuardedTransport, U::State, d::Int) = max_eigenvalue(g.eq, U, d)
+@inline max_eigenvalue(g::GuardedTransport, U::State, d::Int, shift::Real) = max_eigenvalue(g.eq, U, d, shift)
 # (the cross-block check from the moments of the transport, whose first is the sum of the components)
 @inline HyperCloudCore.block_moments(g::GuardedTransport, U::State, b::Int) = HyperCloudCore.block_moments(g.eq, U, b)
 @inline HyperCloudCore.finalize_admissible(g::GuardedTransport{D, W, T}, m::SVector) where {D, W, T} = m[1] / (HyperCloudCore.num_blocks(g) * W) > T(1.5)

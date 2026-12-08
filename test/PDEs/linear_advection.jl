@@ -26,12 +26,9 @@ end
     end)
 end
 
-@inline function max_eigenvalue(eq::LinearAdvection, U::State, d::Int)
-    return eq.max_eigs[d]
-end
-
-# Exact shifted wave speed for scalar advection (ALEFrame): |c_d − w_d|
-@inline max_eigenvalue(eq::LinearAdvection{D, 1, T}, U::State, d::Int, shift::Real) where {D, T} = abs(eq.vel[d][1, 1] - T(shift))
+# The wave speed bound: the exact |c_d − shift| for scalar advection, the spectral radius plus |shift| for a system
+@inline max_eigenvalue(eq::LinearAdvection{D, M, T}, U::State, d::Int, shift::Real) where {D, M, T} =
+    M == 1 ? abs(eq.vel[d][1, 1] - T(shift)) : eq.max_eigs[d] + abs(T(shift))
 
 # The signed speed of scalar advection (the upwind schemes, WENO, UpwindFlux)
 @inline wave_speed(eq::LinearAdvection{D, 1}, U::State, d::Int) where {D} = eq.vel[d][1, 1]
