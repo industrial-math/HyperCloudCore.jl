@@ -18,7 +18,7 @@ storage), its stepper and its state, both built for the same block range (`block
 [`BlockState`](@ref)), and `activate`, a callable that makes the device current before the part's launches
 (`() -> CUDA.device!(d)`; `nothing` for a host part or a single device).
 """
-struct BlockPart{PG <: ParticleGrid, TS <: BlockTimeStepper, BS <: BlockState, F}
+struct BlockPart{PG <: ParticleGrid, TS <: BlockTimeStepper, BS <: BlockState, F} <: _BlockStepPart
     pg::PG
     ts::TS
     bs::BS
@@ -366,22 +366,22 @@ function _frame_velocity!(devs::BlockDevices{D, W, T}, parts, eq, i::Int, t_i) w
 end
 
 # The partials of the cross-block admissibility of the candidate `i` on every part, summed (the host sum returned)
-function _devices_admissible_sums!(devs::BlockDevices, parts, P::Type, i::Int, cand_sub::Bool, full::Bool, N::Int)
+function _devices_admissible_sums!(devs::BlockDevices, parts, P::Type, i::Int, full::Bool, N::Int)
     eq = devs.pde
     _foreach_part(parts) do pt
         buf = _part_scratch!(pt, P, N)
         foreach_particle(_admissible_partial_body!, get_backend(), N,
-            (buf, eq, _block_candidate_array(pt.ts, i, cand_sub), N, _num_local(pt.ts), _block_offset(pt.ts),
+            (buf, eq, parent(_mood_candidate(pt.ts.stages, i)), N, _num_local(pt.ts), _block_offset(pt.ts),
              pt.pg.core.is_boundary, parent(_part_work(pt).dirty), full))
     end
     return _exchange_sum!(devs, P, N)
 end
 # The cross-block admissibility of the candidates from the exchanged moments (without moments or `finalize_admissible`
 # the default, `true`, holds)
-function _cross_flags!(devs::BlockDevices, parts, eq, i::Int, cand_sub::Bool, full::Bool, N::Int)
+function _cross_flags!(devs::BlockDevices, parts, eq, i::Int, full::Bool, N::Int)
     P = _admissible_moments_type(eq)
     P === nothing && return nothing
-    _devices_admissible_sums!(devs, parts, P, i, cand_sub, full, N)
+    _devices_admissible_sums!(devs, parts, P, i, full, N)
     _foreach_part(parts) do pt
         work = _part_work(pt)
         foreach_particle(_admissible_finalize_body!, get_backend(), N,
@@ -393,11 +393,11 @@ end
 # The count of inadmissible candidates: the flags of the blocks of every part OR-ed, the cross-block check of the summed
 # partials on the host
 _cross_in_kernel(::BlockDevices) = Val(false)
-function _count_inadmissible_flags(devs::BlockDevices, parts, eq, i::Int, cand_sub::Bool, N::Int)
+function _count_inadmissible_flags(devs::BlockDevices, parts, eq, i::Int, N::Int)
     flags = copy(_exchange_or!(devs, pt -> parent(_part_work(pt).scratch), N))
     P = _admissible_moments_type(eq)
     if P !== nothing
-        sums = _devices_admissible_sums!(devs, parts, P, i, cand_sub, true, N)
+        sums = _devices_admissible_sums!(devs, parts, P, i, true, N)
         isb  = Array(view(first(parts).pg.core.is_boundary, 1:N))
         for p in 1:N
             isb[p] && continue
