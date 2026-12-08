@@ -8,6 +8,9 @@ on:
     tags: ["*"]
   pull_request:
     branches: ["main"]
+    # edited: when a stacked pull request is retargeted to the default branch (its base landed), as GitHub
+    # sends no other event then; description edits are filtered out below
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   # cancel intermediate runs of the same pull request
@@ -22,6 +25,8 @@ permissions:
 
 jobs:
   ci:
+    # edited: only a change of the base branch, never a change of the title or description
+    if: github.event.action != 'edited' || github.event.changes.base != null
     uses: industrial-math/.github/.github/workflows/julia-ci.yml@main
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
