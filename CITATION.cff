@@ -6,7 +6,7 @@ authors:
     email: "dev@blackslash.win"
     orcid: https://orcid.org/0009-0000-1223-4611
 title: "HyperCloudCore.jl: High-performance, physics-agnostic meshless solver backend for hyperbolic PDEs"
-version: 0.10.0
+version: 0.10.1
 date-released: 2026-12-08
 url: "https://github.com/industrial-math/HyperCloudCore.jl"
 identifiers:
