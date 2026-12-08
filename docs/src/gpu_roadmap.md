@@ -20,6 +20,40 @@ set_backend!(CUDABackend())                 # from CUDA.jl (likewise ROCBackend(
 - No two particles write the same entry: neighbour-to-neighbour effects are written in the *pull* form
   (every particle gathers from its neighbours, as the MOOD forcing and `expand_mask!` do), which the
   symmetric neighbour relation allows and which keeps the result independent of the launch order.
+- No run-time index into a fixed-size vector (`SVector`, tuple) that is part of the kernel arguments (a field of the
+  equation, of a face, of a wall motion): on a GPU it makes the compiler copy **all** arguments of the kernel to local
+  memory, kilobytes per thread, and every access to any argument then goes there. Tabulate what a kernel reads with a
+  run-time index: per block, as the stepper does with `block_transport_speeds`, or as an array the equation holds in
+  its kernel form ([`kernel_tables`](@ref): a velocity grid); select a short vector's entry with a chain of `ifelse`;
+  unroll short loops over the axes or the components of a block (`ntuple`, `_axes_fold` in `WallFaces.jl`), which also
+  keeps local static vectors (a `Flux`, a block's state) out of local memory.
+- `@inline` every closure on a kernel path (`ntuple(@inline(d -> …), Val(D))`, `@inline` as the first statement of a
+  `do` block) and avoid calls the compiler keeps (LinearAlgebra's three-factor `A * B * C` is `_tri_matmul`; write
+  `(A * B) * C`). A call that is not inlined and gets the equation, or anything else that lives in the arguments, gets
+  a pointer into them, with the same copy of all arguments as a consequence.
+
+Both were found with a compiler probe outside the repository that builds the CUDA kernels of a run for `sm_70` without
+a GPU (the run on a recording `KABackend`, the arguments through `cudaconvert`, the kernels through CUDA.jl's compiler
+configuration and `ptxas -v`) and reports their registers, local memory, the source lines of the run-time indices and the
+calls that were not inlined; it matched a V100 profile to within 16 bytes. Without CUDA packages,
+`HyperCloudCore.kernel_ir_findings` (`src/KernelIR.jl`, with a recording backend of the tests, `record_launch!`) checks
+the same two things on the host: it records the launches of a run and looks at the optimised Julia IR of every kernel
+body for calls that were not inlined and for run-time indices into a static vector that comes from the arguments (the
+block tests and HyperCloud's tests of the conservative walls run it on their kernels).
+
+## Tables for the kernels
+
+An equation whose kernel functions read data with a run-time index (the node of a block's component in a velocity
+grid) keeps that data in arrays for the kernels. The `BlockTimeStepper` builds the form of its equation and of its
+sources for its storage once ([`kernel_tables`](@ref)) and hands that form to every kernel it launches (on a state split
+over devices each part its own, on its device); host-side hooks get the equation itself. A physics package opts in
+with one `Adapt.adapt_structure(::KernelTables{AT}, eq)` method that returns its equation with the arrays (and
+`Adapt.adapt_structure(to, eq)` that moves them, for the kernel views); everything else is unchanged.
+
+```@docs
+KernelTables
+kernel_tables
+```
 
 ## Data layout
 

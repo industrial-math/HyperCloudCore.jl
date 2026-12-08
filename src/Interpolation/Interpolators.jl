@@ -324,7 +324,7 @@ end
 # UPWIND MATRIX-VECTORIZED DISPATCH (Stateless)
 # =========================================================================
 
-function (interp::Interpolator{D, IO, DO})(
+@inline function (interp::Interpolator{D, IO, DO})(
     nb_slice::OrdinalRange{Int, Int}, dists::AbstractVector{Space{D, T}}, weights::AbstractVector{T},
     dfFluxVec::AbstractVector{Flux{D, M, T}}, dfVec_workspace::AbstractVector{State{M, T}};
     scale::Space{D, T}
@@ -394,8 +394,12 @@ end
 # =========================================================================
 # THE UNIVERSAL MLS INTERPOLATOR
 # =========================================================================
+# (the functors are `@inline`: their keyword body was a call the GPU compiler kept, which took the kernel's arguments by
+# reference. The dispatchers over the orders above still take them so in the gather pass of the dynamic fits, 2.8 kB
+# of local memory on a GPU; inlining them too removes that but makes the CPU steps 2-4 % slower: the code of every
+# order's fit inlined)
 
-function (interp::Interpolator{D, IO, 1})(
+@inline function (interp::Interpolator{D, IO, 1})(
     nb_slice::OrdinalRange{Int, Int},
     distVec::AbstractVector{Space{D, T}}, 
     wVec::AbstractVector{T},
@@ -438,7 +442,7 @@ end
     end)
 end
 
-function (interp::Interpolator{D, IO, 1})(
+@inline function (interp::Interpolator{D, IO, 1})(
     nb_slice::OrdinalRange{Int, Int}, distVec::AbstractVector{Space{D, T}}, 
     wVec::AbstractVector{T}, dfVec::AbstractVector{State{M, T}},
     mask::AbstractVector{Bool}; scale::T=one(T)

@@ -69,6 +69,7 @@ equation's own; an equation of several blocks implements:
 | `block_stress_moments(eq, U, b) -> SVector` | free bodies on blocks (with `wall_traction`), per block | `nothing` |
 | `parent_equation(eq)` | the whole equation of a block form: `wall_species`, `wall_face` and `wall_traction` forward to it | `nothing` |
 | `wall_reduction_type(op, eq)`, `block_wall_reduce`, `block_wall_apply` | a `MirrorBC` operator that needs all blocks of a ghost | `nothing`: the operator acts block by block |
+| `Adapt.adapt_structure(::KernelTables{AT}, eq)` (and `Adapt.adapt_structure(to, eq)` for the arrays it adds; the same for a block source that holds the equation) | data the kernel functions read with a run-time index (a velocity grid): the equation with it as arrays of type `AT`, the form `kernel_tables(AT, eq)` the stepper hands its kernels; on a GPU a run-time index into a static vector of the equation copies all kernel arguments to local memory (see [Tables for the kernels](@ref)) | the equation itself |
 
 HyperCloudCore sums the per-block hooks over the blocks of a particle and owns the indexing of the block-major state
 (`block_moments(eq, Y, N, nb, p)` is the sum, which a package's own reductions call; on a state split over devices,

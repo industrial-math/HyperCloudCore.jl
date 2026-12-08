@@ -775,7 +775,10 @@ _wall_motion(pg::ParticleGrid{D, M, T}, tag::Int, t) where {D, M, T} =
         n_i = rotate(gm, normals[i])
         φ_i = wdist[i]
         x_w = x_i - φ_i * n_i
-        H   = gm.R * _decode_curvature(curvs[i], normals[i]) * gm.R'   # (stored for `normals[i]`)
+        # (stored for `normals[i]`; two products: `A * B * C` of static matrices is LinearAlgebra's `_tri_matmul`, a call
+        # the GPU compiler does not inline, which took a pointer into the kernel arguments and so copied all of them to
+        # local memory)
+        H   = (gm.R * _decode_curvature(curvs[i], normals[i])) * gm.R'
         return WallPoint(x_w, n_i, φ_i, velocity(gm, x_w), acceleration(gm, x_w), gm.Ω, H)
     end
 end

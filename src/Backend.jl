@@ -25,7 +25,7 @@ using Adapt
 const KA = KernelAbstractions
 
 export ExecutionBackend, PolyesterBackend, ThreadsBackend, KABackend
-export set_backend!, get_backend, foreach_particle
+export set_backend!, get_backend, foreach_particle, KernelTables, kernel_tables
 
 "Supertype of the ways a per-particle loop can be executed (see `Backend.jl`)."
 abstract type ExecutionBackend end
@@ -88,6 +88,29 @@ struct KernelView end
 
 "The kernel-body form of `x` (see `KernelView`)."
 kernel_view(x) = adapt(KernelView(), x)
+
+"""
+    KernelTables{AT}
+
+`Adapt` target of [`kernel_tables`](@ref): the form of an equation (or of a source term that holds one) that the kernels
+of a stepper whose arrays are of type `AT` get. A physics package whose kernel code would read a fixed-size vector of the
+equation with a run-time index (a velocity grid: the node of a block's component) gives the equation that data as an
+array of type `AT` here, `Adapt.adapt_structure(::KernelTables{AT}, eq::MyEquation)`, and reads it from there in its
+kernel functions. On a GPU a run-time index into a static vector inside the kernel arguments makes the compiler copy
+**all** arguments of the kernel to local memory (kilobytes per thread); an index into an array is a load from global
+memory. Arrays and other objects without such a method are left as they are, so the default is the equation itself.
+"""
+struct KernelTables{AT} end
+
+"""
+    kernel_tables(AT, x)
+
+`x` (an equation, a block source term) in its form for the kernels of a stepper with arrays of type `AT`
+(`adapt(KernelTables{AT}(), x)`, see [`KernelTables`](@ref)): `x` itself unless its package gives it tables. The
+`BlockTimeStepper` builds the form of its equation and of its sources once, on its storage, and hands it to its kernels;
+the host-side hooks get the equation itself. Host-only.
+"""
+kernel_tables(::Type{AT}, x) where {AT} = adapt(KernelTables{AT}(), x)
 
 """
     foreach_particle(body, backend, N, args::Tuple)

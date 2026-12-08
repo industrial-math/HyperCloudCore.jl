@@ -59,6 +59,7 @@ include("Checkpoint.jl")
 include("./Builders/Builders.jl")
 include("DeviceAdapt.jl")
 include("MemoryBudget.jl")
+include("KernelIR.jl")
 
 
 

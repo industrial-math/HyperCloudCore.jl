@@ -53,6 +53,15 @@ backend-specific code elsewhere. Kernel bodies must work on every backend:
   `adapt_structure` method in `src/DeviceAdapt.jl` for new containers).
 - No scalar indexing of device arrays outside kernels (device tests run with
   `allowscalar(false)`).
+- No run-time index into a fixed-size vector (`SVector`, tuple) inside the kernel arguments (a field of
+  an equation, a face, a motion): on a GPU it copies **all** arguments of the kernel to local memory. Tabulate
+  it (per block like `block_transport_speeds`, or as an array of the equation's kernel form, `kernel_tables`),
+  select short vectors' entries with `ifelse` chains, unroll loops over axes / block components
+  (`ntuple`, `_axes_fold`).
+- `@inline` every closure on a kernel path (`ntuple(@inline(d -> …), Val(D))`, `@inline` first in a `do`
+  block), and avoid calls the compiler keeps (`A * B * C` of static matrices is LinearAlgebra's
+  `_tri_matmul`: write `(A * B) * C`): a non-inlined call that gets the equation or anything else from the
+  arguments gets a pointer into them, with the same copy.
 - Polyester rules (from `src/Backend.jl`): a body must not use the static parameters of
   the enclosing method (`T`, `D`, `Val(D)`, `zero(T)`), and every captured variable must
   be assigned exactly once in the enclosing function (reassigned captures get boxed and

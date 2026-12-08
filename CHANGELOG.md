@@ -10,6 +10,26 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- `kernel_tables(AT, x)` / `KernelTables{AT}`: an opt-in `Adapt` target for the form of an equation that kernels get.
+  A physics package with fixed-size tables in its equation (a velocity grid) gives them as arrays on the stepper's
+  storage with one `adapt_structure` method; the block stepper hands that form to every launch. (#82)
+- `HyperCloudCore.kernel_ir_findings`: a host-side check of recorded kernels for run-time indices into argument
+  vectors and calls that were not inlined (the two new kernel rules of the GPU page). (#82)
+
+### Changed
+
+- Conservative walls (`WallFaces`) on GPUs: the pairs with the ghosts of closing walls and the emission run in small
+  dedicated kernels over the layer particles, and the flux kernel carries no wall-pair state; the kernels no longer
+  keep a copy of their argument tuple in local memory (3.5–15 kB per work item before, mostly under 400 B now).
+  On a V100 the conservative walls of a He–Ar lid cavity cost 1.32× the ordinary ones per step instead of 2.4×
+  (measured with #81 alone). Results change at round-off (≤ 5e-14); CPU steps are slightly faster. (#81, #82)
+- The same argument copies are gone from the implicit-source, ghost, stress and block-reduce kernels of every block
+  run. (#82)
+
+## [0.10.0] - 2026-12-08
+
 A breaking release: the API contracts were simplified after the design review of 2026-12-06. A physics package writes
 fewer methods (HyperCloud: 144 → about 100 methods on this package's functions). See *Migration* at the end of this
 section.
@@ -534,7 +554,8 @@ Tagged later, on 2026-10-13, at the commit of 0.5.1; the date is that of the ver
 - First version, as Meshfree4HypEq: particle grids with cell-list neighbour search, MLS operators,
   Upwind/MUSCL/WENO schemes with limiters, MOOD, explicit RK and IMEX time stepping.
 
-[Unreleased]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.17...HEAD
+[Unreleased]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.17...v0.10.0
 [0.9.17]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.16...v0.9.17
 [0.9.16]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.15...v0.9.16
 [0.9.15]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.14...v0.9.15

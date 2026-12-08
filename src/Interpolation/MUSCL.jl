@@ -560,13 +560,9 @@ end
     return zero(State{M, T})
 end
 @inline _consume(::Union{CachedWeights, DynamicWeights}, ib, k, w_k, dF::Flux) = _contract(w_k, dF)
-@inline function _contract(w::Space{D, T}, F::Flux{D, M, T}) where {D, M, T}
-    acc = zero(State{M, T})
-    for d in 1:D
-        acc += w[d] * F[d]
-    end
-    return acc
-end
+# (unrolled over the axes, in the order of the loop: a run-time axis index into the `Flux` put it into local memory on a GPU)
+@inline _contract(w::Space{D, T}, F::Flux{D, M, T}) where {D, M, T} =
+    _axes_fold(@inline(d -> (@inbounds w[d]) * (@inbounds F[d])), zero(State{M, T}), Val(D))
 
 # The pass over the neighbours of particle `i`: interface reconstructions and numerical flux per slot, then `_consume` for the flux difference. Returns the accumulated divergence (zero when the
 # flux differences are buffered) plus the moment correction of a first-order scheme.
