@@ -173,42 +173,24 @@ end
 # =========================================================================
 # THE EXCHANGES
 # =========================================================================
-# The host buffers of a partial type: the receive buffer and the accumulator
-function _host_buffers!(devs::BlockDevices, ::Type{P}, N::Int) where {P}
-    recv, acc = get!(devs.host, P) do
+# The host buffers of an exchange under `key` (a partial type, or `(:max, T)`): the receive buffer and the accumulator
+function _host_buffers!(devs::BlockDevices, key, ::Type{P}, N::Int) where {P}
+    recv, acc = get!(devs.host, key) do
         (Vector{P}(undef, 0), Vector{P}(undef, 0))
     end::Tuple{Vector{P}, Vector{P}}
     length(recv) < N && (resize!(recv, N); resize!(acc, N))
     return recv, acc
 end
-# The sum over the parts of their exchange arrays of type `P` (one entry per particle), in part order, written back into
-# every part's array; returns the host sum
-function _exchange_sum!(devs::BlockDevices, ::Type{P}, N::Int) where {P}
-    recv, acc = _host_buffers!(devs, P, N)
-    fill!(view(acc, 1:N), zero(P))
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(recv, 1, parent(pt.scratch[P]::Growable{P}), 1, N)
-        @inbounds for i in 1:N
-            acc[i] += recv[i]
-        end
-    end
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(parent(pt.scratch[P]::Growable{P}), 1, acc, 1, N)
-    end
-    return acc
-end
-# The maximum over the parts of a real array of each (`get(pt)`), written back into every part's array
-function _exchange_max!(devs::BlockDevices{D, W, T}, get::F, N::Int) where {D, W, T, F}
-    recv, acc = Base.get!(() -> (Vector{T}(undef, 0), Vector{T}(undef, 0)), devs.host, (:max, T))::Tuple{Vector{T}, Vector{T}}
-    length(recv) < N && (resize!(recv, N); resize!(acc, N))
-    fill!(view(acc, 1:N), zero(T))
+# The reduction `op` over the parts (in part order, from `init`) of an array of each (`get(pt)`, one entry per particle),
+# written back into every part's array; returns the host result
+function _exchange!(op::O, devs::BlockDevices, key, ::Type{P}, init, get::F, N::Int) where {O, P, F}
+    recv, acc = _host_buffers!(devs, key, P, N)
+    fill!(view(acc, 1:N), init)
     for pt in devs.parts
         _activate(pt)
         copyto!(recv, 1, get(pt), 1, N)
         @inbounds for i in 1:N
-            acc[i] = max(acc[i], recv[i])
+            acc[i] = op(acc[i], recv[i])
         end
     end
     for pt in devs.parts
@@ -217,23 +199,11 @@ function _exchange_max!(devs::BlockDevices{D, W, T}, get::F, N::Int) where {D, W
     end
     return acc
 end
-# The OR over the parts of a Bool array of each (`get(pt)`), written back into every part's array; returns the host OR
-function _exchange_or!(devs::BlockDevices, get::F, N::Int) where {F}
-    recv, acc = _host_buffers!(devs, Bool, N)
-    fill!(view(acc, 1:N), false)
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(recv, 1, get(pt), 1, N)
-        @inbounds for i in 1:N
-            acc[i] |= recv[i]
-        end
-    end
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(get(pt), 1, acc, 1, N)
-    end
-    return acc
-end
+# The sum of the parts' exchange arrays of type `P` (`pt.scratch[P]`), the maximum of a real array, the OR of a Bool array
+_exchange_sum!(devs::BlockDevices, ::Type{P}, N::Int) where {P} =
+    _exchange!(+, devs, P, P, zero(P), pt -> parent(pt.scratch[P]::Growable{P}), N)
+_exchange_max!(devs::BlockDevices{D, W, T}, get::F, N::Int) where {D, W, T, F} = _exchange!(max, devs, (:max, T), T, zero(T), get, N)
+_exchange_or!(devs::BlockDevices, get::F, N::Int) where {F} = _exchange!(|, devs, Bool, Bool, false, get, N)
 
 # Kernel bodies (see Backend.jl) of the exchanged reductions: the partial over the part's blocks (the part's array seen
 # with global block indices), and the finalization from the summed partials

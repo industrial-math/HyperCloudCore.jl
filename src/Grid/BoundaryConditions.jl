@@ -90,21 +90,26 @@ Enforces a zero-gradient outflow boundary condition using a multi-pass nearest-d
 """
 function (::OutflowBC)(pg::ParticleGrid{D, M, T}, rhos_buffer::AbstractVector{State{M, T}}, tag::Int, ts, eq::HyperbolicPDE, t::Real,
                        reference::AbstractVector{State{M, T}}) where {D, M, T}
+    status = _outflow_search!(_outflow_pass!, pg, rhos_buffer, tag)
+    foreach_particle(_outflow_fallback!, get_backend(), pg.meta.N, (rhos_buffer, reference, status))
+    return nothing
+end
+
+# The donor search of the outflow targets of `tag`: up to 5 passes outward with the pass body `body` (`_outflow_pass!`
+# copies the donor's state into `out`, `_outflow_donor_pass!` records the donor in `out`); returns the status array
+# (1: donor (interior), 0: unresolved target, -1: other boundary; pass + 1 once resolved in `pass`). Each pass resolves
+# from donors of earlier passes only, so no two particles read what another writes.
+function _outflow_search!(body::F, pg::ParticleGrid{D, M, T}, out, tag::Int) where {F, D, M, T}
     N       = pg.meta.N
     nb      = pg.neighbor
-    status  = pg.shared.int_buffer      # 1: donor (interior), 0: unresolved target, -1: other boundary;
-    backend = get_backend()             # pass + 1 once resolved in `pass`
-
+    status  = pg.shared.int_buffer
+    backend = get_backend()
     foreach_particle(_outflow_init!, backend, N, (status, pg.core.tags, pg.core.is_boundary, tag))
-
-    # Each pass resolves from donors of earlier passes only, so no two particles read what another writes.
     for pass in 1:5
-        foreach_particle(_outflow_pass!, backend, N, (rhos_buffer, status, nb.ranges, nb.indices, nb.distances, pass, T(Inf)))
+        foreach_particle(body, backend, N, (out, status, nb.ranges, nb.indices, nb.distances, pass, T(Inf)))
         any(==(0), view(status, 1:N)) || break
     end
-
-    foreach_particle(_outflow_fallback!, backend, N, (rhos_buffer, reference, status))
-    return nothing
+    return status
 end
 (bc::OutflowBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq::HyperbolicPDE, t::Real) = bc(pg, rhos_buffer, tag, ts, eq, t, pg.rhos)
 
@@ -116,6 +121,15 @@ end
 
 @inline function _outflow_pass!(i, buf, status, nb_slices, nb_indices, dists, pass, inf)
     status[i] == 0 || return nothing
+    closest = _outflow_closest(i, status, nb_slices, nb_indices, dists, pass, inf)
+    if closest != -1
+        buf[i]    = buf[closest]
+        status[i] = pass + 1
+    end
+    return nothing
+end
+# The nearest neighbour of target `i` resolved before `pass` (a donor or a target of an earlier pass), `-1` if none
+@inline function _outflow_closest(i, status, nb_slices, nb_indices, dists, pass, inf)
     closest = -1
     min_d2  = inf
     @inbounds for k in nb_slices[i]
@@ -129,11 +143,7 @@ end
             end
         end
     end
-    if closest != -1
-        buf[i]    = buf[closest]
-        status[i] = pass + 1
-    end
-    return nothing
+    return closest
 end
 
 @inline function _outflow_fallback!(i, buf, rhos, status)
@@ -145,35 +155,16 @@ end
 # the particles (the passes record the donor of every resolved target in `donors` instead of copying a state), then
 # every block copies in one launch from the root of the donor chain, the interior particle whose state the passes
 # would have copied along it (bit-identical to the passes on every block)
-function _outflow_blocks!(pg::ParticleGrid{D, M, T}, Y, reference, tag::Int, N::Int, blocks::UnitRange{Int}, donors) where {D, M, T}
-    nb      = pg.neighbor
-    status  = pg.shared.int_buffer
-    backend = get_backend()
-    foreach_particle(_outflow_init!, backend, N, (status, pg.core.tags, pg.core.is_boundary, tag))
-    for pass in 1:5
-        foreach_particle(_outflow_donor_pass!, backend, N, (donors, status, nb.ranges, nb.indices, nb.distances, pass, T(Inf)))
-        any(==(0), view(status, 1:N)) || break
-    end
-    foreach_block(_outflow_copy!, backend, N, blocks, (PerBlock(Y), PerBlock(reference), status, donors))
+function _outflow_blocks!(pg::ParticleGrid, Y, reference, tag::Int, N::Int, blocks::UnitRange{Int}, donors)
+    status = _outflow_search!(_outflow_donor_pass!, pg, donors, tag)
+    foreach_block(_outflow_copy!, get_backend(), N, blocks, (PerBlock(Y), PerBlock(reference), status, donors))
     return nothing
 end
 
 # Kernel bodies (see Backend.jl): `_outflow_pass!` recording the donor, and the copy of a block from the chain's root
 @inline function _outflow_donor_pass!(i, donors, status, nb_slices, nb_indices, dists, pass, inf)
     status[i] == 0 || return nothing
-    closest = -1
-    min_d2  = inf
-    @inbounds for k in nb_slices[i]
-        j = nb_indices[k]
-        s = status[j]
-        if 0 < s <= pass
-            d2 = sum(abs2, dists[k])
-            if d2 < min_d2
-                min_d2  = d2
-                closest = j
-            end
-        end
-    end
+    closest = _outflow_closest(i, status, nb_slices, nb_indices, dists, pass, inf)
     if closest != -1
         donors[i] = closest
         status[i] = pass + 1
@@ -343,19 +334,15 @@ end
 # unknowns) would take StaticArrays' allocating, host-only Cholesky inside the kernel
 _ghost_degree(::Val{Q}, ::Val{D}) where {Q, D} = Val(D == 3 ? min(Q, 3) : Q)
 
-# `out`: the array the ghost states are written to (the data of the fit are always read from `buf`; the block pipeline
-# fits into a scratch array first and applies its wall operators from there)
-function _launch_ghost_fit!(pg::ParticleGrid{D, M, T}, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val;
-                            out = buf) where {D, M, T}
+# The ghost states of `tag` in `buf`, fitted from the interior states of `buf` (the block pipeline has its own form,
+# `_launch_ghost_fit_blocks!`)
+function _launch_ghost_fit!(pg::ParticleGrid{D, M, T}, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val) where {D, M, T}
     valQ = _ghost_degree(valQ, Val(D))
     nb   = pg.neighbor
     invL = one(T) / minimum(pg.meta.dx)
-    # A moving piece: the stored ghost positions and normals belong to `boundary_time`; the kernel moves them to
-    # the time of the state being built (the interior cloud does not move), and the wall point gets the velocity
-    gm = (has_moving_pieces(pg.geometry) ? tag_motion(pg.geometry, tag, pg.meta.boundary_time, t) :
-                                           GhostMotion(Val(D), T))::GhostMotion{D, T, D * D}   # (inferred: the launch must not box)
+    gm   = _wall_motion(pg, tag, t)
     foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N,
-        ((buf, out), pg.core.positions, pg.core.is_boundary, pg.core.tags, pg.core.normals, pg.core.wall_distances,
+        (buf, pg.core.positions, pg.core.is_boundary, pg.core.tags, pg.core.normals, pg.core.wall_distances,
          pg.core.wall_curvatures, pg.core.particle_orders, nb.ranges, nb.indices, nb.weight_func,
          (pg.domain.L_wrap, pg.domain.invL_wrap, invL), gm, tag, valQ, op, eq, mirror, bounded, Val(D)))   # (≤ 20 arguments)
     return nothing
@@ -482,11 +469,10 @@ end
 end
 
 # Kernel body (see Backend.jl): the ghost state of particle `i` from an MLS fit centred at its target point.
-@inline function _ghost_fit_body!(i, bufs, pos, isb, tags, normals, wdist, curvs, orders, ranges, indices, wf,
+@inline function _ghost_fit_body!(i, buf, pos, isb, tags, normals, wdist, curvs, orders, ranges, indices, wf,
                                   wrap, gm, tag, ::Val{Q}, op, eq, ::Val{MIRROR}, ::Val{BOUNDED}, ::Val{D}) where {Q, MIRROR, BOUNDED, D}
     @inbounds begin
         (isb[i] && tags[i] == tag) || return nothing
-        buf, out = bufs
         L, Li, invL = wrap
         x_i = move(gm, pos[i])
         n_i = rotate(gm, normals[i])
@@ -501,15 +487,11 @@ end
                 U  = _ghost_clamp(U, j, buf, ranges, indices, isb)
                 Uw = _ghost_clamp(Uw, j, buf, ranges, indices, isb)
             end
-            out[i] = _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm), Uw)
+            buf[i] = _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm), Uw)
         else
             U = _fit_eval(Val(Q), q, j, x_t, buf, ranges[j], indices, pos, isb, L, Li, wf, invL)
             BOUNDED && (U = _ghost_clamp(U, j, buf, ranges, indices, isb))
-            if MIRROR
-                out[i] = _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm))
-            else
-                out[i] = U
-            end
+            buf[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm)) : U
         end
     end
     return nothing
@@ -571,8 +553,7 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
     nb   = pg.neighbor
     N    = pg.meta.N
     invL = one(T) / minimum(pg.meta.dx)
-    gm = (has_moving_pieces(pg.geometry) ? tag_motion(pg.geometry, tag, pg.meta.boundary_time, t) :
-                                           GhostMotion(Val(D), T))::GhostMotion{D, T, D * D}
+    gm   = _wall_motion(pg, tag, t)
     S    = pg.meta.max_nb + 1                    # (the stencil of a fit: the donor and its neighbours)
     wrap = (pg.domain.L_wrap, pg.domain.invL_wrap, invL, S)
     c = pg.core
@@ -776,6 +757,13 @@ end
         return N_s, s
     end
 end
+# The motion of the ghosts of `tag` from `boundary_time` to `t`: a moving piece's stored ghost positions and normals belong
+# to `boundary_time`, the kernels move them to the time of the state being built (the interior cloud does not move), and
+# the wall point gets the velocity; the identity for static walls (inferred: the launches must not box)
+_wall_motion(pg::ParticleGrid{D, M, T}, tag::Int, t) where {D, M, T} =
+    (has_moving_pieces(pg.geometry) ? tag_motion(pg.geometry, tag, pg.meta.boundary_time, t) :
+                                      GhostMotion(Val(D), T))::GhostMotion{D, T, D * D}
+
 # The wall as seen from ghost `i` (the wall point: the body's velocity there, not at the ghost), at the time of `gm`
 @inline function _ghost_wall_point(i, pos, normals, wdist, curvs, gm)
     @inbounds begin

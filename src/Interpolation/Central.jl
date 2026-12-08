@@ -31,17 +31,16 @@ struct CentralDivergence{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS} <: DivergenceIn
     interpolators::INTERPS
 end
 
-@inline update_size!(::CentralDivergence, ::Int) = nothing
-@inline update_content!(::CentralDivergence, args...) = nothing
 @inline scheme_order(::CentralDivergence{D, M, T, MAX_ORDER}) where {D, M, T, MAX_ORDER} = MAX_ORDER
+
+# The MLS gradient interpolators of degrees `1 … order` (the per-particle order picks one; Central, WENO and Upwind)
+_divergence_interpolators(dimension::Int, order::Int) = ntuple(k -> Interpolator{dimension, k, 1}(), Val(order))
 
 function CentralDivergence(::Type{T}, dimension::Int, M::Int, order::Int; div_order::Int=0) where {T}
     @assert order >= 1 "Order must be 1 or greater."       
     if div_order > order; div_order = order; end
 
-    interps = ntuple(Val(order)) do k
-        Interpolator{dimension, k, 1}()
-    end
+    interps = _divergence_interpolators(dimension, order)
 
     return CentralDivergence{dimension, M, T, order, div_order, typeof(interps)}(interps)
 end

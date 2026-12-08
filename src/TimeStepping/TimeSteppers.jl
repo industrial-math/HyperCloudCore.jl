@@ -291,6 +291,9 @@ Base.propertynames(::GeneralRKTimeStepper, private::Bool = false) = (fieldnames(
 # The stage buffers of a stepper, or the buffers themselves
 const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M, T}}
 
+# The state array of stage `i` (the final combination for `i == s + 1`)
+@inline _stage_array(sb::_Stages, i::Int) = i > sb.num_stages ? sb.rho_cand : sb.Y_stages[i]
+
 # The declaration of the buffers by sizing class (see `StageBuffers`)
 _state_buffers(sb::_Stages) = (sb.rho_n, sb.rho_cand, sb.Y_stages..., sb.K_E_stages..., sb.K_I_stages...)
 _substep_buffers(sb::_Stages) = _checks_substeps(sb) ? (sb.rho_sub,) : ()
@@ -433,32 +436,30 @@ update_size!(ts::GeneralRKTimeStepper, N::Int, M_neighbors::Int) = update_size!(
 # =========================================================================
 
 """
-    compute_explicit_rhs!(ts, eq, pg, K_E, K_X, K_V, V_k, Y, t, full; gather = full, mover = pg.mover, moving = _is_moving(pg))
+    compute_explicit_rhs!(ts, eq, pg, K_E, K_X, K_V, V_k, Y, t, full)
 
 Scheme pre-pass (cached gradients) and flux pass at the CURRENT grid geometry:
 `K_E = -div(F − w ρ) + S_expl` (the PDE wrapped in the moving frame, `_moving_frame`), `K_X = w` when the grid
 moves, and `K_V = V div w` (the volume rate the Lagrangian frame writes for the stage volumes `V_k`). The passes
 read neighbour states straight from `Y`.
 `full = true` covers all interior particles; otherwise gradients are recomputed on `work.changed`
-and fluxes on `work.dirty`. `gather = true` with `full = false` recomputes the gradients of all particles and the
-fluxes of the dirty ones (the block pipeline: the gradient cache is shared by the blocks, so a partial pass of one
-block starts from the last block's gradients). `mover` is the grid mover the flux pass asks for the frame velocity
-(the block pipeline passes a wrapper holding the velocities of its reduction), `moving` whether the frame is used.
+and fluxes on `work.dirty`. (The block pipeline runs the same kernel bodies over its blocks, `_launch_flux!`.)
 """
 # The signature up to 0.9.1 (the volume buffers of the first stage; untouched on a static grid)
 compute_explicit_rhs!(ts::GeneralRKTimeStepper, eq, pg, K_E, K_X, Y, t, full::Bool) =
     compute_explicit_rhs!(ts, eq, pg, K_E, K_X, ts.K_V_stages[1], ts.V_stages[1], Y, t, full)
-function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K_X, K_V, V_k, Y, t, full::Bool;
-                               gather::Bool = full, mover = pg.mover, moving::Bool = _is_moving(pg)) where {D, M, T}
+function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K_X, K_V, V_k, Y, t, full::Bool) where {D, M, T}
     N       = pg.meta.N
     interp  = ts.divergence_interpolator
     backend = get_backend()
+    mover   = pg.mover
+    moving  = _is_moving(pg)
 
     prepare_geometry!(interp, pg)   # refreshes geometry caches only if the grid changed
 
     # (on a device the passes of MUSCL run split: the particles with the cached fit, then the others, see `_CommonPath`)
     split = _split_paths(interp, backend)
-    args = (Y, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, pg, ts.work.changed, gather)
+    args = (Y, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, pg, ts.work.changed, full)
     split ? _foreach_particle_paths(_rhs_gather!, backend, N, args, Val(5)) : foreach_particle(_rhs_gather!, backend, N, args)
     args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, ts.mood.strategy, mover, pg,
             ts.explicit_sources, ts.work.dirty, full, moving, t, zero(State{M, T}), zero(Space{D, T}))   # (20 arguments)
@@ -527,7 +528,7 @@ function form_candidate!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, i::Int, dt::
     backend  = get_backend()
 
     is_final = i > s
-    target   = is_final ? ts.rho_cand : ts.Y_stages[i]
+    target   = _stage_array(ts, i)
     x_target = is_final ? ts.x_cand   : ts.X_stages[i]
     v_target = is_final ? ts.v_cand   : ts.V_stages[i]
     t_i      = is_final ? time + dt : time + bt.c_t[i] * dt
@@ -778,19 +779,11 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     N      = pg.meta.N
     s      = ts.num_stages
     interp = ts.divergence_interpolator
-    orders = pg.core.particle_orders
 
     update_size!(ts, N, length(pg.neighbor.indices), moving)
     update_size!(interp, N)                       # once per step; gradients persist across checkpoints
-
-    copyto!(parent(ts.rho_n), 1, U, 1, N)
-    moving && copyto!(parent(ts.x_n), 1, pg.core.positions, 1, N)
-    moving && copyto!(parent(ts.v_n), 1, pg.core.volumes, 1, N)
-
+    _begin_step!(ts.stages, pg, U, N, moving)
     max_order = scheme_order(interp)
-    fill!(view(orders, 1:N), max_order)
-    fill!(view(ts.work.triggered_step, 1:N), false)
-    ts.work.inadmissible[] = 0
 
     for i in 1:s
         if i == 1
@@ -806,38 +799,64 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     mood_checkpoint!(ts, eq, pg, s + 1, dt, time)          # uses geometry of stage s
     _step_diagnostics!(ts.work.diagnostics, ts.mood, ts.work, pg, max_order)
     copyto!(U, 1, parent(ts.rho_cand), 1, N)
-    if ts.work.inadmissible[] > 0 && !ts.work.warned[]
-        ts.work.warned[] = true
-        @warn "MOOD accepted $(ts.work.inadmissible[]) inadmissible candidate(s) at first order in the step at t = $time " *
-              "(dt = $dt): the first-order update itself is not admissible there (a step above its positivity limit, or a " *
-              "first-order scheme that is not positive on the cloud, e.g. RusanovFlux on an irregular cloud; " *
-              "AlignedRusanovFlux is). Reported once per stepper; `mood_inadmissible(ts)` gives the count of each step."
-    end
+    _warn_inadmissible!(ts.work, time, dt)
 
     if moving
-        place_ghosts!(pg, parent(ts.x_cand), time, time + dt)
-        copyto!(pg.core.positions, 1, parent(ts.x_cand), 1, N)
-        pg.neighbor(pg)                                    # full search + periodic wrap for the next step
-        if !(pg.mover isa NoGridMover)
-            _check_cloud_quality(pg, time + dt)
-            # Volumes are re-estimated when the interior moves (a static cloud with moving pieces keeps the volumes the
-            # remaps of `sweep_boundaries!` maintain). In the content form the volumes are the scheme's own (`v_cand`,
-            # integrated from its volume rate V div w beside the content): the mass equation's right-hand side sums to
-            # exactly −Σ U K_V against those (its only pair term, the dissipation, is antisymmetric), so Σ V U is
-            # conserved to round-off, and U = (V U) / V evolves like the point value of the point-value form. The
-            # estimator is not run: putting the content onto its volumes every step (as 0.9.6 to 0.9.8 did) fed the
-            # estimate's per-particle noise (3-5 % median against the trapezoid cell on a jittered 1-D cloud, worse
-            # where the cloud is compressed below the lattice spacing) into the density, which cost 80 % of accuracy
-            # on the Lagrangian BGK Sod (VK, N = 800) and collapsed the cloud at the shock with small stencils. Σ V
-            # then drifts from |Ω| by the discretisation error of div w (a measure of the cloud's quality; the
-            # adaptivity's events re-estimate the volumes they touch).
-            if _content_form(ts, pg)
-                copyto!(pg.core.volumes, 1, parent(ts.v_cand), 1, N)
-            elseif ts.volume_estimator !== nothing
-                update_volumes!(pg, ts.volume_estimator)
-            end
-        end
+        _end_moving_step!(ts.stages, pg, time, dt, _content_form(ts, pg))
         has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
+    end
+    return nothing
+end
+
+# The start of a step on the stage buffers (the standard stepper, or the blocks of a block stepper): the copy of the `n`
+# entries of the state `U` into `rho_n`, the positions and volumes of a moving grid, the orders at the scheme's maximum
+# and the per-step MOOD diagnostics cleared
+function _begin_step!(sb::StageBuffers, pg::ParticleGrid, U, n::Int, moving::Bool)
+    N = pg.meta.N
+    copyto!(parent(sb.rho_n), 1, U, 1, n)
+    moving && copyto!(parent(sb.x_n), 1, pg.core.positions, 1, N)
+    moving && copyto!(parent(sb.v_n), 1, pg.core.volumes, 1, N)
+    fill!(view(pg.core.particle_orders, 1:N), scheme_order(sb.divergence_interpolator))
+    fill!(view(sb.work.triggered_step, 1:N), false)
+    sb.work.inadmissible[] = 0
+    return nothing
+end
+
+# The warning, once per stepper, that MOOD accepted inadmissible candidates in the step (see `mood_inadmissible`)
+function _warn_inadmissible!(work::MOODWork, time, dt)
+    (work.inadmissible[] > 0 && !work.warned[]) || return nothing
+    work.warned[] = true
+    @warn "MOOD accepted $(work.inadmissible[]) inadmissible candidate(s) at first order in the step at t = $time " *
+          "(dt = $dt): the first-order update itself is not admissible there (a step above its positivity limit, or a " *
+          "first-order scheme that is not positive on the cloud, e.g. RusanovFlux on an irregular cloud; " *
+          "AlignedRusanovFlux is). Reported once per stepper; `mood_inadmissible(ts)` gives the count of each step."
+    return nothing
+end
+
+# The end of a step on a moving grid: the final positions (the ghosts of moving pieces placed at the step's end), a full
+# neighbour search, and for a moving interior the cloud check and the volumes. Volumes are re-estimated when the interior
+# moves (a static cloud with moving pieces keeps the volumes the remaps of `sweep_boundaries!` maintain). `own_volumes`:
+# the content form, whose volumes are the scheme's own (`v_cand`, integrated from its volume rate V div w beside the
+# content): the mass equation's right-hand side sums to exactly −Σ U K_V against those (its only pair term, the
+# dissipation, is antisymmetric), so Σ V U is conserved to round-off, and U = (V U) / V evolves like the point value of
+# the point-value form. The estimator is not run then: putting the content onto its volumes every step (as 0.9.6 to
+# 0.9.8 did) fed the estimate's per-particle noise (3-5 % median against the trapezoid cell on a jittered 1-D cloud,
+# worse where the cloud is compressed below the lattice spacing) into the density, which cost 80 % of accuracy on the
+# Lagrangian BGK Sod (VK, N = 800) and collapsed the cloud at the shock with small stencils. Σ V then drifts from |Ω| by
+# the discretisation error of div w (a measure of the cloud's quality; the adaptivity's events re-estimate the volumes
+# they touch).
+function _end_moving_step!(sb::StageBuffers, pg::ParticleGrid, time, dt, own_volumes::Bool)
+    N = pg.meta.N
+    place_ghosts!(pg, parent(sb.x_cand), time, time + dt)
+    copyto!(pg.core.positions, 1, parent(sb.x_cand), 1, N)
+    pg.neighbor(pg)                                        # full search + periodic wrap for the next step
+    if !(pg.mover isa NoGridMover)
+        _check_cloud_quality(pg, time + dt)
+        if own_volumes
+            copyto!(pg.core.volumes, 1, parent(sb.v_cand), 1, N)
+        elseif sb.volume_estimator !== nothing
+            update_volumes!(pg, sb.volume_estimator)
+        end
     end
     return nothing
 end
