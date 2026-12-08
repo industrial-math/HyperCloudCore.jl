@@ -524,7 +524,7 @@ end
     return nothing
 end
 @inline function _block_stress_moments_body!(p, out, Y, eq, N, nb)
-    @inbounds out[p] = block_stress_moments(eq, Y, N, nb, p)
+    @inbounds out[p] = _sum_blocks(block_stress_moments, (eq,), Y, N, nb, 0, p)
     return nothing
 end
 

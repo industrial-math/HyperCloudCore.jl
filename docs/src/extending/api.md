@@ -60,13 +60,17 @@ equation's own; an equation of several blocks implements:
 | `block_max_eigenvalue(eq, U, d, b, shift) -> T` | moving grids | `block_max_eigenvalue(eq, U, d, b) + \|shift\|` |
 | `block_wave_speed(eq, U, d, b) -> T` | blocks of one component with the speed-based schemes | `wave_speed(eq, U, d)` |
 | `block_is_admissible(eq, U, b) -> Bool` | MOOD's PAD per block | `is_admissible(eq, U)` |
-| `admissible_partial_type(eq)`, `block_admissible_partial(eq, Y, N, nb, blocks, p)`, `finalize_admissible(eq, partial)` | MOOD's PAD across the blocks (positivity of the moments), additive over block ranges | `nothing`: no cross-block check; gives `block_admissible` |
-| `fluid_velocity_partial_type(eq)`, `block_fluid_velocity_partial(eq, Y, N, nb, blocks, p)`, `finalize_fluid_velocity(eq, partial)` | Lagrangian movers on blocks | `nothing`; gives `block_fluid_velocity` |
-| `block_stress_moments(eq, Y, N, nb, p) -> SVector` | free bodies on blocks (with `wall_traction`) | none |
+| `block_moments(eq, U, b) -> SVector` | the per-particle moments, as the contribution of one block (linear in the state): MOOD's PAD across the blocks, the Lagrangian movers, the block sources' default reduction | `nothing`: no moments |
+| `finalize_admissible(eq, m) -> Bool` | MOOD's PAD across the blocks from the summed moments (positivity) | `true`: no cross-block check |
+| `finalize_fluid_velocity(eq, m) -> Space{D,T}` | Lagrangian movers on blocks, from the summed moments | an error |
+| `block_stress_moments(eq, U, b) -> SVector` | free bodies on blocks (with `wall_traction`), per block | `nothing` |
+| `parent_equation(eq)` | the whole equation of a block form: `wall_species`, `wall_face` and `wall_traction` forward to it | `nothing` |
 | `wall_reduction_type(op, eq)`, `block_wall_reduce`, `block_wall_apply` | a `MirrorBC` operator that needs all blocks of a ghost | `nothing`: the operator acts block by block |
 
-`block_admissible(eq, Y, N, nb, p)` and `block_fluid_velocity(eq, Y, N, nb, p)` follow from the additive forms, which a
-state split over devices (`BlockDevices`) needs anyway; implement those rather than the whole forms.
+HyperCloudCore sums the per-block hooks over the blocks of a particle and owns the indexing of the block-major state
+(`block_moments(eq, Y, N, nb, p)` is the sum, which a package's own reductions call; on a state split over devices,
+`BlockDevices`, every part sums its blocks and the parts' sums are added on the host). `block_admissible(eq, Y, N, nb, p)`
+and `block_fluid_velocity(eq, Y, N, nb, p)` are the finalized sums, functions to call, not hooks.
 
 ## A new source term
 
@@ -74,14 +78,15 @@ state split over devices (`BlockDevices`) needs anyway; implement those rather t
 |---|---|
 | `AbstractExplicitSourceTerm` | `evaluate_source(st, U, i, pg, t)` |
 | `AbstractImplicitSourceTerm` | `evaluate_source(st, U, i, pg, t)`, `implicit_solve(st, U_in, γ, i, pg, t)` |
-| `AbstractExplicitBlockSource` (block equations, wrapped in a `BlockSourceTerm`) | `reduction_type(st)`, `block_reduce(st, p, Y, N, nb, pg, t, dt_coeff)` or its additive form, `block_source(st, U, b, params, p, pg, t)` |
+| `AbstractExplicitBlockSource` (block equations, wrapped in a `BlockSourceTerm`) | `reduction_type(st)`, `finalize_reduction(st, m, dt_coeff, p, pg, t)`, `block_source(st, U, b, params, p, pg, t)`; optional `block_partial(st, eq, U, b)` |
 | `AbstractImplicitBlockSource` | the above and `block_implicit_solve(st, U, b, params, dt_coeff, p, pg, t)` |
 
 `implicit_solve` must return the solution $U$ of $U - \gamma S(U) = U_{\text{in}}$ for the particle `i`; an implicit term
-implements `evaluate_source` too, for the stages of an IMEX tableau without an implicit diagonal. The additive form of
-a block source's reduction is `reduction_partial_type(st)`, `block_partial(st, p, Y, N, nb, blocks, pg, t)` and
-`finalize_reduction(st, p, partial, pg, t, dt_coeff)`: a source that gives it gets `block_reduce` and runs on a state
-split over devices (see `AbstractBlockSource` on [Block States](@ref)).
+implements `evaluate_source` too, for the stages of an IMEX tableau without an implicit diagonal. A block source's
+reduction is the sum over the blocks of a particle of `block_partial(st, eq, U, b)` (by default the equation's
+`block_moments`), which `finalize_reduction` turns into the parameters, on a single device and on a state split over
+devices alike (see `AbstractBlockSource` on [Block States](@ref)). In every source and mover hook the particle's
+context `(p, pg, t)` comes last, after the state (and the stage coefficient `dt_coeff`).
 
 ## A new spatial scheme (`DivergenceInterpolator`)
 
@@ -112,7 +117,7 @@ See [Multi-Dimensional Optimal Order Detection (MOOD)](@ref) for the signatures 
 
 ## A new grid mover, boundary condition, wall or weight function
 
-- **Grid mover:** `grid_velocity(mover, eq, p, U, pg, t) -> Space{D,T}`; see [Moving Grids (ALE)](@ref).
+- **Grid mover:** `grid_velocity(mover, eq, U, p, pg, t) -> Space{D,T}`; see [Moving Grids (ALE)](@ref).
 - **Boundary condition:** functor `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`; see [Boundary Conditions](@ref).
 - **Wall operator of a `MirrorBC`:** functor `(op)(eq, U, wall::WallPoint)` (and `(op)(eq, U, wall, U_wall)` with
   `uses_wall_state(op) = true`); a conservative wall closes its pairs through the hooks on [Wall Faces](@ref).

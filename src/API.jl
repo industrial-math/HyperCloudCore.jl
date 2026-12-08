@@ -235,10 +235,8 @@ stress_moments_type(eq) = nothing
 function stress_moments_type(eq::HyperbolicPDE{D, M, T}) where {D, M, T}
     U = zero(State{M, T})
     _implements(stress_moments, eq) && return typeof(stress_moments(eq, U))
-    nb = num_blocks(eq)
-    _overrides(block_stress_moments, Tuple{typeof(eq), Vector{State{M, T}}, Int, Int, Int}, Tuple{Any, Any, Int, Int, Int}) &&
-        return typeof(block_stress_moments(eq, fill(U, nb), 1, nb, 1))
-    return nothing
+    S = typeof(block_stress_moments(eq, U, 1))
+    return S === Nothing ? nothing : S
 end
 
 """
@@ -254,12 +252,13 @@ momentum and the second moments `∫ v_a v_b f dv`. Optional, with [`stress_mome
 stress_moments(eq, U::State) = throw(ArgumentError("`stress_moments` is not implemented for this equation"))
 
 """
-    block_stress_moments(eq, Y, N, nb, p) -> SVector{K, T}
+    block_stress_moments(eq, U::State{W, T}, b::Int) -> SVector{K, T} or nothing
 
-[`stress_moments`](@ref) of particle `p` of a state held in blocks (`Y[(b - 1) N + p]` is block `b`, `nb` blocks):
-the sum over the blocks, for the block pipeline. Runs inside kernels.
+The contribution of block `b` (state `U`) of a block equation to the [`stress_moments`](@ref) of a particle, for the
+block pipeline: HyperCloudCore sums it over the blocks of every particle (as the moments, see
+[`block_moments`](@ref)). The default `nothing`: an equation without them. Runs inside kernels.
 """
-block_stress_moments(eq, Y, N::Int, nb::Int, p::Int) = throw(ArgumentError("`block_stress_moments` is not implemented for this equation"))
+block_stress_moments(eq, U::State, b::Int) = nothing
 
 """
     wall_traction(eq, m::SVector{K, T}, wall::WallPoint) -> Space{D, T}
@@ -268,9 +267,12 @@ The force per unit area that the fluid with the stress moments `m` ([`stress_mom
 point of it: `wall.normal` points out of the fluid into the wall, `wall.velocity` is the velocity of the wall there.
 For an inviscid fluid the pressure along the normal, `p n`; for a kinetic model the momentum flux in the frame of the
 wall, `φ n` with `φ_ab = ∫ (v_a − w_a)(v_b − w_b) f dv`, which is the momentum the molecules hand to a wall that
-neither absorbs nor emits mass. Host side (evaluated per point of a body's surface).
+neither absorbs nor emits mass. Host side (evaluated per point of a body's surface). The default forwards to the
+[`parent_equation`](@ref) of a block equation.
 """
-wall_traction(eq, m, wall) = throw(ArgumentError("`wall_traction` is not implemented for this equation"))
+wall_traction(eq, m, wall) = _parent_wall_traction(parent_equation(eq), eq, m, wall)
+_parent_wall_traction(::Nothing, eq, m, wall) = throw(ArgumentError("`wall_traction` is not implemented for this equation"))
+_parent_wall_traction(parent, eq, m, wall) = wall_traction(parent, m, wall)
 
 # =========================================================================
 # 2. SOURCE TERM API
@@ -406,9 +408,10 @@ the scheme at compile time.
 # =========================================================================
 
 """
-    grid_velocity(mover::GridMover, eq, p_idx, U, pg, t) -> Space{D, T}
+    grid_velocity(mover::GridMover, eq, U, p_idx, pg, t) -> Space{D, T}
 
-Velocity of particle `p_idx` under the mover, evaluated at the current stage geometry and state.
+Velocity of particle `p_idx` (state `U`) under the mover, evaluated at the current stage geometry and state. The
+particle's context `(p_idx, pg, t)` comes last, after the state, as in the source hooks (`evaluate_source`).
 `NoGridMover` returns zero and disables the moving-grid machinery at compile time.
 """
 function grid_velocity end

@@ -1,11 +1,9 @@
 export BlockState, BlockTimeStepper, BlockOf, num_blocks, block_flux, block_max_eigenvalue, block_admissible, block_view, set_block_states!,
-       block_wave_speed, block_is_admissible, block_transport_speeds
+       block_wave_speed, block_is_admissible, block_transport_speeds, block_moments, parent_equation
 export AbstractBlockSource, AbstractExplicitBlockSource, AbstractImplicitBlockSource, BlockSourceTerm
-export reduction_type, block_reduce, block_source, block_implicit_solve
-export reduction_partial_type, block_partial, finalize_reduction
+export reduction_type, block_reduce, block_source, block_implicit_solve, block_partial, finalize_reduction
 export block_fluid_velocity, wall_reduction_type, block_wall_reduce, block_wall_apply
-export fluid_velocity_partial_type, block_fluid_velocity_partial, finalize_fluid_velocity
-export admissible_partial_type, block_admissible_partial, finalize_admissible
+export finalize_fluid_velocity, finalize_admissible
 export reorder!
 
 # =========================================================================
@@ -29,8 +27,9 @@ Every `HyperbolicPDE` is a block equation with one block: the defaults are `num_
 one for any equation. A block equation whose blocks are linear diagonal transports (a discrete-velocity model) gives
 their speeds ([`block_transport_speeds`](@ref)) instead of `block_flux`, which then defaults to `a_{b,d} .* U`: the
 per-component upwind dissipation of the numerical fluxes. The rest of the block contract (per block: the signed speed,
-the admissibility, the shifted bound; across the blocks: the admissibility, the fluid velocity, the stress moments, in
-their additive forms for a state split over devices) is optional, see the API page.
+the admissibility, the shifted bound, the contribution of the block to the per-particle moments ([`block_moments`](@ref))
+and stress moments; across the blocks: the finalizers of the moments into the admissibility and the fluid velocity; the
+whole equation it is a block form of, [`parent_equation`](@ref)) is optional, see the API page.
 """
 num_blocks(::HyperbolicPDE) = 1
 
@@ -108,33 +107,103 @@ the family); the default is `is_admissible(eq, U)`.
 @inline block_is_admissible(eq::HyperbolicPDE, U::State, b::Int) = is_admissible(eq, U)
 
 """
+    block_moments(eq::HyperbolicPDE{D, W, T}, U::State{W, T}, b::Int) -> SVector{K, T} or nothing
+
+The per-particle moments of a block equation as the contribution of **one block**: `U` is block `b` of a particle (its
+components `(b − 1) W + 1 … b W`), and the moments of the particle are the sum of the contributions of its blocks, which
+HyperCloudCore forms itself ([`block_moments`](@ref)`(eq, Y, N, nb, p)`; on a state split over devices
+([`BlockDevices`](@ref)) over every part's blocks, then over the parts). A discrete-velocity model gives the quadrature
+of density, momentum and energy over the velocities of the block, every component what it holds (an `f` value its
+mass, momentum and kinetic energy, a Chu `h` value its internal energy, whatever block its `f` lies in). The moments must
+be linear in the state, so that they add up over blocks; their type is that of the contribution of the zero state.
+
+What reduces over the blocks of a particle finalizes the summed moments: the cross-block admissibility of MOOD
+([`finalize_admissible`](@ref), see [`block_admissible`](@ref)), the fluid velocity of a Lagrangian mover
+([`finalize_fluid_velocity`](@ref), see [`block_fluid_velocity`](@ref)) and, by default, the parameters of a block
+source ([`block_partial`](@ref), [`finalize_reduction`](@ref)). The default `nothing` is an equation without moments
+(`block_admissible` is then `true`, and a source must give its own `block_partial`). Runs inside kernels.
+"""
+@inline block_moments(eq::HyperbolicPDE, U::State, b::Int) = nothing
+
+"""
+    block_moments(eq, Y, N, nb, p) -> SVector{K, T} or nothing
+    block_moments(eq, bs::BlockState, p) -> SVector{K, T} or nothing
+
+The moments of particle `p` of a block equation: the sum of the per-block [`block_moments`](@ref)`(eq, U, b)` over the
+blocks of a block-major state array `Y` (block `b` at `Y[(b − 1) N + p]`, `nb` blocks), in block order. What a physics
+package's own reductions over all blocks call (the walls, the snapshots of a run); not a hook. The second form reads a
+`BlockState` on the host: the blocks it holds, with their global indices (for the part of a split state the
+contribution of its blocks). Runs inside kernels (the first form).
+"""
+@inline block_moments(eq::HyperbolicPDE, Y, N::Int, nb::Int, p::Int) = _sum_blocks(block_moments, (eq,), Y, N, nb, 0, p)
+
+# The sum over the blocks `1:nb` of the block-major array `Y` (global block index `off + b`) of the per-block contribution
+# `f(args..., U, b)` of particle `p`, in block order; `nothing` for a contribution that is `nothing`. HyperCloudCore owns
+# this indexing for every per-block reduction (the moments, a source's partial, the stress moments). Runs inside kernels.
+@inline function _sum_blocks(f::F, args::Tuple, Y, N::Int, nb::Int, off::Int, p::Int) where {F}
+    m = f(args..., (@inbounds Y[p]), off + 1)
+    m === nothing && return nothing
+    for b in 2:nb
+        m += f(args..., (@inbounds Y[(b - 1) * N + p]), off + b)
+    end
+    return m
+end
+# The type of the per-block contribution `f(args..., U, b)` of an equation (at the zero state of block 1), `nothing` for an
+# equation without it. Host-only.
+function _contribution_type(f, args::Tuple, ::HyperbolicPDE{D, W, T}) where {D, W, T}
+    P = typeof(f(args..., zero(State{W, T}), 1))
+    return P === Nothing ? nothing : P
+end
+
+"""
     block_admissible(eq::HyperbolicPDE, Y, N, nb, p) -> Bool
 
-Physical admissibility of particle `p` of a block equation across its blocks (the PAD of MOOD in the block
-pipeline; block `b` of the particle is `Y[(b - 1) N + p]`): a discrete-velocity model checks the positivity of the
-moments here. The default is the additive form (`finalize_admissible` of `block_admissible_partial` over all blocks, see
-[`admissible_partial_type`](@ref)) for an equation that gives it, else `true`, which leaves the per-block check (every
-block finite, `is_admissible` of the `BlockOf` wrapper) as the only one. An equation implements the additive form (which
-a state split over devices needs too) rather than this function. Runs inside kernels.
+Physical admissibility of particle `p` of a block equation across its blocks (the PAD of MOOD in the block pipeline;
+block `b` of the particle is `Y[(b - 1) N + p]`): [`finalize_admissible`](@ref) of its summed [`block_moments`](@ref)
+(for a discrete-velocity model the positivity of the moments). Not a hook: an equation gives its moments and
+`finalize_admissible`; for one without moments it is `true`, which leaves the per-block check (every block finite,
+`is_admissible` of the `BlockOf` wrapper) as the only one. Runs inside kernels.
 """
-@inline block_admissible(eq::HyperbolicPDE, Y, N::Int, nb::Int, p::Int) = _block_admissible(admissible_partial_type(eq), eq, Y, N, nb, p)
-@inline _block_admissible(::Nothing, eq, Y, N, nb, p) = true
-@inline _block_admissible(::Type, eq, Y, N, nb, p) = finalize_admissible(eq, block_admissible_partial(eq, Y, N, nb, 1:nb, p))
+@inline block_admissible(eq::HyperbolicPDE, Y, N::Int, nb::Int, p::Int) = finalize_admissible(eq, block_moments(eq, Y, N, nb, p))
+
+"""
+    finalize_admissible(eq::HyperbolicPDE, m) -> Bool
+
+The admissibility of a particle of a block equation across its blocks from its summed moments `m`
+([`block_moments`](@ref)): a discrete-velocity model checks positive density and temperature. The default `true` (also
+for an equation without moments, `m === nothing`): no check across the blocks. Runs inside kernels.
+"""
+@inline finalize_admissible(eq::HyperbolicPDE, m) = true
 
 """
     block_fluid_velocity(eq::HyperbolicPDE{D, W, T}, Y, N, nb, p) -> Space{D, T}
 
 The fluid velocity of particle `p` of a block equation across its blocks (block `b` at `Y[(b - 1) N + p]`): what a
-`LagrangianMover` or `ScaledLagrangianMover` moves the particle with in the block pipeline (a discrete-velocity
-model: the mean velocity of the moments). Runs inside kernels. The default is the additive form
-(`finalize_fluid_velocity` of `block_fluid_velocity_partial` over all blocks, see
-[`fluid_velocity_partial_type`](@ref)) for an equation that gives it, else an error: an equation implements the additive
-form (which a state split over devices needs too) rather than this function.
+`LagrangianMover` or `ScaledLagrangianMover` moves the particle with in the block pipeline,
+[`finalize_fluid_velocity`](@ref) of its summed [`block_moments`](@ref). Not a hook. Runs inside kernels.
 """
-@inline block_fluid_velocity(eq::HyperbolicPDE, Y, N::Int, nb::Int, p::Int) = _block_fluid_velocity(fluid_velocity_partial_type(eq), eq, Y, N, nb, p)
-@inline _block_fluid_velocity(::Nothing, eq, Y, N, nb, p) =
-    error("`block_fluid_velocity` not implemented for $(typeof(eq)) (needed by a Lagrangian mover in the block pipeline)")
-@inline _block_fluid_velocity(::Type, eq, Y, N, nb, p) = finalize_fluid_velocity(eq, block_fluid_velocity_partial(eq, Y, N, nb, 1:nb, p))
+@inline block_fluid_velocity(eq::HyperbolicPDE, Y, N::Int, nb::Int, p::Int) = finalize_fluid_velocity(eq, block_moments(eq, Y, N, nb, p))
+
+"""
+    finalize_fluid_velocity(eq::HyperbolicPDE{D, W, T}, m) -> Space{D, T}
+
+The fluid velocity of a particle of a block equation from its summed moments `m` ([`block_moments`](@ref); a
+discrete-velocity model: the momentum over the density), for the Lagrangian movers in the block pipeline. The default
+is an error. Runs inside kernels.
+"""
+finalize_fluid_velocity(eq::HyperbolicPDE, m) =
+    error("`finalize_fluid_velocity` not implemented for $(typeof(eq)) (needed by a Lagrangian mover in the block pipeline)")
+
+"""
+    parent_equation(eq) -> HyperbolicPDE or nothing
+
+The whole equation a block equation is the block form of (a discrete-velocity model in blocks: the model with its
+state in one `SVector`), `nothing` (the default) for an equation that is not one. HyperCloudCore's defaults of the
+host-side hooks that do not depend on the layout of the state forward to it: [`wall_species`](@ref),
+[`wall_face`](@ref) and [`wall_traction`](@ref), so that a block form implements them only where they differ.
+Host-only.
+"""
+parent_equation(eq) = nothing
 
 """
     wall_reduction_type(op, eq) -> Type or nothing
@@ -159,54 +228,6 @@ block_wall_reduce(op, eq, Y, N, nb, g, wall, Yw) = error("`block_wall_reduce` wi
 @inline _wall_reduce(op, eq, S, N, nb, g, wall, Sw) = block_wall_reduce(op, eq, S, N, nb, g, wall, Sw)
 "The ghost state of block `b` from its mirrored value and the wall parameters (see [`wall_reduction_type`](@ref))."
 block_wall_apply(op, eq, U, b, params, wall, Y, N, nb, g) = error("`block_wall_apply` not implemented for $(typeof(op)) on $(typeof(eq))")
-
-"""
-    fluid_velocity_partial_type(eq) -> Type or nothing
-    block_fluid_velocity_partial(eq, Y, N, nb, blocks::UnitRange, p) -> partial
-    finalize_fluid_velocity(eq, partial) -> Space{D, T}
-
-The additive form of [`block_fluid_velocity`](@ref) (a discrete-velocity model: the density and momentum of the
-velocities of a block range, the velocity from the sum), which a state split over devices exchanges; an equation that
-gives it gets `block_fluid_velocity` for free. Default `nothing`.
-"""
-fluid_velocity_partial_type(eq::HyperbolicPDE) = nothing
-"The contribution of the blocks `blocks` of particle `p` to the fluid velocity, additive over block ranges (see [`fluid_velocity_partial_type`](@ref))."
-block_fluid_velocity_partial(eq::HyperbolicPDE, Y, N, nb, blocks::UnitRange, p) = error("`block_fluid_velocity_partial` not implemented for $(typeof(eq))")
-"The fluid velocity from the sum of the partials over all blocks (see [`fluid_velocity_partial_type`](@ref))."
-finalize_fluid_velocity(eq::HyperbolicPDE, partial) = error("`finalize_fluid_velocity` not implemented for $(typeof(eq))")
-
-"""
-    admissible_partial_type(eq) -> Type or nothing
-    block_admissible_partial(eq, Y, N, nb, blocks::UnitRange, p) -> partial
-    finalize_admissible(eq, partial) -> Bool
-
-The additive form of [`block_admissible`](@ref) (the moments of a block range, the positivity from the sum), which a
-state split over devices exchanges; an equation that gives it gets `block_admissible` for free. Default `nothing`: the
-default `block_admissible` (`true`) also holds on a split state; an equation that implements `block_admissible` without
-the additive form is refused by `BlockDevices`.
-"""
-admissible_partial_type(eq::HyperbolicPDE) = nothing
-"The contribution of the blocks `blocks` of particle `p` to the cross-block admissibility, additive over block ranges (see [`admissible_partial_type`](@ref))."
-block_admissible_partial(eq::HyperbolicPDE, Y, N, nb, blocks::UnitRange, p) = error("`block_admissible_partial` not implemented for $(typeof(eq))")
-"The admissibility of a particle from the sum of the partials over all blocks (see [`admissible_partial_type`](@ref))."
-finalize_admissible(eq::HyperbolicPDE, partial) = error("`finalize_admissible` not implemented for $(typeof(eq))")
-
-"""
-    _OffsetBlocks(a, shift)
-
-The block-major array of a block range seen with global block indices: `x[i] == a[i − shift]` with
-`shift = (first_block − 1) N`, so that the additive reductions of a part of a split state index it as they index the
-whole state. A bits struct (kernel argument), not an `AbstractVector`.
-"""
-struct _OffsetBlocks{A}
-    a::A
-    shift::Int
-end
-Base.@propagate_inbounds Base.getindex(x::_OffsetBlocks, i::Int) = x.a[i - x.shift]
-Base.@propagate_inbounds Base.setindex!(x::_OffsetBlocks, v, i::Int) = (x.a[i - x.shift] = v)
-Base.eltype(::Type{_OffsetBlocks{A}}) where {A} = eltype(A)
-Base.length(x::_OffsetBlocks) = x.shift + length(x.a)
-Adapt.adapt_structure(to, x::_OffsetBlocks) = _OffsetBlocks(adapt(to, x.a), x.shift)
 
 """
     BlockOf(eq, b[, speeds]) <: HyperbolicPDE{D, W, T}
@@ -254,25 +275,32 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 A source term of a block equation acts in **two passes**: a reduction over all blocks of a particle into a
 small bits value of per-particle parameters (for a discrete-velocity model the moments and what follows from
 them, e.g. the exponential parameters of the Maxwellians and the stiffness), then the update of every block
-from those parameters. The contract, all kernel functions:
+from those parameters. The reduction is additive over the blocks: every block contributes a bits value
+([`block_partial`](@ref), by default the equation's [`block_moments`](@ref)), HyperCloudCore sums the contributions
+of the blocks of a particle (on a state split over devices over every part's blocks, then over the parts) and the
+source turns the sum into the parameters. The contract, all kernel functions:
 
 - `reduction_type(st) -> Type{P}`: the (bits) type of the parameters.
-- `block_reduce(st, p, Y, N, nb, pg, t, dt_coeff) -> P`: the parameters of particle `p` from the full state
-  array `Y` (block `b` of particle `p` at `Y[(b - 1) N + p]`, `nb` blocks). For an implicit term `dt_coeff`
-  is `Δt a_ii` of the stage (the parameters of the solved stage, e.g. the Maxwellian of the moments after the
-  collision); it is `0` when the term is evaluated explicitly (the parameters of the current state).
+- `block_partial(st, eq, U::State{W}, b) -> partial`: the contribution of block `b` (optional: the default is
+  `block_moments(eq, U, b)`).
+- `finalize_reduction(st, m, dt_coeff, p, pg, t) -> P`: the parameters of particle `p` from the summed
+  contributions `m`. For an implicit term `dt_coeff` is `Δt a_ii` of the stage (the parameters of the solved stage,
+  e.g. the Maxwellian of the moments after the collision); it is `0` when the term is evaluated explicitly (the
+  parameters of the current state).
 - `block_source(st, U::State{W}, b, params::P, p, pg, t) -> State{W}`: the source of block `b` (explicit
   terms; implicit terms implement it too, for the stages of an IMEX tableau without an implicit diagonal).
 - `block_implicit_solve(st, U::State{W}, b, params::P, dt_coeff, p, pg, t) -> State{W}`: the solution of the
   implicit stage equation `U_out = U + dt_coeff S(U_out)` for block `b` (implicit terms).
 
-A term is wrapped in a [`BlockSourceTerm`](@ref), which owns the parameter array, and handed to the
-[`BlockTimeStepper`](@ref). Boundary particles get no source and no parameters.
+The particle's context `(p, pg, t)` comes last in every hook, after the state and the stage coefficient `dt_coeff`
+(as in `evaluate_source` and `implicit_solve` of the standard sources). A term is wrapped in a
+[`BlockSourceTerm`](@ref), which owns the parameter array, and handed to the [`BlockTimeStepper`](@ref). Boundary
+particles get no source and no parameters.
 """
 abstract type AbstractBlockSource end
-"An explicit block source: `block_reduce` and `block_source` (see [`AbstractBlockSource`](@ref))."
+"An explicit block source: `finalize_reduction` and `block_source` (see [`AbstractBlockSource`](@ref))."
 abstract type AbstractExplicitBlockSource <: AbstractBlockSource end
-"An implicit block source: `block_reduce`, `block_implicit_solve` and `block_source` (see [`AbstractBlockSource`](@ref))."
+"An implicit block source: `finalize_reduction`, `block_implicit_solve` and `block_source` (see [`AbstractBlockSource`](@ref))."
 abstract type AbstractImplicitBlockSource <: AbstractBlockSource end
 
 "The parameter type of a block source's reduction (see [`AbstractBlockSource`](@ref))."
@@ -284,29 +312,34 @@ block_implicit_solve(st::AbstractImplicitBlockSource, U, b, params, dt_coeff, p,
     error("`block_implicit_solve` not implemented for $(typeof(st))")
 
 """
-    reduction_partial_type(st) -> Type or nothing
-    block_partial(st, p, Y, N, nb, blocks::UnitRange, pg, t) -> partial
-    finalize_reduction(st, p, partial, pg, t, dt_coeff) -> params
+    block_partial(st::AbstractBlockSource, eq, U::State{W}, b::Int) -> partial
 
-The **additive form** of a block source's reduction, for a state whose blocks are split over several devices: the
-contribution of the blocks `blocks` of particle `p` is a bits value that adds up over block ranges (`+`; for a
-discrete-velocity model the moments of those velocities), and `finalize_reduction` turns the sum over all blocks into
-the parameters of [`block_reduce`](@ref) (the Maxwellian, the stiffness, …). A source that gives
-`reduction_partial_type` (default `nothing`: the reduction reads all blocks at once) gets `block_reduce` for free,
-`finalize_reduction(st, p, block_partial(st, p, Y, N, nb, 1:nb, pg, t), pg, t, dt_coeff)` (the default `block_reduce`). The decomposition of a
-block state over devices exchanges these partials only (one per particle and device); the stepper of one device
-still runs the whole reduction.
+The contribution of block `b` (state `U`) of a particle to the reduction of the block source `st` of the block
+equation `eq`: a bits value that adds up over the blocks (`+`), whose sum over the blocks of the particle
+[`finalize_reduction`](@ref) turns into the parameters. The default is the equation's [`block_moments`](@ref)
+`(eq, U, b)`; a source that reduces something else gives its own. Its type is that of the contribution of the zero
+state. Runs inside kernels.
 """
-reduction_partial_type(st::AbstractBlockSource) = nothing
-"The contribution of the blocks `blocks` of particle `p` to the reduction, additive over block ranges (see [`reduction_partial_type`](@ref))."
-block_partial(st::AbstractBlockSource, p, Y, N, nb, blocks::UnitRange, pg, t) = error("`block_partial` not implemented for $(typeof(st))")
-"The parameters of [`block_reduce`](@ref) from the sum of the partials over all blocks (see [`reduction_partial_type`](@ref))."
-finalize_reduction(st::AbstractBlockSource, p, partial, pg, t, dt_coeff) = error("`finalize_reduction` not implemented for $(typeof(st))")
+@inline block_partial(st::AbstractBlockSource, eq, U::State, b::Int) = block_moments(eq, U, b)
 
-"The reduction of a block source over the blocks of particle `p` (see [`AbstractBlockSource`](@ref)); by default the additive form over all blocks (`finalize_reduction` of `block_partial` over `1:nb`) when the source gives one."
-@inline block_reduce(st::AbstractBlockSource, p, Y, N, nb, pg, t, dt_coeff) = _block_reduce(reduction_partial_type(st), st, p, Y, N, nb, pg, t, dt_coeff)
-@inline _block_reduce(::Nothing, st, p, Y, N, nb, pg, t, dt_coeff) = error("`block_reduce` not implemented for $(typeof(st))")
-@inline _block_reduce(::Type, st, p, Y, N, nb, pg, t, dt_coeff) = finalize_reduction(st, p, block_partial(st, p, Y, N, nb, 1:nb, pg, t), pg, t, dt_coeff)
+"""
+    finalize_reduction(st::AbstractBlockSource, m, dt_coeff, p, pg, t) -> params
+
+The parameters of the block source `st` for particle `p` from the sum `m` of the contributions of its blocks
+([`block_partial`](@ref)); `dt_coeff` as for [`block_implicit_solve`](@ref) (`0` for an explicit evaluation). Runs
+inside kernels.
+"""
+finalize_reduction(st::AbstractBlockSource, m, dt_coeff, p, pg, t) = error("`finalize_reduction` not implemented for $(typeof(st))")
+
+"""
+    block_reduce(st::AbstractBlockSource, eq, Y, N, nb, dt_coeff, p, pg, t) -> params
+
+The reduction of a block source over the blocks of particle `p` of the block-major array `Y` (block `b` at
+`Y[(b - 1) N + p]`, `nb` blocks): [`finalize_reduction`](@ref) of the sum of the blocks' [`block_partial`](@ref).
+Not a hook (see [`AbstractBlockSource`](@ref)). Runs inside kernels.
+"""
+@inline block_reduce(st::AbstractBlockSource, eq, Y, N::Int, nb::Int, dt_coeff, p::Int, pg, t) =
+    finalize_reduction(st, _sum_blocks(block_partial, (st, eq), Y, N, nb, 0, p), dt_coeff, p, pg, t)
 
 """
     BlockSourceTerm(st::AbstractBlockSource; storage = Array)
@@ -329,14 +362,14 @@ _is_implicit(::BlockSourceTerm{<:AbstractImplicitBlockSource}) = true
 _is_implicit(::BlockSourceTerm) = false
 
 # The reduction pass of a source over the full stage array (block-major, stride N)
-function reduce_blocks!(bst::BlockSourceTerm, Y::AbstractVector, N::Int, nb::Int, pg, t, dt_coeff)
+function reduce_blocks!(bst::BlockSourceTerm, eq, Y::AbstractVector, N::Int, nb::Int, pg, t, dt_coeff)
     ensure_capacity!(bst.params, N)
-    foreach_particle(_block_reduce_body!, get_backend(), N, (bst.params, bst.term, Y, N, nb, pg, pg.core.is_boundary, t, dt_coeff))
+    foreach_particle(_block_reduce_body!, get_backend(), N, (bst.params, bst.term, eq, Y, N, nb, pg, pg.core.is_boundary, t, dt_coeff))
     return nothing
 end
-@inline function _block_reduce_body!(p, params, st, Y, N, nb, pg, is_boundary, t, dt_coeff)
+@inline function _block_reduce_body!(p, params, st, eq, Y, N, nb, pg, is_boundary, t, dt_coeff)
     is_boundary[p] && return nothing
-    params[p] = block_reduce(st, p, Y, N, nb, pg, t, dt_coeff)
+    params[p] = block_reduce(st, eq, Y, N, nb, dt_coeff, p, pg, t)
     return nothing
 end
 
@@ -403,12 +436,12 @@ struct _BlockMover{GM <: GridMover, V} <: GridMover
     mover::GM
     w::V
 end
-@inline grid_velocity(bm::_BlockMover, eq, p_idx, U, pg, t) = @inbounds bm.w[p_idx]
+@inline grid_velocity(bm::_BlockMover, eq, U, p_idx, pg, t) = @inbounds bm.w[p_idx]
 @inline _lagrangian_type(::_BlockMover) = false
 
 # The frame velocity of particle `p` from the full state array: state-independent movers as in the standard stepper,
 # the Lagrangian ones through `block_fluid_velocity`
-@inline _block_grid_velocity(mover::GridMover, eq, Y, N, nb, p, pg, t) = grid_velocity(mover, eq, p, Y[p], pg, t)
+@inline _block_grid_velocity(mover::GridMover, eq, Y, N, nb, p, pg, t) = grid_velocity(mover, eq, Y[p], p, pg, t)
 @inline _block_grid_velocity(::LagrangianMover, eq, Y, N, nb, p, pg, t) = block_fluid_velocity(eq, Y, N, nb, p)
 @inline _block_grid_velocity(m::ScaledLagrangianMover, eq, Y, N, nb, p, pg, t) = m.alpha * block_fluid_velocity(eq, Y, N, nb, p)
 
@@ -511,6 +544,10 @@ The states of block `b` over the particles (a view of the block state's array, s
     1 <= b <= bs.nb || throw(BoundsError(bs, b))
     return view(parent(bs.data), ((b - 1) * N + 1):(b * N))
 end
+
+# (the host form of `block_moments`, see there: the blocks the state holds, with their global indices)
+block_moments(eq::HyperbolicPDE, bs::BlockState, p::Int) =
+    _sum_blocks(block_moments, (eq,), parent(bs.data), bs.N[], bs.nb, first(bs.blocks) - 1, p)
 
 # The host routines that change the particle set (adaptivity, the sweep of moving pieces) work on state arrays that
 # can grow; the block-major array cannot (its layout depends on N). They get per-block copies and the blocks are put
@@ -683,6 +720,11 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     # step failed with a CapacityError)
     sb.rho_n.fixed && throw(ArgumentError("BlockTimeStepper: the stages stepper has a memory reservation (`reserve!`); build " *
                                           "it without one and reserve with the block stepper (`reserve!(pg, ts, …; limit)`)"))
+    for st in sources
+        _contribution_type(block_partial, (st.term, eq), eq) === nothing &&
+            throw(ArgumentError("BlockTimeStepper: the block source $(nameof(typeof(st.term))) reduces nothing: the equation gives no " *
+                                "`block_moments` and the source no `block_partial`"))
+    end
     explicit_sts = filter(st -> !_is_implicit(st), sources)
     implicit_sts = filter(_is_implicit, sources)
     s = sb.num_stages
@@ -1220,7 +1262,7 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real) where 
         a_ii     = bt.a[i, i]
         implicit = abs(a_ii) > T(1e-14)
         for n in eachindex(p1.ts.implicit_sources)
-            _reduce_source!(ex, parts, Val(:implicit), n, i, t_i, implicit ? dt * a_ii : zero(T))
+            _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, implicit ? dt * a_ii : zero(T))
             _foreach_part(parts) do pt
                 src = pt.ts.implicit_sources[n]
                 K_I = pt.ts.stages.K_I_stages[i]
@@ -1237,10 +1279,10 @@ end
 @inline _part_source(pt, ::Val{:explicit}, n::Int) = pt.ts.explicit_sources[n]
 # The reduction of source `n` at the stage array `i` over all blocks of every particle: one kernel over the blocks
 # (`block_reduce`, the stepper of a whole state)
-function _reduce_source!(::_NoExchange, parts, which::Val, n::Int, i::Int, t_i, dt_coeff)
+function _reduce_source!(::_NoExchange, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff)
     pt = only(parts)
     N  = pt.pg.meta.N
-    reduce_blocks!(_part_source(pt, which, n), parent(_part_stage(pt, i)), N, _num_local(pt.ts), pt.pg, t_i, dt_coeff)
+    reduce_blocks!(_part_source(pt, which, n), eq, parent(_part_stage(pt, i)), N, _num_local(pt.ts), pt.pg, t_i, dt_coeff)
     return nothing
 end
 
@@ -1302,7 +1344,7 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     _is_moving(p1.pg) && _frame_velocity!(ex, parts, eq, i, t_i)
     _foreach_part(pt -> _launch_flux!(pt.ts, eq, pt.pg, i, t_i, full, N, _num_local(pt.ts)), parts)
     for n in eachindex(p1.ts.explicit_sources)
-        full && _reduce_source!(ex, parts, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
+        full && _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
         _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full), parts)
     end
     return nothing

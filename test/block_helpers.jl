@@ -46,23 +46,21 @@ end
 
 # A source that needs the reduction over the blocks: relaxation of every component towards the particle's mean over
 # all nb · W components, S_k = (m − f_k) / τ, which conserves the mean (so the implicit stage has the closed form
-# f_k = (f̃_k + λ m̃) / (1 + λ), λ = Δt a_ii / τ, exactly like the BGK collision). The block form and the standard form
-# sum the components in the same order, so the two pipelines are compared bit for bit.
+# f_k = (f̃_k + λ m̃) / (1 + λ), λ = Δt a_ii / τ, exactly like the BGK collision). Its own per-block contribution (the
+# sum and the count of the block's components; the equation's moments are not the mean): the block form sums the
+# components per block, the standard form all at once, so the two pipelines agree to round-off.
 struct MeanRelaxation{T} <: AbstractImplicitBlockSource; tau::T; end
 struct ExplicitMeanRelaxation{T} <: AbstractExplicitBlockSource; tau::T; end
 const _MeanRelax = Union{MeanRelaxation, ExplicitMeanRelaxation}
 HyperCloudCore.reduction_type(::_MeanRelax) = Float64
-@inline function HyperCloudCore.block_reduce(st::_MeanRelax, p, Y, N, nb, pg, t, dt_coeff)
-    s, n = 0.0, 0
-    @inbounds for b in 1:nb
-        U = Y[(b - 1) * N + p]
-        for k in eachindex(U)
-            s += U[k]
-        end
-        n += length(U)
+@inline function HyperCloudCore.block_partial(::_MeanRelax, eq, U::State, b::Int)
+    s = 0.0
+    @inbounds for k in eachindex(U)
+        s += U[k]
     end
-    return s / n
+    return SVector(s, Float64(length(U)))
 end
+@inline HyperCloudCore.finalize_reduction(::_MeanRelax, m, dt_coeff, p, pg, t) = m[1] / m[2]
 @inline HyperCloudCore.block_source(st::_MeanRelax, U, b, m, p, pg, t) = (m .- U) ./ st.tau
 @inline function HyperCloudCore.block_implicit_solve(st::MeanRelaxation, U, b, m, dt_coeff, p, pg, t)
     λ = dt_coeff / st.tau
@@ -143,13 +141,9 @@ HyperCloudCore.num_blocks(g::GuardedTransport) = HyperCloudCore.num_blocks(g.eq)
 @inline HyperCloudCore.block_max_eigenvalue(g::GuardedTransport, U::State, d::Int, b::Int) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b)
 @inline flux(g::GuardedTransport, U::State) = flux(g.eq, U)
 @inline max_eigenvalue(g::GuardedTransport, U::State, d::Int) = max_eigenvalue(g.eq, U, d)
-@inline function HyperCloudCore.block_admissible(g::GuardedTransport{D, W, T}, Y, N::Int, nb::Int, p::Int) where {D, W, T}
-    s = zero(T)
-    @inbounds for b in 1:nb
-        s += sum(Y[(b - 1) * N + p])
-    end
-    return s / (nb * W) > T(1.5)
-end
+# (the cross-block check from the moments of the transport, whose first is the sum of the components)
+@inline HyperCloudCore.block_moments(g::GuardedTransport, U::State, b::Int) = HyperCloudCore.block_moments(g.eq, U, b)
+@inline HyperCloudCore.finalize_admissible(g::GuardedTransport{D, W, T}, m::SVector) where {D, W, T} = m[1] / (HyperCloudCore.num_blocks(g) * W) > T(1.5)
 @inline HyperCloudCore.is_admissible(g::GuardedTransport{D, W, T}, U::State{W, T}) where {D, W, T} = all(isfinite, U) && sum(U) / W > T(1.5)
 # (the mean is over the whole state: on blocks a block alone is only checked for finiteness, the mean is the cross-block
 # check above; the default `block_is_admissible` would apply `is_admissible` to the block's two components)
@@ -178,19 +172,22 @@ block_max(bs) = maximum(maximum(block_view(bs, b)[i]) for b in 1:bs.nb, i in 1:b
 
 
 
-# The test transport on moving grids and at kinetic-like walls: its fluid velocity is the density-weighted mean of the
-# component velocities (the Lagrangian movers), and `ReflectOp` reflects every velocity into its mirror partner
-# (the speeds come in ± pairs, k ↔ L + 1 − k): a permutation of the full state, a read from another block in the pipeline.
-@inline function HyperCloudCore.block_fluid_velocity(eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int) where {D, W, T}
+# The test transport on moving grids and at kinetic-like walls: its moments are the density and the momentum of the
+# components (per block, `block_moments`), its fluid velocity the density-weighted mean of the component velocities (the
+# Lagrangian movers), and `ReflectOp` reflects every velocity into its mirror partner (the speeds come in ± pairs,
+# k ↔ L + 1 − k): a permutation of the full state, a read from another block in the pipeline.
+@inline function HyperCloudCore.block_moments(eq::DiscreteTransport{D, W, T}, U::State{W, T}, b::Int) where {D, W, T}
     s = zero(Space{D, T})
     n = zero(T)
-    @inbounds for b in 1:nb
-        U = Y[(b - 1) * N + p]
-        for j in 1:W
-            s += U[j] * eq.speeds[(b - 1) * W + j]
-            n += U[j]
-        end
+    @inbounds for j in 1:W
+        s += U[j] * eq.speeds[(b - 1) * W + j]
+        n += U[j]
     end
+    return SVector{D + 1, T}(n, s...)
+end
+@inline function HyperCloudCore.finalize_fluid_velocity(eq::DiscreteTransport{D, W, T}, m::SVector) where {D, W, T}
+    n = m[1]
+    s = Space{D, T}(ntuple(d -> m[d + 1], Val(D)))
     return n > zero(T) ? s / n : zero(Space{D, T})
 end
 @inline function fluid_velocity(eq::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T}
@@ -218,65 +215,6 @@ end
     end)
 end
 
-
-# The additive forms of the test equations' reductions, for a state split over devices (`BlockDevices`): the fluid velocity
-# of the transport (density and momentum), the guarded equation's mean (the sum of the components), the reflecting wall's
-# total; `PartialMean` is the mean relaxation in the additive form (sum and count)
-HyperCloudCore.fluid_velocity_partial_type(::DiscreteTransport{D, W, T}) where {D, W, T} = SVector{D + 1, T}
-@inline function HyperCloudCore.block_fluid_velocity_partial(eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, blocks::UnitRange, p::Int) where {D, W, T}
-    s = zero(Space{D, T})
-    n = zero(T)
-    @inbounds for b in blocks
-        U = Y[(b - 1) * N + p]
-        for j in 1:W
-            s += U[j] * eq.speeds[(b - 1) * W + j]
-            n += U[j]
-        end
-    end
-    return SVector{D + 1, T}(n, s...)
-end
-@inline function HyperCloudCore.finalize_fluid_velocity(eq::DiscreteTransport{D, W, T}, partial::SVector) where {D, W, T}
-    n = partial[1]
-    s = Space{D, T}(ntuple(d -> partial[d + 1], Val(D)))
-    return n > zero(T) ? s / n : zero(Space{D, T})
-end
-HyperCloudCore.admissible_partial_type(::GuardedTransport{D, W, T}) where {D, W, T} = T
-@inline function HyperCloudCore.block_admissible_partial(g::GuardedTransport{D, W, T}, Y, N::Int, nb::Int, blocks::UnitRange, p::Int) where {D, W, T}
-    s = zero(T)
-    @inbounds for b in blocks
-        s += sum(Y[(b - 1) * N + p])
-    end
-    return s
-end
-@inline HyperCloudCore.finalize_admissible(g::GuardedTransport{D, W, T}, s) where {D, W, T} = s / (HyperCloudCore.num_blocks(g) * W) > T(1.5)
-# a guarded equation without the additive form of its admissibility: refused on a split state
-struct GuardedNoPartial{D, W, T, EQ <: DiscreteTransport{D, W, T}} <: HyperbolicPDE{D, W, T}
-    eq::EQ
-end
-GuardedNoPartial(eq::DiscreteTransport{D, W, T}) where {D, W, T} = GuardedNoPartial{D, W, T, typeof(eq)}(eq)
-HyperCloudCore.num_blocks(g::GuardedNoPartial) = HyperCloudCore.num_blocks(g.eq)
-@inline HyperCloudCore.block_flux(g::GuardedNoPartial, U::State, b::Int) = HyperCloudCore.block_flux(g.eq, U, b)
-@inline HyperCloudCore.block_max_eigenvalue(g::GuardedNoPartial, U::State, d::Int, b::Int) = HyperCloudCore.block_max_eigenvalue(g.eq, U, d, b)
-@inline HyperCloudCore.block_admissible(g::GuardedNoPartial, Y, N::Int, nb::Int, p::Int) = true
-
-# The mean relaxation in the additive form: the sum and the count of the components of a block range (adds up over ranges)
-struct PartialMean <: AbstractImplicitBlockSource; tau::Float64; end
-HyperCloudCore.reduction_type(::PartialMean) = Float64
-HyperCloudCore.reduction_partial_type(::PartialMean) = SVector{2, Float64}
-@inline function HyperCloudCore.block_partial(::PartialMean, p, Y, N, nb, blocks::UnitRange, pg, t)
-    s, n = 0.0, 0.0
-    @inbounds for b in blocks
-        U = Y[(b - 1) * N + p]
-        for k in eachindex(U)
-            s += U[k]
-        end
-        n += length(U)
-    end
-    return SVector(s, n)
-end
-@inline HyperCloudCore.finalize_reduction(::PartialMean, p, partial, pg, t, dt_coeff) = partial[1] / partial[2]
-@inline HyperCloudCore.block_source(st::PartialMean, U, b, m, p, pg, t) = (m .- U) ./ st.tau
-@inline HyperCloudCore.block_implicit_solve(st::PartialMean, U, b, m, dt_coeff, p, pg, t) = (U .+ (dt_coeff / st.tau) * m) ./ (1 + dt_coeff / st.tau)
 
 # Wall operators that take the state at the wall point (`uses_wall_state`): `WallProbe` returns it as the ghost state (the
 # test of the second evaluation), `WallSumOp` reduces the wall-point states of all blocks to their sum and keeps the mirrored

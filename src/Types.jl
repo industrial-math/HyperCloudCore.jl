@@ -24,7 +24,7 @@ particle positions with the explicit part of its tableau and adds the ALE term `
 state equation, so the coupled system keeps the tableau's order.
 
 # API Requirements
-- `grid_velocity(mover, eq, p_idx, U, pg, t) -> Space{D, T}`.
+- `grid_velocity(mover, eq, U, p_idx, pg, t) -> Space{D, T}`.
 - `NoGridMover` is the static grid and compiles the moving-grid path away.
 """
 abstract type GridMover end
