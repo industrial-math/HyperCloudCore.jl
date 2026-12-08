@@ -406,9 +406,10 @@ the scheme at compile time.
 # =========================================================================
 
 """
-    grid_velocity(mover::GridMover, eq, p_idx, U, pg, t) -> Space{D, T}
+    grid_velocity(mover::GridMover, eq, U, p_idx, pg, t) -> Space{D, T}
 
-Velocity of particle `p_idx` under the mover, evaluated at the current stage geometry and state.
+Velocity of particle `p_idx` (state `U`) under the mover, evaluated at the current stage geometry and state. The
+particle's context `(p_idx, pg, t)` comes last, after the state, as in the source hooks (`evaluate_source`).
 `NoGridMover` returns zero and disables the moving-grid machinery at compile time.
 """
 function grid_velocity end

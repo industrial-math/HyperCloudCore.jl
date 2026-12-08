@@ -792,11 +792,11 @@ end
     @testset "grid_velocity" begin
         pg = make_pg_1d(N)
         u  = State{1, Float64}(1.0)
-        @test grid_velocity(NoGridMover(), eq, 1, u, pg, 0.0) == zero(Space{1, Float64})
-        @test grid_velocity(LagrangianMover(), eq, 1, u, pg, 0.0) == Space{1, Float64}(c)
-        @test grid_velocity(ScaledLagrangianMover(0.5), eq, 1, u, pg, 0.0) == Space{1, Float64}(0.5c)
+        @test grid_velocity(NoGridMover(), eq, u, 1, pg, 0.0) == zero(Space{1, Float64})
+        @test grid_velocity(LagrangianMover(), eq, u, 1, pg, 0.0) == Space{1, Float64}(c)
+        @test grid_velocity(ScaledLagrangianMover(0.5), eq, u, 1, pg, 0.0) == Space{1, Float64}(0.5c)
         pm = PrescribedMover((x, t) -> Space{1, Float64}(2.0 * x[1] + t))
-        @test grid_velocity(pm, eq, 3, u, pg, 1.0) == Space{1, Float64}(2.0 * pg.core.positions[3][1] + 1.0)
+        @test grid_velocity(pm, eq, u, 3, pg, 1.0) == Space{1, Float64}(2.0 * pg.core.positions[3][1] + 1.0)
     end
 
     @testset "refresh_geometry! matches the full search and respects periodicity" begin

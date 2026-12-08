@@ -61,7 +61,7 @@ Pass the mover when building the grid: `ParticleGrid(geom, dx, wf, M; mover = La
 A custom mover subtypes `GridMover` and implements
 
 ```julia
-grid_velocity(::MyMover, eq, p, U, pg, t) -> Space{D, T}
+grid_velocity(::MyMover, eq, U, p, pg, t) -> Space{D, T}
 ```
 
 evaluated at the current stage positions (`pg.core.positions`) and stage state `U`. Mesh-quality corrections, such as a repulsion term that keeps Lagrangian particles from clustering, belong here.

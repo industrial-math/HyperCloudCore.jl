@@ -489,7 +489,7 @@ end
     fi = Y[p]; nb = nb_slices[p]
     _in_pass(interp, p, nb, pg) || return nothing   # (a split pass: the particle is the other pass's, see `_CommonPath`)
     if moving
-        w      = grid_velocity(mover, eq, p, fi, pg, t)
+        w      = grid_velocity(mover, eq, fi, p, pg, t)
         K_X[p] = w
         K_V[p] = zero(eltype(K_V))                  # (the Lagrangian frame overwrites it with V div w)
         div_F  = interp(_moving_frame(interp, mover, eq, w, K_V, V_k), p, fi, nb, pg, Y, ib, strategy)   # F − w ρ in the moving frame

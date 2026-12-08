@@ -403,12 +403,12 @@ struct _BlockMover{GM <: GridMover, V} <: GridMover
     mover::GM
     w::V
 end
-@inline grid_velocity(bm::_BlockMover, eq, p_idx, U, pg, t) = @inbounds bm.w[p_idx]
+@inline grid_velocity(bm::_BlockMover, eq, U, p_idx, pg, t) = @inbounds bm.w[p_idx]
 @inline _lagrangian_type(::_BlockMover) = false
 
 # The frame velocity of particle `p` from the full state array: state-independent movers as in the standard stepper,
 # the Lagrangian ones through `block_fluid_velocity`
-@inline _block_grid_velocity(mover::GridMover, eq, Y, N, nb, p, pg, t) = grid_velocity(mover, eq, p, Y[p], pg, t)
+@inline _block_grid_velocity(mover::GridMover, eq, Y, N, nb, p, pg, t) = grid_velocity(mover, eq, Y[p], p, pg, t)
 @inline _block_grid_velocity(::LagrangianMover, eq, Y, N, nb, p, pg, t) = block_fluid_velocity(eq, Y, N, nb, p)
 @inline _block_grid_velocity(m::ScaledLagrangianMover, eq, Y, N, nb, p, pg, t) = m.alpha * block_fluid_velocity(eq, Y, N, nb, p)
 

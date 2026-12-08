@@ -112,7 +112,7 @@ See [Multi-Dimensional Optimal Order Detection (MOOD)](@ref) for the signatures 
 
 ## A new grid mover, boundary condition, wall or weight function
 
-- **Grid mover:** `grid_velocity(mover, eq, p, U, pg, t) -> Space{D,T}`; see [Moving Grids (ALE)](@ref).
+- **Grid mover:** `grid_velocity(mover, eq, U, p, pg, t) -> Space{D,T}`; see [Moving Grids (ALE)](@ref).
 - **Boundary condition:** functor `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`; see [Boundary Conditions](@ref).
 - **Wall operator of a `MirrorBC`:** functor `(op)(eq, U, wall::WallPoint)` (and `(op)(eq, U, wall, U_wall)` with
   `uses_wall_state(op) = true`); a conservative wall closes its pairs through the hooks on [Wall Faces](@ref).

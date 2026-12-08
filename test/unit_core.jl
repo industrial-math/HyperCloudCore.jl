@@ -2829,9 +2829,9 @@ end
     pg32 = make_pg_1d(20; T = Float32)
     eq32 = LinearAdvection(((1.0,),), Float32)
     U    = State{1, Float32}(1f0)
-    w = HyperCloudCore.grid_velocity(ScaledLagrangianMover(0.5), eq32, 1, U, pg32, 0f0)
+    w = HyperCloudCore.grid_velocity(ScaledLagrangianMover(0.5), eq32, U, 1, pg32, 0f0)
     @test w isa Space{1, Float32} && w[1] == 0.5f0
-    w = HyperCloudCore.grid_velocity(PrescribedMover((x, t) -> SVector(0.25)), eq32, 1, U, pg32, 0f0)
+    w = HyperCloudCore.grid_velocity(PrescribedMover((x, t) -> SVector(0.25)), eq32, U, 1, pg32, 0f0)
     @test w isa Space{1, Float32} && w[1] == 0.25f0
     @test HyperCloudCore.ALEFrame(eq32, SVector(0.25)).w === Space{1, Float32}(0.25f0)
     # every float parameter of a criterion (and of the criterion it wraps) in the float type of the state, same values

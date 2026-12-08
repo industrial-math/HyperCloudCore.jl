@@ -51,20 +51,20 @@ struct PrescribedMover{F} <: GridMover
 end
 
 """
-    grid_velocity(mover, eq, p_idx, U, pg, t) -> Space{D, T}
+    grid_velocity(mover, eq, U, p_idx, pg, t) -> Space{D, T}
 
-Grid velocity of particle `p_idx` at the current stage (positions in `pg.core.positions`).
+Grid velocity of particle `p_idx` (state `U`) at the current stage (positions in `pg.core.positions`).
 """
-@inline grid_velocity(::NoGridMover, eq, p_idx, U, pg::ParticleGrid{D, M, T}, t) where {D, M, T} = zero(Space{D, T})
-@inline grid_velocity(::LagrangianMover, eq, p_idx, U, pg, t) = fluid_velocity(eq, U)
+@inline grid_velocity(::NoGridMover, eq, U, p_idx, pg::ParticleGrid{D, M, T}, t) where {D, M, T} = zero(Space{D, T})
+@inline grid_velocity(::LagrangianMover, eq, U, p_idx, pg, t) = fluid_velocity(eq, U)
 # The velocity comes back in the float type of the grid whatever the mover was built with: `ScaledLagrangianMover(0.5)`
 # or a `PrescribedMover` whose function returns Float64 values gave a Float64 velocity on a Float32 grid, which the ALE
 # frame of the particle refused inside the flux kernel (a MethodError). Nothing changes where the types agree.
-@inline function grid_velocity(m::ScaledLagrangianMover, eq, p_idx, U, pg, t)
+@inline function grid_velocity(m::ScaledLagrangianMover, eq, U, p_idx, pg, t)
     u = fluid_velocity(eq, U)
     return convert(eltype(u), m.alpha) * u
 end
-@inline grid_velocity(m::PrescribedMover, eq, p_idx, U, pg::ParticleGrid{D, M, T}, t) where {D, M, T} =
+@inline grid_velocity(m::PrescribedMover, eq, U, p_idx, pg::ParticleGrid{D, M, T}, t) where {D, M, T} =
     convert(Space{D, T}, m.velocity(pg.core.positions[p_idx], t))
 
 # -------------------------------------------------------------------------
