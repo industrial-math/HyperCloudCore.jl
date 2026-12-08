@@ -24,8 +24,8 @@ package on every block with the same grid, stencils and weights.
 
 Every `HyperbolicPDE` is a block equation with one block: the defaults are `num_blocks = 1`,
 `block_flux = flux` and `block_max_eigenvalue = max_eigenvalue` (with the shift), so the block pipeline reproduces the
-standard one for any equation, also on a moving grid. A block equation whose blocks are linear diagonal transports (a discrete-velocity model) gives
-their speeds ([`block_transport_speeds`](@ref)) instead of `block_flux`, which then defaults to `a_{b,d} .* U`: the
+standard one for any equation, with a prescribed mover as well. A block equation whose blocks are linear diagonal
+transports (a discrete-velocity model) gives their speeds ([`block_transport_speeds`](@ref)) instead of `block_flux`, which then defaults to `a_{b,d} .* U`: the
 per-component upwind dissipation of the numerical fluxes. The rest of the block contract (per block: the signed speed,
 the admissibility, the shifted bound, the contribution of the block to the per-particle moments ([`block_moments`](@ref))
 and stress moments; across the blocks: the finalizers of the moments into the admissibility and the fluid velocity; the

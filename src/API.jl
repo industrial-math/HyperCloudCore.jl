@@ -108,8 +108,8 @@ The characteristic speed `∂F_d/∂U` of a scalar equation (`M = 1`) at the sta
 speed the schemes upwind with. Read by the upwind divergences ([`TiwariAlgorithm`](@ref), [`PraveenAlgorithm`](@ref)),
 [`WENO`](@ref) (both for `M = 1` only) and by [`UpwindFlux`](@ref) for `M = 1` (where the secant of the flux has lost
 its digits); a system (`M > 1`) does not need it. Optional: only for these schemes; a scalar equation that gives it gets
-the defaults of [`max_eigenvalue`](@ref)`(eq, U, d, shift) = |wave_speed(eq, U, d) − shift|` and of [`fluid_velocity`](@ref) (the
-speeds along all axes). The default is the speed of a scalar linear transport that gives its
+the defaults of [`max_eigenvalue`](@ref)`(eq, U, d, shift) = |wave_speed(eq, U, d) − shift|` and of
+[`fluid_velocity`](@ref) (the speeds along all axes). The default is the speed of a scalar linear transport that gives its
 [`transport_speeds`](@ref) (`a_d[1]`). Runs inside kernels.
 
 On a moving grid the frames ([`ALEFrame`](@ref), [`LagrangianFrame`](@ref)) subtract the frame velocity, and a block
