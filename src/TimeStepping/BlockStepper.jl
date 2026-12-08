@@ -1025,18 +1025,21 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
                 stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), stages.mood.strategy,
                 mover, pg, (), stages.work.dirty, full, moving, t_i, zero(State{W, T}), zero(Space{D, T}))
         if walls isa WallFaces
-            # (the particles away from the walls with the plain flux, those of the band with the faces: `_wall_flux_pass!`)
+            # (the particles away from the walls with the plain flux, those next to them without the wall pairs, then the
+            # layer's wall pairs: `_wall_flux_pass!`)
             lists = _wall_split_lists!(walls, pg)
             plain = _replace_at(args, Val(10), PerSlot((_with_flux(interp, walls.inner), ts.grad_scratch), N))
-            band  = _replace_at(args, Val(10), PerSlot((_with_flux(interp, _BandFaces(walls)), ts.grad_scratch), N))
+            near  = _replace_at(args, Val(10), PerSlot((_with_flux(interp, _BandFaces(walls)), ts.grad_scratch), N))
             _flux_listed!(backend, N, blocks, plain, off, lists.plain_interior, split)
-            _flux_listed!(backend, N, blocks, band, off, lists.band, split)
-            _flux_listed!(backend, N, blocks, args, off, lists.layer, split)
+            _flux_listed!(backend, N, blocks, near, off, lists.near, split)
+            pair = (PerBlockEq(eq, ts.block_table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), PerSlot(walls, N), interp, pg,
+                    stages.work.dirty, full, Val(:all), zero(State{W, T}))
+            _wall_block_paths(_wall_pair_body!, backend, interp, N, blocks, pair, Val(9), off, lists.layer)
         else
             split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
                     foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
         end
-        walls isa WallFaces && foreach_particle(_wall_gather_body!, backend, N,
+        walls isa WallFaces && foreach_listed(_wall_gather_body!, backend, _wall_split_lists!(walls, pg).near...,
             (walls.resid, walls.slot, walls.role, eq, N, first(blocks), length(blocks), off, stages.work.dirty, full))
     end
     if walls isa WallFaces
@@ -1368,13 +1371,12 @@ end
 end
 @inline _scale(eq::BlockOf, U, s) = (@inbounds s[wall_block_species(eq.eq, eq.b)]) * U
 @inline _mask(eq::BlockOf, χ) = @inbounds χ[wall_block_species(eq.eq, eq.b)]
-@inline _wall_zero(w::WallFaces{F, false}, eq::BlockOf) where {F} = (zero(eltype(w.slot)), zero(eltype(w.out)))
-# (a block: its residual into the slot's array, gathered per species after the launch; what the particle sends is
-# the same for every block and stored by one of them)
-@inline _wall_zero(b::_BandFaces, eq::BlockOf) = zero(eltype(b.w.slot))
+# (a block: its residual into the launch slot's array, gathered per species after the launch, the flux pass's first and the
+# wall pairs' added; what the particle sends is the same for every block and stored by one of them)
+@inline _wall_resid_zero(w::WallFaces, eq::BlockOf) = zero(eltype(w.slot))
 @inline _wall_store!(b::_BandFaces, eq::BlockOf, i, r) = (@inbounds b.w.slot[i] = r; nothing)
-@inline function _wall_store!(w::WallFaces{F, false}, eq::BlockOf, i, acc) where {F}
-    @inbounds w.slot[i] = acc[1]
-    eq.b == w.first && (@inbounds w.out[i] = acc[2])
+@inline function _wall_pair_store!(w::WallFaces, eq::BlockOf, p, r, out)
+    @inbounds w.slot[p] += r
+    eq.b == w.first && (@inbounds w.out[p] = out)
     return nothing
 end
