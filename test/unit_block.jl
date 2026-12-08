@@ -1235,10 +1235,10 @@
         @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1; mood_substeps = false)])
         @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:2, u1), mkp(3:4, u1)])
         @test BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1)]) isa BlockDevices
-        # a reserved inner stepper (sized for one block) is refused when the block stepper is built
+        # reserved stage buffers (sized for one block) are refused when the block stepper is built
         inner_r = GeneralRKTimeStepper(BlockOf(eq2, 1), interp(2), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
         reserve!(grid(N, 2), inner_r; limit = 10^9)
-        @test_throws ArgumentError BlockTimeStepper(eq2, inner_r, ())
+        @test_throws ArgumentError BlockTimeStepper(eq2, inner_r.stages, ())
         # a stepper of a block range does not step on its own
         pt = first(parts2)
         @test_throws ArgumentError pt.ts(eq2, pt.pg, pt.bs, 0.0, dt)
