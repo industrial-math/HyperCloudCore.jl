@@ -475,7 +475,7 @@ end
     # A state-dependent wave speed 1 + 9u: a fast state on a boundary particle used to be invisible (boundary
     # particles are skipped), now it limits the step of its interior neighbours through the pair speed.
     struct FastWhereHigh <: HyperbolicPDE{1, 1, Float64} end
-    HyperCloudCore.max_eigenvalue(::FastWhereHigh, U::State{1, Float64}, d::Int) = 1 + 9 * U[1]
+    HyperCloudCore.max_eigenvalue(::FastWhereHigh, U::State{1, Float64}, d::Int, shift::Real) = abs(1 + 9 * U[1] - shift)
     Nc = 60; dxc = 2.0 / Nc
     pgc = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = false,
                                               bc_map = Dict{Int, AbstractBoundaryCondition}(t => FixedDirichlet() for t in 1:2)),
@@ -519,12 +519,12 @@ end
     # No particle restricts the step (zero wave speeds): Inf, without a warning (a field at rest; drivers decide);
     # very slow waves still restrict it (the former absolute cut-off 1e-14 of Σ|c|λ gave Inf for λ ≲ 1e-15)
     struct StandStill <: HyperbolicPDE{1, 1, Float64} end
-    HyperCloudCore.max_eigenvalue(::StandStill, U::State{1, Float64}, d::Int) = 0.0
+    HyperCloudCore.max_eigenvalue(::StandStill, U::State{1, Float64}, d::Int, shift::Real) = abs(Float64(shift))
     @test (@test_logs get_time_step(pgc, StandStill(), interp)) == Inf
     struct Creeping <: HyperbolicPDE{1, 1, Float64} end
-    HyperCloudCore.max_eigenvalue(::Creeping, U::State{1, Float64}, d::Int) = 1e-20
+    HyperCloudCore.max_eigenvalue(::Creeping, U::State{1, Float64}, d::Int, shift::Real) = abs(1e-20 - shift)
     struct UnitSpeed <: HyperbolicPDE{1, 1, Float64} end
-    HyperCloudCore.max_eigenvalue(::UnitSpeed, U::State{1, Float64}, d::Int) = 1.0
+    HyperCloudCore.max_eigenvalue(::UnitSpeed, U::State{1, Float64}, d::Int, shift::Real) = abs(1.0 - shift)
     @test get_time_step(pgc, Creeping(), interp) ≈ 1e20 * get_time_step(pgc, UnitSpeed(), interp) rtol = 1e-12
 end
 
@@ -656,7 +656,6 @@ end
     # smooth profile MOODPAD never triggers and reproduces the run without MOOD.
     struct PositiveAdvection <: HyperbolicPDE{1, 1, Float64} end
     HyperCloudCore.flux(::PositiveAdvection, U::State{1, Float64}) = Flux{1, 1, Float64}((U,))
-    HyperCloudCore.max_eigenvalue(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
     HyperCloudCore.wave_speed(::PositiveAdvection, U::State{1, Float64}, d::Int) = 1.0
     HyperCloudCore.cons2prim(::PositiveAdvection, U::State) = U
     HyperCloudCore.is_admissible(::PositiveAdvection, U::State{1, Float64}) = U[1] >= 0

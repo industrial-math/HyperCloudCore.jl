@@ -22,9 +22,9 @@ HyperCloudCore.num_blocks(::DiscreteTransport{D, W, T, NB}) where {D, W, T, NB} 
     off = (b - 1) * W
     return Flux{D, W, T}(ntuple(d -> State{W, T}(ntuple(k -> (@inbounds eq.speeds[off + k][d]) * U[k], Val(W))), Val(D)))
 end
-@inline HyperCloudCore.block_max_eigenvalue(eq::DiscreteTransport, U::State, d::Int, b::Int) = @inbounds eq.vmax[d]
-# In a moving frame the exact bound over all velocities (the same for the full state and every block, so that the two
-# pipelines use the same dissipation; it vanishes where every velocity equals the frame velocity)
+# The wave speed bound: the exact bound over all velocities in the frame moving at `shift` (the same for the full state and
+# every block, so that the two pipelines use the same dissipation; it vanishes where every velocity equals the frame
+# velocity; `vmax` at `shift = 0`)
 @inline function _shifted_bound(eq::DiscreteTransport{D, W, T, NB, L}, d::Int, shift::Real) where {D, W, T, NB, L}
     m = zero(T)
     @inbounds for k in 1:L
@@ -37,7 +37,6 @@ end
 
 # One block: the plain PDE of the standard pipeline
 @inline flux(eq::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = HyperCloudCore.block_flux(eq, U, 1)
-@inline max_eigenvalue(eq::DiscreteTransport, U::State, d::Int) = @inbounds eq.vmax[d]
 
 "Velocity of component `k` of the full system."
 transport_speed(eq::DiscreteTransport, k::Int) = eq.speeds[k]

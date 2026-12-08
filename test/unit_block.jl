@@ -59,6 +59,20 @@
         @test BlockOf(eq, 1) isa HyperbolicPDE{1, 1, Float64}
         @test flux(BlockOf(eq, 1), State{1, Float64}(2.0)) == flux(eq, State{1, Float64}(2.0))
         @test max_eigenvalue(BlockOf(eq, 1), State{1, Float64}(-2.0), 1) == 2.0
+        # on a moving grid as well: the block's shifted bound is the equation's own exact |u − w| (the default was
+        # |u| + |w|, 3.3e-3 off the standard run at t = 0.6)
+        mover = PrescribedMover((x, t) -> SVector(0.4 * sinpi(x[1])))
+        mk() = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (2 / N,),
+                            ExponentialWeightFunction(1.0, 2.5 * 2 / N), 1; mover)
+        pg_s, pg_b = mk(), mk()
+        for i in 1:N
+            pg_s.rhos[i] = State{1, Float64}(u0(pg_s.core.positions[i][1]))
+        end
+        bs = BlockState(eq, pg_b)
+        set_block_states!((x, b) -> State{1, Float64}(u0(x[1])), bs, pg_b)
+        advance!((t, d) -> (ts_s(eq, pg_s, t, d); ts_b(eq, pg_b, bs, t, d)), 0.6, dt)
+        @test pg_b.core.positions[1:N] == pg_s.core.positions[1:N] != mk().core.positions[1:N]
+        @test block_view(bs, 1) == view(pg_s.rhos, 1:N)                                      # bit for bit
     end
 
     @testset "MOODu3 on a one-block equation: the tolerance of the standard stepper (isothermal Euler, a compression)" begin

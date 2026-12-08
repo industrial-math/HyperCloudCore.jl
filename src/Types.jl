@@ -144,11 +144,12 @@ Defines the spatial dimensions `D`, number of equations `M` and numeric type `T`
 
 # API Requirements
 - `flux(eq::HyperbolicPDE, U::State)`: Returns the analytical `Flux{D, M, T}`.
-- `max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int)`: Returns the maximum local wave speed in dimension `d`.
+- `max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, shift::Real)`: Returns the wave speed bound in dimension `d`,
+  the largest `|λ − shift|` (`shift = 0` on a grid at rest, the frame velocity on a moving grid).
 
 Both are derived for the two special structures: a linear diagonal transport implements `transport_speeds(eq, d)`
-instead (flux `a_d .* U`, bound `maximum(abs.(a_d))`), a scalar equation (`M = 1`) gets `max_eigenvalue` from its
-signed speed `wave_speed(eq, U, d)`.
+instead (flux `a_d .* U`, bound `maximum(abs.(a_d .- shift))`), a scalar equation (`M = 1`) gets `max_eigenvalue` from
+its signed speed `wave_speed(eq, U, d)` (`|wave_speed − shift|`).
 
 # Optional API
 - `wave_speed(eq, U, d)`: the signed characteristic speed of a scalar equation (`M = 1`), for the upwind schemes,

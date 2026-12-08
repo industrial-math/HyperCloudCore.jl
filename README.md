@@ -34,7 +34,7 @@ Built with a zero-overhead, trait-based API, `HyperCloudCore` provides a strict 
 This guide details the complete configuration and execution of a numerical simulation using the HyperCloudCore framework. Because HyperCloudCore is a physics-agnostic mathematical engine, we will demonstrate how to define a custom governing equation from scratch, discretize it on a two-dimensional rectangular domain, and march the solution forward in time.
 
 ### 1. Define the Governing Equation
-The mathematical system must be defined by creating a custom structure that subtypes the abstract `HyperbolicPDE` type. To satisfy the core engine's API contract, we explicitly extend three fundamental methods: `flux`, `max_eigenvalue`, and `wave_speed` (the signed speed of a scalar equation, which the upwind schemes and `UpwindFlux` use). In this example, we formulate a simple 2D linear advection equation for a scalar variable (M=1) with a constant advection velocity of $(1.0, 1.0)$ along the domain diagonal.
+The mathematical system must be defined by creating a custom structure that subtypes the abstract `HyperbolicPDE` type. To satisfy the core engine's API contract, we explicitly extend two fundamental methods: `flux` and `wave_speed` (the signed speed of a scalar equation, which the upwind schemes and `UpwindFlux` use; the wave speed bound `max_eigenvalue(eq, U, d, shift) = |wave_speed − shift|` of the Rusanov flux and the CFL step follows from it, a system implements `max_eigenvalue(eq, U, d, shift)` itself). In this example, we formulate a simple 2D linear advection equation for a scalar variable (M=1) with a constant advection velocity of $(1.0, 1.0)$ along the domain diagonal.
 
 ### 2. Formulate the Computational Domain
 We instantiate a standard rectangular geometry and map discrete boundary tags to appropriate physical boundary conditions.
@@ -69,9 +69,6 @@ end
 
 @inline HyperCloudCore.flux(eq::SimpleAdvection{D, M, T}, U::State{M, T}) where {D, M, T} = 
     Flux{D, M, T}(ntuple(d -> eq.vel[d] * U, Val(D)))
-
-@inline HyperCloudCore.max_eigenvalue(eq::SimpleAdvection, U::State, d::Int) = 
-    abs(eq.vel[d])
 
 @inline HyperCloudCore.wave_speed(eq::SimpleAdvection, U::State, d::Int) = 
     eq.vel[d]

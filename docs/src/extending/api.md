@@ -10,19 +10,18 @@ Import the methods you extend (`import HyperCloudCore: flux, max_eigenvalue, ...
 
 ## A new PDE (`HyperbolicPDE{D, M, T}`)
 
-An equation implements two methods, `flux` and `max_eigenvalue`; everything else is optional and only needed by the
-feature in the middle column. Two structures derive even the required ones: a scalar equation (`M = 1`) gives its
+An equation implements two methods, `flux` and the wave speed bound `max_eigenvalue(eq, U, d, shift)`; everything else
+is optional and only needed by the feature in the middle column. Two structures derive even the required ones: a scalar equation (`M = 1`) gives its
 signed speed and gets its wave speed bound and its transport velocity from it, a linear diagonal transport (a
 discrete-velocity model) gives its per-component speeds and gets its flux and its bounds from them.
 
 | Method | Needed for | Default |
 |---|---|---|
 | `flux(eq, U) -> Flux{D,M,T}` | always | `a_d .* U` from `transport_speeds`, else none |
-| `max_eigenvalue(eq, U, d) -> T` | always: Rusanov flux, CFL step | `maximum(abs.(a_d))` from `transport_speeds`; `\|wave_speed(eq, U, d)\|` for `M = 1`; else none |
+| `max_eigenvalue(eq, U, d, shift) -> T` | always: Rusanov flux, CFL step (`shift = 0`), moving grids (the bound `max \|λ − shift\|` in the frame of the particle) | `maximum(abs.(a_d .- shift))` from `transport_speeds`; `\|wave_speed(eq, U, d) − shift\|` for `M = 1`; else none |
 | `wave_speed(eq, U, d) -> T` | scalar equations (`M = 1`) with the upwind divergences (Tiwari, Praveen), WENO, `UpwindFlux` | `a_d[1]` from `transport_speeds`, else none |
 | `transport_speeds(eq, d) -> State{M,T}` | a linear diagonal transport `F_d = a_d .* U`: per-component dissipation `\|a_{k,d}\|` in `RusanovFlux`/`UpwindFlux`/`AlignedRusanovFlux` (relative speeds in the moving frames), the defaults of `flux` and of both bounds | `nothing` (no such structure) |
 | `fluid_velocity(eq, U) -> Space{D,T}` | Lagrangian movers (`LagrangianMover`, `ScaledLagrangianMover`, `LagrangianFrame`) | `(wave_speed(eq, U, d))_d` for `M = 1`, else none |
-| `max_eigenvalue(eq, U, d, shift) -> T` | moving grids: the bound `max \|λ − shift\|` in the frame of the particle | exact from `transport_speeds`, else `max_eigenvalue(eq, U, d) + \|shift\|` (safe, more dissipative) |
 | `is_admissible(eq, U) -> Bool` | MOOD's physical admissibility detection (PAD) | all components finite |
 | `nonadvective_rate(eq, U, G) -> State` | the tolerance of `MOODu3`: what the equation does to a state besides transporting it | zero |
 | `state_scale(eq, U) -> State` | `MOODu3`: the scale of each component (the cap of that tolerance, jumps, noise) | `abs.(U)` |
@@ -32,17 +31,22 @@ discrete-velocity model) gives its per-component speeds and gets its flux and it
 | `shock_sensor(eq, U, G) -> (div u, Σ_d \|∂_d p\| / p)` | `ShockOnly` (GP-MOOD's detection) | none; `has_shock_sensor(eq)` is derived from a method with an untyped `G` |
 | `stress_moments(eq, U) -> SVector`, `wall_traction(eq, m, wall) -> Space` | the load of the fluid on a free body (`free_body`): moments linear in the state, the force per area on a wall from them | none; `stress_moments_type(eq)` is derived from the moments' type (`nothing`: no load) |
 
-So a scalar conservation law writes `flux` and `wave_speed` (plus the exact shifted bound for moving grids), a system
-`flux`, `max_eigenvalue` and what its features need (`fluid_velocity`, the shifted bound, `is_admissible`, …), and a
-discrete-velocity model `transport_speeds` with `fluid_velocity` and `is_admissible` (and `max_eigenvalue` if it has
-a precomputed bound, cheaper than the maximum over the components). The traits `has_specific_entropy`,
+So a scalar conservation law writes `flux` and `wave_speed`, a system `flux`, `max_eigenvalue(eq, U, d, shift)` and what
+its features need (`fluid_velocity`, `is_admissible`, …), and a discrete-velocity model `transport_speeds` with
+`fluid_velocity` and `is_admissible` (and `max_eigenvalue` if it has a precomputed bound, cheaper than the maximum over
+the components). The bound is one hook for the frame at rest and the moving frames: `max_eigenvalue(eq, U, d)` is
+`max_eigenvalue(eq, U, d, 0)`, and an exact `max |λ − shift|` gives a Lagrangian frame its full reduction of the
+dissipation. Up to 0.9 the three-argument form was the hook, with the default `max_eigenvalue(eq, U, d) + |shift|` on
+moving grids; an equation that still implements only that form keeps working for now (its own method on a grid at rest,
+that safe bound on moving grids for a system, the default from `wave_speed` for a scalar equation), with a deprecation
+warning when the stepper is built. A system with neither form is refused there. The traits `has_specific_entropy`,
 `has_entropy_density`, `has_shock_sensor` and `stress_moments_type` are evaluated on the host when a stepper or a body
 is built; a package declares them only where the derivation cannot see its method (an equation that is not a
 `HyperbolicPDE`, a sensor with a typed gradient argument).
 
 Write PDE-dependent code against these methods rather than against fields of `eq`. On moving grids the schemes
 receive the PDE wrapped in an `ALEFrame` or a `LagrangianFrame`, which forward `flux` (relative to the frame),
-`max_eigenvalue` (as the shifted bound), `wave_speed` (shifted), `transport_speeds` (`ALEFrame` only) and
+`max_eigenvalue` (the equation's bound with the frame velocity added to the shift), `wave_speed` (shifted), `transport_speeds` (`ALEFrame` only) and
 `cons2prim`; the MOOD criteria and the sources always get the equation itself.
 
 ## A block equation
@@ -56,8 +60,7 @@ equation's own; an equation of several blocks implements:
 | `num_blocks(eq) -> Int` | always | `1` |
 | `block_transport_speeds(eq, d, b) -> State{W,T}` | a discrete-velocity block: per-component dissipation, tabulated once by the stepper | `transport_speeds(eq, d)` |
 | `block_flux(eq, U, b) -> Flux{D,W,T}` | always | `a_{b,d} .* U` from `block_transport_speeds`, else `flux(eq, U)` |
-| `block_max_eigenvalue(eq, U, d, b) -> T` | always: the CFL step, Rusanov without speeds | `max_eigenvalue(eq, U, d)` |
-| `block_max_eigenvalue(eq, U, d, b, shift) -> T` | moving grids | `block_max_eigenvalue(eq, U, d, b) + \|shift\|` |
+| `block_max_eigenvalue(eq, U, d, b, shift) -> T` | always: the CFL step, Rusanov without speeds (`shift = 0`), moving grids | `max_eigenvalue(eq, U, d, shift)` (an ordinary equation run as one block keeps its exact shifted bound) |
 | `block_wave_speed(eq, U, d, b) -> T` | blocks of one component with the speed-based schemes | `wave_speed(eq, U, d)` |
 | `block_is_admissible(eq, U, b) -> Bool` | MOOD's PAD per block | `is_admissible(eq, U)` |
 | `block_moments(eq, U, b) -> SVector` | the per-particle moments, as the contribution of one block (linear in the state): MOOD's PAD across the blocks, the Lagrangian movers, the block sources' default reduction | `nothing`: no moments |

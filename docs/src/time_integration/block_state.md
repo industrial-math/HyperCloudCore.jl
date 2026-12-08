@@ -17,8 +17,9 @@ densely is not, and such systems are not the large ones in practice.
 
 A block equation is a `HyperbolicPDE{D, W, T}` whose state type is one block of width ``W``, with
 ``n_b`` blocks in total. It implements the three functions of the contract: `num_blocks`, `block_flux` and
-`block_max_eigenvalue`. Every `HyperbolicPDE` is a block equation with one block (the defaults forward to
-`flux` and `max_eigenvalue`), so for an equation without source terms the block pipeline reproduces the
+`block_max_eigenvalue` (with the shift of a moving frame; `shift = 0` on a grid at rest). Every `HyperbolicPDE` is a
+block equation with one block (the defaults forward to `flux` and `max_eigenvalue`, the exact shifted bound of the
+equation in a moving frame as well), so for an equation without source terms the block pipeline reproduces the
 standard one on a static grid and with a prescribed mover: bit for bit with periodic, `FixedDirichlet` and
 `OutflowBC` boundaries, to round-off with the fit-based conditions (`ExtrapolationBC`, `MirrorBC`), whose ghost
 fits the block pipeline evaluates as weights of the donor stencil's states. The defaults end there: a source has to
