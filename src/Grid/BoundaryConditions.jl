@@ -464,34 +464,64 @@ end
     end
 end
 
-# Kernel body (see Backend.jl): the ghost state of particle `i` from an MLS fit centred at its target point.
+# Both pipelines compute a ghost state the same way: the fit is linear in the data, so its value at the target point is a
+# weighted sum `Σ_t a_t U_t` over the stencil (the donor and its interior neighbours), and at the wall point
+# `Σ_t a_w,t U_t`. The geometry of a ghost (its target and wall points, the donor, the degree, the weights) does not depend
+# on the states: the standard condition sums the weights straight into the states of its one state array
+# (`_ghost_fit_body!`, no scratch), the block pipeline stores them once per ghost and sums them per (ghost, block)
+# (`_ghost_geometry_body!`, `_ghost_apply_body!`).
+
+# The wall point (the foot of the ghost's normal) and the target point of the fit of ghost `i` (its mirror point for a
+# `MirrorBC`, its own position for an `ExtrapolationBC`), at the time of the motion `gm`
+@inline function _ghost_points(i, pos, normals, wdist, gm, ::Val{MIRROR}) where {MIRROR}
+    @inbounds begin
+        x_i = move(gm, pos[i])
+        n_i = rotate(gm, normals[i])
+        φ_i = wdist[i]
+        return x_i - φ_i * n_i, MIRROR ? x_i - 2φ_i * n_i : x_i
+    end
+end
+
+# Kernel body (see Backend.jl): the ghost state of particle `i` from an MLS fit centred at its target point, the weights of
+# the fit summed into the states of `buf` as they are made (the block pipeline's fit with one block)
 @inline function _ghost_fit_body!(i, buf, pos, isb, tags, normals, wdist, curvs, orders, ranges, indices, wf,
                                   wrap, gm, tag, ::Val{Q}, op, eq, ::Val{MIRROR}, ::Val{BOUNDED}, ::Val{D}) where {Q, MIRROR, BOUNDED, D}
     @inbounds begin
         (isb[i] && tags[i] == tag) || return nothing
         L, Li, invL = wrap
-        x_i = move(gm, pos[i])
-        n_i = rotate(gm, normals[i])
-        φ_i = wdist[i]
-        x_t = MIRROR ? x_i - 2φ_i * n_i : x_i
+        x_w, x_t = _ghost_points(i, pos, normals, wdist, gm, Val(MIRROR))
         j, q = _ghost_donor(i, x_t, pos, isb, orders, ranges, indices, L, Li, Val(Q), Val(D))
         j == 0 && return nothing
-        if MIRROR && _uses_wall_state(op)
-            # the operator takes the fit at the wall point too: the same fit evaluated there
-            U, Uw = _fit_eval2(Val(Q), q, x_i - φ_i * n_i, j, x_t, buf, ranges[j], indices, pos, isb, L, Li, wf, invL)
+        wall = MIRROR && _uses_wall_state(op)          # (the operator takes the fit at the wall point too)
+        _, (U, Uw) = _fit_weights(Val(Q), q, _SumStates(buf, wall), x_w, j, x_t, ranges[j], indices, pos, isb, L, Li, wf, invL)
+        _ghost_store!(buf, nothing, i, U, Uw, wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq,
+                      Val(MIRROR), Val(BOUNDED))
+    end
+    return nothing
+end
+
+# The ghost state `out[i]` from the fitted values at the target (`U`) and at the wall point (`Uw`, used with `wall`): clamped
+# to the donor's data range for a bounded condition, then the wall operator of a mirror condition; the wall-point state
+# into `out_w` as well (`nothing`: not kept)
+@inline function _ghost_store!(out, out_w, i, U, Uw, wall::Bool, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq,
+                               ::Val{MIRROR}, ::Val{BOUNDED}) where {MIRROR, BOUNDED}
+    @inbounds begin
+        if wall
             if BOUNDED
                 U  = _ghost_clamp(U, j, buf, ranges, indices, isb)
                 Uw = _ghost_clamp(Uw, j, buf, ranges, indices, isb)
             end
-            buf[i] = _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm), Uw)
+            _store_wall_state!(out_w, i, Uw)
+            out[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm), Uw) : U
         else
-            U = _fit_eval(Val(Q), q, j, x_t, buf, ranges[j], indices, pos, isb, L, Li, wf, invL)
             BOUNDED && (U = _ghost_clamp(U, j, buf, ranges, indices, isb))
-            buf[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm)) : U
+            out[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm)) : U
         end
     end
     return nothing
 end
+@inline _store_wall_state!(::Nothing, i, Uw) = nothing
+@inline _store_wall_state!(out_w, i, Uw) = (@inbounds out_w[i] = Uw; nothing)
 
 # =========================================================================
 # The ghost fits of a block-major state (the block pipeline): the geometry once per ghost, the fit per (ghost, block)
@@ -501,47 +531,32 @@ end
 
 Per-ghost geometry of the ghost fits of a block-major state, computed once per boundary tag and application
 (`_ghost_geometry_body!`) and reused by every block (`_ghost_apply_body!`): the donor (`0`: none), the degree whose
-moment matrix factorised (`-1`: none, the donor's value is used), the basis scale, the target point and the upper
-Cholesky factor of the moment matrix, padded to `B` rows (the basis length of the largest degree plus one), and the fit
-as weights of the stencil's states: the fit is linear in the data, so its value at the target is `Σ_t wt[t] U_t` and at
-the wall point `Σ_t wt_w[t] U_t` over the donor and its interior neighbours (`S = max_nb + 1` entries per particle, at
-`(i − 1) S`). Every block's fit is then a weighted sum instead of the moment sums, the weight function and the
-triangular solves anew (the same fit up to round-off). `Growable` buffers of a storage array type
-(`_ghost_scratch(Val(B), T, Val(D), storage)`), on the block stepper; the weights are not part of the memory budget
+moment matrix factorised (`-1`: none, the donor's value is used), and the fit as weights of the stencil's states: its
+value at the target is `Σ_t wt[t] U_t` and at the wall point `Σ_t wt_w[t] U_t` over the donor and its interior
+neighbours (`S = max_nb + 1` entries per particle, at `(i − 1) S`). Every block's fit is then a weighted sum instead of
+the moment sums, the weight function and the triangular solves anew; the standard condition computes the same weights
+and sums them at once (`_ghost_fit_body!`). `Growable` buffers of a storage array type (`_ghost_scratch(T, storage)`),
+on the block stepper; the donor and the degree are per particle and part of the memory budget, the weights are not
 (`S` entries per particle: they grow on demand).
 """
-struct GhostFitScratch{B, L, T, D, GI <: AbstractVector{Int}, GT <: AbstractVector{T}, GX <: AbstractVector{Space{D, T}},
-                       GF <: AbstractVector{SMatrix{B, B, T, L}}}
+struct GhostFitScratch{T, GI <: AbstractVector{Int}, GT <: AbstractVector{T}}
     donor::GI
     degree::GI
-    scale::GT
-    target::GX
-    factor::GF
     wt::GT
     wt_w::GT
 end
-_ghost_scratch(::Val{B}, ::Type{T}, ::Val{D}, donor, degree, scale, target, factor, wt, wt_w) where {B, T, D} =
-    GhostFitScratch{B, B * B, T, D, typeof(donor), typeof(scale), typeof(target), typeof(factor)}(donor, degree, scale, target, factor, wt, wt_w)
-_ghost_scratch(::Val{B}, ::Type{T}, ::Val{D}, ::Type{AT}) where {B, T, D, AT <: AbstractArray} =
-    _ghost_scratch(Val(B), T, Val(D), Growable{Int}(AT), Growable{Int}(AT), Growable{T}(AT), Growable{Space{D, T}}(AT),
-                   Growable{SMatrix{B, B, T, B * B}}(AT), Growable{T}(AT), Growable{T}(AT))
-Adapt.adapt_structure(to, g::GhostFitScratch{B, L, T, D}) where {B, L, T, D} =
-    _ghost_scratch(Val(B), T, Val(D), adapt(to, g.donor), adapt(to, g.degree), adapt(to, g.scale), adapt(to, g.target), adapt(to, g.factor),
-                   adapt(to, g.wt), adapt(to, g.wt_w))
-_scratch_buffers(g::GhostFitScratch) = (g.donor, g.degree, g.scale, g.target, g.factor)
-function _ensure_scratch!(g::GhostFitScratch, N::Int)
-    foreach(b -> ensure_capacity!(b, N), _scratch_buffers(g))
-    return nothing
-end
-# `B` of the scratch for the fits of degree `Q` in `D` dimensions (the degree-0 fit has the constant term only)
-_ghost_scratch_rows(::Val{D}, ::Val{0}) where {D} = 1
-_ghost_scratch_rows(::Val{D}, ::Val{q}) where {D, q} = _val_of(basis_length(Val(D), Val(q))) + 1
-_val_of(::Val{B}) where {B} = B
+_ghost_scratch(::Type{T}, donor, degree, wt, wt_w) where {T} =
+    GhostFitScratch{T, typeof(donor), typeof(wt)}(donor, degree, wt, wt_w)
+_ghost_scratch(::Type{T}, ::Type{AT}) where {T, AT <: AbstractArray} =
+    _ghost_scratch(T, Growable{Int}(AT), Growable{Int}(AT), Growable{T}(AT), Growable{T}(AT))
+Adapt.adapt_structure(to, g::GhostFitScratch{T}) where {T} =
+    _ghost_scratch(T, adapt(to, g.donor), adapt(to, g.degree), adapt(to, g.wt), adapt(to, g.wt_w))
+_scratch_buffers(g::GhostFitScratch) = (g.donor, g.degree)
 
 # The ghost fits of the blocks `blocks` of the block-major state `buf` into `out`, in two launches: the geometry of
-# every ghost of `tag` into `gs` (the donor, the degree, the factor and the fit's weights of the stencil's states), then
-# the fit per (ghost, block) as the weighted sum of the block's states, with the block equation `BlockOf(eq, b)`. The fit
-# of `_launch_ghost_fit!` per block up to round-off (nothing of it but the states depends on the block).
+# every ghost of `tag` into `gs` (the donor, the degree and the fit's weights of the stencil's states), then the fit per
+# (ghost, block) as the weighted sum of the block's states, with the block equation `BlockOf(eq, b)`. Per block the
+# result of `_launch_ghost_fit!` (the same weights summed in the same order).
 function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val,
                                    blocks::UnitRange{Int}, gs::GhostFitScratch; block_offset::Int = 0, out_w = nothing,
                                    list = nothing) where {D, M, T}
@@ -554,7 +569,7 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
     wrap = (pg.domain.L_wrap, pg.domain.invL_wrap, invL, S)
     c = pg.core
     backend = get_backend()
-    _ensure_scratch!(gs, N)
+    foreach(b -> ensure_capacity!(b, N), _scratch_buffers(gs))
     ensure_capacity!(gs.wt, N * S)
     ensure_capacity!(gs.wt_w, N * S)
     geom_args = (gs, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.particle_orders, nb.ranges, nb.indices, nb.weight_func,
@@ -566,83 +581,50 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
         ((PerBlock(buf), PerBlock(out), out_w === nothing ? nothing : PerBlock(out_w)), gs,
          c.positions, c.is_boundary, c.tags, c.normals,
          c.wall_distances, c.wall_curvatures,
-         nb.ranges, nb.indices, nb.weight_func, wrap, gm, tag, valQ, op, PerBlockEq(eq), mirror, bounded); block_offset, list)   # (19 arguments)
+         nb.ranges, nb.indices, wrap, gm, tag, op, PerBlockEq(eq), mirror, bounded); block_offset, list)   # (17 arguments)
     return nothing
 end
 
 # Kernel bodies (see Backend.jl): the geometry of ghost `i` (its donor, the degree whose moment matrix factorises, the
-# factor), and the fit of one block from it
-@inline function _ghost_geometry_body!(i, gs::GhostFitScratch{B}, pos, isb, tags, normals, wdist, orders, ranges, indices, wf,
-                                       wrap, gm, tag, ::Val{Q}, ::Val{MIRROR}, ::Val{D}) where {B, Q, MIRROR, D}
+# fit's weights at the target and at the wall point), and the fit of one block from it
+@inline function _ghost_geometry_body!(i, gs::GhostFitScratch, pos, isb, tags, normals, wdist, orders, ranges, indices, wf,
+                                       wrap, gm, tag, ::Val{Q}, ::Val{MIRROR}, ::Val{D}) where {Q, MIRROR, D}
     @inbounds begin
         (isb[i] && (tag == 0 || tags[i] == tag)) || return nothing      # (tag 0: a group of walls, every listed ghost)
         L, Li, invL, S = wrap
-        x_i = move(gm, pos[i])
-        n_i = rotate(gm, normals[i])
-        φ_i = wdist[i]
-        x_t = MIRROR ? x_i - 2φ_i * n_i : x_i
+        x_w, x_t = _ghost_points(i, pos, normals, wdist, gm, Val(MIRROR))
         j, q = _ghost_donor(i, x_t, pos, isb, orders, ranges, indices, L, Li, Val(Q), Val(D))
         gs.donor[i] = j
         j == 0 && return nothing
-        q_ok, F, s = _fit_geometry(Val(Q), q, Val(B), j, x_t, ranges[j], indices, pos, isb, L, Li, wf, invL)
+        q_ok, _ = _fit_weights(Val(Q), q, _StoreWeights(gs.wt, gs.wt_w, (i - 1) * S), x_w, j, x_t, ranges[j], indices, pos, isb,
+                               L, Li, wf, invL)
         gs.degree[i] = q_ok
-        gs.factor[i] = F
-        gs.scale[i]  = s
-        gs.target[i] = x_t
-        # the fit as weights of the stencil's states, at the target and at the wall point
-        q_ok >= 0 && _fit_weights!(Val(Q), q_ok, F, x_i - φ_i * n_i, j, x_t, s, ranges[j], indices, pos, isb, L, Li, wf,
-                                   gs.wt, gs.wt_w, (i - 1) * S)
     end
     return nothing
 end
-@inline function _ghost_apply_body!(i, bufs, gs::GhostFitScratch, pos, isb, tags, normals, wdist, curvs, ranges, indices, wf,
-                                    wrap, gm, tag, ::Val{Q}, op, eq, ::Val{MIRROR}, ::Val{BOUNDED}) where {Q, MIRROR, BOUNDED}
+@inline function _ghost_apply_body!(i, bufs, gs::GhostFitScratch, pos, isb, tags, normals, wdist, curvs, ranges, indices,
+                                    wrap, gm, tag, op, eq, mirror::Val{MIRROR}, bounded::Val) where {MIRROR}
     @inbounds begin
         (isb[i] && (tag == 0 || tags[i] == tag)) || return nothing
         j = gs.donor[i]
         j == 0 && return nothing
         buf, out, out_w = bufs
-        L, Li, invL, S = wrap
-        q_ok = gs.degree[i]
-        off  = (i - 1) * S
-        if out_w !== nothing || (MIRROR && _uses_wall_state(op))
-            # the wall-point state as well: into its own scratch (`out_w`, the fit pass of a block wall), or for the
-            # operator applied here
-            U, Uw = q_ok < 0 ? (buf[j], buf[j]) : _weighted_fit2(gs.wt, gs.wt_w, off, j, buf, ranges[j], indices, isb)
-            if BOUNDED
-                U  = _ghost_clamp(U, j, buf, ranges, indices, isb)
-                Uw = _ghost_clamp(Uw, j, buf, ranges, indices, isb)
-            end
-            _store_wall_state!(out_w, i, Uw)
-            out[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm), Uw) : U
-        else
-            U = q_ok < 0 ? buf[j] : _weighted_fit(gs.wt, off, j, buf, ranges[j], indices, isb)
-            BOUNDED && (U = _ghost_clamp(U, j, buf, ranges, indices, isb))
-            out[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm)) : U
-        end
+        S    = wrap[4]
+        # (the wall-point state too: into its own scratch, the fit pass of a block wall, or for the operator applied here)
+        wall = out_w !== nothing || (MIRROR && _uses_wall_state(op))
+        U, Uw = gs.degree[i] < 0 ? (buf[j], buf[j]) : _weighted_fit(gs.wt, gs.wt_w, (i - 1) * S, wall, j, buf, ranges[j], indices, isb)
+        _ghost_store!(out, out_w, i, U, Uw, wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror, bounded)
     end
     return nothing
 end
-@inline _store_wall_state!(::Nothing, i, Uw) = nothing
 
-# The stencil of a ghost fit: the donor `j`, then its interior neighbours in slot order (the order of the moment sums)
-@inline function _weighted_fit(wt, off, j, buf, rg, indices, isb)
-    @inbounds begin
-        U = wt[off + 1] * buf[j]
-        t = 1
-        for k in rg
-            m = indices[k]
-            isb[m] && continue
-            t += 1
-            U += wt[off + t] * buf[m]
-        end
-        return U
-    end
-end
-@inline function _weighted_fit2(wt, wt_w, off, j, buf, rg, indices, isb)
+# The fit of a block from the stored weights: the donor `j`, then its interior neighbours in slot order (the order of the
+# weights); the wall-point value with `wall` only
+@inline function _weighted_fit(wt, wt_w, off, wall::Bool, j, buf, rg, indices, isb)
     @inbounds begin
         Uj = buf[j]
-        U, Uw = wt[off + 1] * Uj, wt_w[off + 1] * Uj
+        U  = wt[off + 1] * Uj
+        Uw = wall ? wt_w[off + 1] * Uj : U
         t = 1
         for k in rg
             m = indices[k]
@@ -650,32 +632,84 @@ end
             t += 1
             Um = buf[m]
             U  += wt[off + t] * Um
-            Uw += wt_w[off + t] * Um
+            wall && (Uw += wt_w[off + t] * Um)
         end
         return U, Uw
     end
 end
-# The weights of the fit of degree `q_ok` (static dispatch over the degrees as `_fit_geometry`): the fit at the target is the constant
-# coefficient `e₁ᵀ C⁻¹ b`, at the wall point `p_wᵀ C⁻¹ b`, with `b = Σ_t w_t p_t U_tᵀ`: the weight of `U_t` is
-# `w_t (z ⋅ p_t)` with `z = C⁻¹ e₁` (resp. `C⁻¹ p_w`)
-@inline function _fit_weights!(::Val{q}, q_ok::Int, F, x_w, j, x_t, args...) where {q}
-    q_ok == q && return _weights_degree(Val(q), F, x_w, j, x_t, args...)
-    return _fit_weights!(Val(q - 1), q_ok, F, x_w, j, x_t, args...)
+
+# What `_fit_weights` does with the weights `(a_t, a_w,t)` of the stencil's states: `_StoreWeights` stores them at
+# `off + t` (the block pipeline's geometry pass), `_SumStates` sums them into the states of `buf` (the standard condition:
+# the same products summed in the same order as `_weighted_fit`; the wall-point value with `wall` only) and gives
+# `(U, U_w)`, the donor's state for both where no degree factorises.
+struct _StoreWeights{V}
+    wt::V
+    wt_w::V
+    off::Int
 end
-@inline _fit_weights!(::Val{0}, q_ok::Int, F, x_w, j, x_t, args...) = _weights_degree(Val(0), F, x_w, j, x_t, args...)
-@inline _weights_degree(::Val{q}, F, x_w, j, x_t::Space{D, T}, args...) where {q, D, T} =
-    _weights_degree_b(basis_length(Val(D), Val(q)), Val(q), F, x_w, j, x_t, args...)
-@inline _weights_degree(::Val{0}, F, x_w, j, x_t::Space{D, T}, args...) where {D, T} = _weights_degree_b(Val(0), Val(0), F, x_w, j, x_t, args...)
-@inline function _weights_degree_b(::Val{B}, ::Val{q}, F, x_w, j, x_t::Space{D, T}, s, rg, indices, pos, isb, L, Li, wf,
-                                   wt, wt_w, off) where {B, q, D, T}
-    C  = Cholesky(_top_left(F, Val(B + 1)), 'U', 0)
+struct _SumStates{V}
+    buf::V
+    wall::Bool
+end
+@inline _wants_wall(::_StoreWeights) = true
+@inline _wants_wall(s::_SumStates) = s.wall
+@inline _sink_fallback(::_StoreWeights, j) = nothing
+@inline _sink_fallback(s::_SumStates, j) = (Uj = (@inbounds s.buf[j]); (Uj, Uj))
+@inline _sink_first(s, j, a, aw) = _sink_add(s, nothing, 1, j, a, aw)
+@inline function _sink_add(s::_StoreWeights, acc, t, m, a, aw)
+    @inbounds s.wt[s.off + t], s.wt_w[s.off + t] = a, aw
+    return nothing
+end
+@inline function _sink_first(s::_SumStates, j, a, aw)
+    Uj = @inbounds s.buf[j]
+    U  = a * Uj
+    return (U, s.wall ? aw * Uj : U)
+end
+@inline function _sink_add(s::_SumStates, (U, Uw), t, m, a, aw)
+    Um = @inbounds s.buf[m]
+    return (U + a * Um, s.wall ? Uw + aw * Um : Uw)
+end
+
+# Static dispatch over the fit degrees Q, Q-1, ..., 0 (kernels cannot build a `Val` at run time): the first degree
+# `≤ q_run` whose moment matrix factorises gives the fit, its weights handed to `sink` (degree 0 is the weighted
+# average). Returns that degree (`-1` if none factorises) and what the sink made of the weights.
+@inline function _fit_weights(::Val{q}, q_run::Int, sink, x_w, j, x_t, args...) where {q}
+    if q_run >= q
+        ok, r = _weights_degree(Val(q), sink, x_w, j, x_t, args...)
+        ok && return q, r
+    end
+    return _fit_weights(Val(q - 1), q_run, sink, x_w, j, x_t, args...)
+end
+@inline function _fit_weights(::Val{0}, q_run::Int, sink, x_w, j, x_t, args...)
+    ok, r = _weights_degree(Val(0), sink, x_w, j, x_t, args...)
+    return (ok ? 0 : -1), r
+end
+@inline _weights_degree(::Val{q}, sink, x_w, j, x_t::Space{D, T}, args...) where {q, D, T} =
+    _weights_degree_b(basis_length(Val(D), Val(q)), Val(q), sink, x_w, j, x_t, args...)
+@inline _weights_degree(::Val{0}, sink, x_w, j, x_t::Space{D, T}, args...) where {D, T} =
+    _weights_degree_b(Val(0), Val(0), sink, x_w, j, x_t, args...)
+
+# MLS fit of degree `q` centred at the target point `x_t` over the donor `j` and its interior neighbours, weighted by
+# their distance to the target (the weight function of the grid, no cutoff: the stencil is the donor's): the fit's
+# constant term is the value at the target. Centred at the target and weighted from it, the fit interpolates where the
+# target lies inside the cloud (a mirror point) and extrapolates as little as possible where it does not (a ghost
+# position); a fit centred at the donor and evaluated away from it amplified noise on jittered clouds and destabilised
+# the interior scheme.
+# The fit is linear in the data: with the moment matrix `C` and `b = Σ_t w_t p_t U_tᵀ`, its value at the target is the
+# constant coefficient `e₁ᵀ C⁻¹ b` and at the wall point `p_wᵀ C⁻¹ b`, so the weight of `U_t` is `w_t (z ⋅ p_t)` with
+# `z = C⁻¹ e₁` (resp. `C⁻¹ p_w`). Returns `(false, fallback)` if the moment matrix does not factorise.
+@inline function _weights_degree_b(::Val{B}, ::Val{q}, sink, x_w, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf,
+                                   invL) where {B, q, D, T}
+    N_s, s = _ghost_moment_matrix(Val(B), Val(q), j, x_t, rg, indices, pos, isb, L, Li, wf, invL)
+    C, ok  = _cholesky_moment(N_s)
+    ok || return false, _sink_fallback(sink, j)
     z  = C \ SVector{B + 1, T}(ntuple(r -> r == 1 ? one(T) : zero(T), Val(B + 1)))
-    zw = C \ _target_basis(Val(q), (x_w - x_t) * s)
+    zw = _wants_wall(sink) ? C \ _target_basis(Val(q), (x_w - x_t) * s) : z
     @inbounds begin
         r = _min_image(pos[j] - x_t, L, Li)
         p = _target_basis(Val(q), r * s)
         w = wf(sum(abs2, r))
-        wt[off + 1], wt_w[off + 1] = w * dot(z, p), w * dot(zw, p)
+        acc = _sink_first(sink, j, w * dot(z, p), w * dot(zw, p))
         t = 1
         for k in rg
             m = indices[k]
@@ -684,53 +718,26 @@ end
             r = _min_image(pos[m] - x_t, L, Li)
             p = _target_basis(Val(q), r * s)
             w = wf(sum(abs2, r))
-            wt[off + t], wt_w[off + t] = w * dot(z, p), w * dot(zw, p)
+            acc = _sink_add(sink, acc, t, m, w * dot(z, p), w * dot(zw, p))
         end
+        return true, acc
     end
-    return nothing
 end
-@inline _store_wall_state!(out_w, i, Uw) = (@inbounds out_w[i] = Uw; nothing)
 
-# Static dispatch over the degrees Q, Q-1, …, 0 as `_fit_eval`: the geometry pass takes the first degree `≤ q_run`
-# whose moment matrix factorises (`-1` if none: the apply pass uses the donor's value), the apply pass the stored one
-@inline function _fit_geometry(::Val{q}, q_run::Int, ::Val{B}, args...) where {q, B}
-    if q_run >= q
-        F, s, ok = _geometry_degree(Val(q), args...)
-        ok && return q, _pad_factor(F, Val(B)), s
-    end
-    return _fit_geometry(Val(q - 1), q_run, Val(B), args...)
-end
-@inline function _fit_geometry(::Val{0}, q_run::Int, ::Val{B}, args...) where {B}
-    F, s, ok = _geometry_degree(Val(0), args...)
-    return (ok ? 0 : -1), _pad_factor(F, Val(B)), s
-end
-@inline _geometry_degree(::Val{q}, j, x_t::Space{D, T}, args...) where {q, D, T} =
-    _geometry_degree_b(basis_length(Val(D), Val(q)), Val(q), j, x_t, args...)
-@inline _geometry_degree(::Val{0}, j, x_t::Space{D, T}, args...) where {D, T} = _geometry_degree_b(Val(0), Val(0), j, x_t, args...)
-@inline function _geometry_degree_b(::Val{B}, ::Val{q}, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf, invL) where {B, q, D, T}
-    N_s, s = _ghost_moment_matrix(Val(B), Val(q), j, x_t, rg, indices, pos, isb, L, Li, wf, invL)
-    C, ok  = _cholesky_moment(N_s)
-    return C.factors, s, ok
-end
-# The fitted polynomial (coefficients `c_s`, basis scaled by `s`) at the target (its constant term) and at the offset `d_w`
-@inline function _fit_values(::Val{q}, c_s::SMatrix{B1, M, T}, d_w::Space{D, T}, s) where {q, B1, M, T, D}
-    return State{M, T}(ntuple(m -> c_s[1, m], Val(M))), _fit_at(Val(q), c_s, d_w * s)
-end
-@inline function _fit_at(::Val{q}, c_s::SMatrix{B1, M, T}, d::SVector{D, T}) where {q, B1, M, T, D}
-    p = _target_basis(Val(q), d)
-    return State{M, T}(ntuple(m -> sum(ntuple(r -> p[r] * c_s[r, m], Val(B1))), Val(M)))
-end
-# The factor of a degree below the largest, stored in the scratch's rows: zero-padded, and read back
-@inline _pad_factor(F::SMatrix{B, B, T}, ::Val{Bm}) where {B, T, Bm} =
-    SMatrix{Bm, Bm, T}(ntuple(k -> (r = (k - 1) % Bm + 1; c = (k - 1) ÷ Bm + 1; (r <= B && c <= B) ? (@inbounds F[r, c]) : zero(T)), Val(Bm * Bm)))
-@inline _top_left(F::SMatrix{Bm, Bm, T}, ::Val{B}) where {Bm, T, B} =
-    SMatrix{B, B, T}(ntuple(k -> (@inbounds F[(k - 1) % B + 1, (k - 1) ÷ B + 1]), Val(B * B)))
+@inline _target_basis(::Val{0}, d::SVector{D, T}) where {D, T} = SVector{1, T}(one(T))
+@inline _target_basis(::Val{q}, d::SVector{D, T}) where {q, D, T} = _intercept_basis(Val(q), d)
 
-# The moment matrix of the fit (`_ghost_moments` without the right-hand side) with the basis scale: the same sums in the
-# same order. Kept out of line like `_ghost_moments`.
+# The weighted moment matrix of the fit with the basis scale `s`. Kept out of line on purpose: accumulated in the same
+# function as the Cholesky solve, Julia 1.13.3 / LLVM 20 miscompiled the Float32 3-D degree-2 case on the CPU backends
+# (an unsymmetric moment matrix, ghost errors of 2-7 on data of size 4; KA and Float64 were right, and the trigger
+# depended on the thread count). A separate function avoids the code shape; the Float32 3-D test guards it.
 @noinline function _ghost_moment_matrix(::Val{B}, ::Val{q}, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf, invL) where {B, q, D, T}
     N_s = zero(SMatrix{B + 1, B + 1, T, (B + 1) * (B + 1)})
     @inbounds begin
+        # The basis is scaled by the largest data distance seen from the target, not by the grid spacing: a ghost
+        # position lies up to R + 4Δx from its data, so with 1/Δx the degree-q columns were ~7^q times the constant
+        # one, and the Float32 moment matrix lost the fit (2-D degree 3: 9e-2 relative error). The value at the
+        # target, the constant term, does not depend on the scale.
         r2max = sum(abs2, _min_image(pos[j] - x_t, L, Li))
         for k in rg
             m = indices[k]
@@ -753,6 +760,7 @@ end
         return N_s, s
     end
 end
+
 # The motion of the ghosts of `tag` from `boundary_time` to `t`: a moving piece's stored ghost positions and normals belong
 # to `boundary_time`, the kernels move them to the time of the state being built (the interior cloud does not move), and
 # the wall point gets the velocity; the identity for static walls (inferred: the launches must not box)
@@ -770,102 +778,4 @@ _wall_motion(pg::ParticleGrid{D, M, T}, tag::Int, t) where {D, M, T} =
         H   = gm.R * _decode_curvature(curvs[i], normals[i]) * gm.R'   # (stored for `normals[i]`)
         return WallPoint(x_w, n_i, φ_i, velocity(gm, x_w), acceleration(gm, x_w), gm.Ω, H)
     end
-end
-
-# Static dispatch over the fit degrees Q, Q-1, ..., 0 (kernels cannot build a `Val` at run time): the first
-# degree `≤ q_run` whose moment matrix factorises gives the value; degree 0 is the weighted average.
-@inline function _fit_eval(::Val{q}, q_run::Int, args...) where {q}
-    if q_run >= q
-        U, ok = _fit_degree(Val(q), args...)
-        ok && return U
-    end
-    return _fit_eval(Val(q - 1), q_run, args...)
-end
-@inline function _fit_eval(::Val{0}, q_run::Int, args...)
-    U, ok = _fit_degree(Val(0), args...)
-    return U
-end
-# The same with the fit evaluated at the wall point `x_w` as well: `(U_target, U_w)`
-@inline function _fit_eval2(::Val{q}, q_run::Int, x_w, args...) where {q}
-    if q_run >= q
-        U, Uw, ok = _fit_degree2(Val(q), x_w, args...)
-        ok && return U, Uw
-    end
-    return _fit_eval2(Val(q - 1), q_run, x_w, args...)
-end
-@inline function _fit_eval2(::Val{0}, q_run::Int, x_w, args...)
-    U, Uw, ok = _fit_degree2(Val(0), x_w, args...)
-    return U, Uw
-end
-@inline _fit_degree2(::Val{q}, x_w, j, x_t::Space{D, T}, args...) where {q, D, T} =
-    _fit_degree_b2(basis_length(Val(D), Val(q)), Val(q), x_w, j, x_t, args...)
-@inline _fit_degree2(::Val{0}, x_w, j, x_t::Space{D, T}, args...) where {D, T} = _fit_degree_b2(Val(0), Val(0), x_w, j, x_t, args...)
-@inline function _fit_degree_b2(::Val{B}, ::Val{q}, x_w, j, x_t::Space{D, T}, buf::AbstractVector{State{M, T}}, rg, indices,
-                                pos, isb, L, Li, wf, invL) where {B, q, D, T, M}
-    N_s, b_s, s = _ghost_moments(Val(B), Val(q), j, x_t, buf, rg, indices, pos, isb, L, Li, wf, invL)
-    C, ok = _cholesky_moment(N_s)
-    ok || return (@inbounds(buf[j]), @inbounds(buf[j]), false)
-    c_s = C \ b_s
-    U, Uw = _fit_values(Val(q), c_s, x_w - x_t, s)
-    return U, Uw, true
-end
-
-@inline _fit_degree(::Val{q}, j, x_t::Space{D, T}, args...) where {q, D, T} =
-    _fit_degree_b(basis_length(Val(D), Val(q)), Val(q), j, x_t, args...)
-@inline _fit_degree(::Val{0}, j, x_t::Space{D, T}, args...) where {D, T} = _fit_degree_b(Val(0), Val(0), j, x_t, args...)
-
-@inline _target_basis(::Val{0}, d::SVector{D, T}) where {D, T} = SVector{1, T}(one(T))
-@inline _target_basis(::Val{q}, d::SVector{D, T}) where {q, D, T} = _intercept_basis(Val(q), d)
-
-# MLS fit of degree `q` centred at the target point over the donor `j` and its interior neighbours, weighted by
-# their distance to the target (the weight function of the grid, no cutoff: the stencil is the donor's): the
-# fit's constant term is the value at the target. Centred at the target and weighted from it, the fit
-# interpolates where the target lies inside the cloud (a mirror point) and extrapolates as little as possible
-# where it does not (a ghost position); a fit centred at the donor and evaluated away from it amplified noise on
-# jittered clouds and destabilised the interior scheme.
-@inline function _fit_degree_b(::Val{B}, ::Val{q}, j, x_t::Space{D, T}, buf::AbstractVector{State{M, T}}, rg, indices,
-                               pos, isb, L, Li, wf, invL) where {B, q, D, T, M}
-    N_s, b_s, _ = _ghost_moments(Val(B), Val(q), j, x_t, buf, rg, indices, pos, isb, L, Li, wf, invL)
-    C, ok = _cholesky_moment(N_s)
-    ok || return (@inbounds(buf[j]), false)
-    c_s = C \ b_s
-    return (State{M, T}(ntuple(m -> c_s[1, m], Val(M))), true)
-end
-
-# The weighted moments of the fit. Kept out of line on purpose: accumulated in the same function as the Cholesky
-# solve, Julia 1.13.3 / LLVM 20 miscompiled the Float32 3-D degree-2 case on the CPU backends (an unsymmetric moment
-# matrix, ghost errors of 2-7 on data of size 4; KA and Float64 were right, and the trigger depended on the thread
-# count). A separate function avoids the code shape; the Float32 3-D test guards it.
-@noinline function _ghost_moments(::Val{B}, ::Val{q}, j, x_t::Space{D, T}, buf::AbstractVector{State{M, T}}, rg, indices,
-                                  pos, isb, L, Li, wf, invL) where {B, q, D, T, M}
-    N_s = zero(SMatrix{B + 1, B + 1, T, (B + 1) * (B + 1)})
-    b_s = zero(SMatrix{B + 1, M, T, (B + 1) * M})
-    @inbounds begin
-        # The basis is scaled by the largest data distance seen from the target, not by the grid spacing: a ghost
-        # position lies up to R + 4Δx from its data, so with 1/Δx the degree-q columns were ~7^q times the constant
-        # one, and the Float32 moment matrix lost the fit (2-D degree 3: 9e-2 relative error). The value at the
-        # target, the constant term, does not depend on the scale.
-        r2max = sum(abs2, _min_image(pos[j] - x_t, L, Li))
-        for k in rg
-            m = indices[k]
-            isb[m] && continue
-            r2max = max(r2max, sum(abs2, _min_image(pos[m] - x_t, L, Li)))
-        end
-        s   = r2max > zero(T) ? inv(sqrt(r2max)) : invL
-        r   = _min_image(pos[j] - x_t, L, Li)
-        p   = _target_basis(Val(q), r * s)
-        w   = wf(sum(abs2, r))
-        N_s += w * (p * p')
-        b_s += w * (p * buf[j]')
-        for k in rg
-            m = indices[k]
-            isb[m] && continue
-            r    = _min_image(pos[m] - x_t, L, Li)
-            p    = _target_basis(Val(q), r * s)
-            w    = wf(sum(abs2, r))
-            N_s += w * (p * p')
-            b_s += w * (p * buf[m]')
-        end
-    end
-    return N_s, b_s, s
 end
