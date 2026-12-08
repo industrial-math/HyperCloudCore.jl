@@ -18,11 +18,13 @@ HYPERCLOUD_BACKEND=amdgpu julia --project=test/gpu test/runtests.jl   # device t
 julia -t 8 --project benchmark/step.jl                            # step throughput, see BENCH_* in the file
 ```
 
-`test/runtests.jl` runs its test groups (`core`, `backends-a`, `backends-b`, `schemes`, `pipeline`) in parallel
-child processes with the same julia flags; `HYPERCLOUDCORE_TEST_GROUP=<group>` runs one group in the current
+`test/runtests.jl` runs its test groups (`schemes`, `blocks`, `backends-a`, `backends-b`, `core`, `pipeline`, `walls`)
+in parallel child processes with the same julia flags; `HYPERCLOUDCORE_TEST_GROUP=<group>` runs one group in the current
 process, `HYPERCLOUDCORE_TEST_JOBS=1` all of them one after the other. The suite is dominated by compilation
 (every new scheme/MOOD/tableau type combination compiles the stepper anew, 10-20 s): keep new tests on type
-combinations that already exist, and on small stencils (degree-5 2-D fits cost ~50 s of compilation).
+combinations that already exist, and on small stencils (degree-5 2-D fits cost ~50 s of compilation). A testset that
+costs minutes of compilation is usually inference on abstract types (a scheme or stepper built from run-time values
+inside a function): `--trace-compile=file --trace-compile-timing` shows it, a function barrier fixes it.
 
 ## Layout
 

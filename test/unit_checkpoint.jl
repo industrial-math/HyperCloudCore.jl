@@ -1,7 +1,9 @@
 # =========================================================================
 # CHECKPOINTS: a run rebuilt from its configuration and given the state of a checkpoint continues bit for bit
-# (uses the helpers and test equations of unit_block.jl)
+# (uses the helpers and test equations of the block tests, block_helpers.jl)
 # =========================================================================
+
+@isdefined(block_pg_1d) || include("block_helpers.jl")
 
 # Runs `n1 + n2` steps straight, and `n1` steps, a checkpoint, a fresh run restored from it and `n2` more steps; returns
 # the final states of both and the checkpoint. `make()` builds a run: `(; step!(k, t, dt), save(), restore!(ck), state())`

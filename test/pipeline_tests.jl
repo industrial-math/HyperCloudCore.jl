@@ -141,7 +141,8 @@ end
 # ---- 3. Boundedness on a discontinuity: MOOD and VK bound, unlimited does not
 
 @testset "Boundedness on a box (MOOD, VK limiter vs unlimited)" begin
-    shared  = merge(BASE_1D, BOX_IC)
+    # (the tableau of the EOC test above: its MOOD and unlimited runs are the same stepper types, compiled once)
+    shared  = merge(BASE_1D, BOX_IC, Dict(:Time_stepper => :RK4))
     methods = Dict{Symbol, Any}()
     for o in 2:5
         methods[Symbol("mood$o")]  = muscl(o; mood = (:U2, :EPD1))
@@ -167,10 +168,12 @@ end
 @testset "Execution smoke tests" begin
     short = merge(BASE_1D, Dict(:tmax => 0.05, :snapshots => 2, :Grid_Ns => (50,), :Time_CFL => 0.3))
 
-    @testset "MOOD strategies × criteria" begin
+    @testset "MOOD strategies and criteria" begin
+        # every strategy and every criterion once (each pair is a stepper type of its own: the strategy lowers the orders,
+        # the criterion flags, they do not interact); (U2, EPD1) on RK4 is a stepper of the EOC test above
         methods = Dict(Symbol("$(s)_$(c)") => muscl(2; mood = (c, s))
-                       for s in (:EPD0, :SEPD0, :EPD1, :EPD2), c in (:U1, :U2))
-        sim = run_suite(merge(short, BOX_IC, Dict(:Time_stepper => :RK2)), methods)
+                       for (s, c) in ((:EPD0, :U1), (:SEPD0, :U2), (:EPD1, :U2), (:EPD2, :U1)))
+        sim = run_suite(merge(short, BOX_IC, Dict(:Time_stepper => :RK4)), methods)
         for key in keys(methods); check_runs(sim(key)); end
     end
 

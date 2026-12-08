@@ -133,10 +133,13 @@ end
         dx   = 1 / n
         geom = get_rectangular_domain(Float64, ntuple(_ -> 0.0, D), ntuple(_ -> 1.0, D); is_periodic = true)
         pg   = ParticleGrid(geom, ntuple(_ -> dx, D), ExponentialWeightFunction(1.0, 2.5dx), 1; randomness = ntuple(_ -> jit * dx, D), rng = MersenneTwister(4))
-        N, nb = pg.meta.N, pg.neighbor
         a    = D == 1 ? (1.0,) : (1.0, -0.6)
         eq   = LinearAdvection(ntuple(d -> (a[d],), D), Float64)
         m    = MUSCL(Float64, D, 1, 1, NoLimiter(), flux; moment_correction = moment)
+        return _velocity_errors(pg, eq, m, a)                     # (a function barrier: `D` and `moment` are run-time values)
+    end
+    function _velocity_errors(pg::ParticleGrid{D}, eq, m, a) where {D}
+        N, nb = pg.meta.N, pg.neighbor
         ts   = GeneralRKTimeStepper(eq, m, MOOD(), RK2_SSP_Tableau(Float64))
         HyperCloudCore.update_size!(ts, N, length(nb.indices), false); HyperCloudCore.update_size!(m, N)
         fill!(view(pg.core.particle_orders, 1:N), 1)
