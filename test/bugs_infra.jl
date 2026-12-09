@@ -11,6 +11,21 @@
     @test memory_estimate(pg; particles = n, slots = ceil(Int, n * spp)).bytes > limit
 end
 
+@testset "Upwind builder rejects unsupported :upwind_alg_nd values" begin
+    conf(alg) = Dict(:name => :Upwind, :order => 1, :upwind_alg_nd => alg)
+    ctx = Dict{Symbol, Any}(:D => 1, :M => 1, :Flux => RusanovFlux())
+    @test_throws ":upwind_alg_nd" build_scheme(conf(:Praveen), ctx)
+    @test_throws ":upwind_alg_nd" build_scheme(conf(:Praveeen), ctx)
+    @test_throws ":upwind_alg_nd" build_scheme(conf("Praveen"), ctx)
+    @test build_scheme(conf(:Tiwari), ctx) isa UpwindDivergence
+    ctx[:D] = 2
+    @test build_scheme(conf(:Praveen), ctx) isa UpwindDivergence
+    ctx[:M] = 2
+    @test_throws ":upwind_alg_nd" build_scheme(conf(:Tiwari), ctx)
+    @test_throws ":upwind_alg_nd" build_scheme(conf(:Praveen), ctx)
+    @test build_scheme(conf(:Classic), ctx) isa UpwindDivergence
+end
+
 @testset "Kernel IR labels captured bodies in wrapped launches" begin
     scale = 2
     body = @inline (i, dst) -> (dst[i] = scale * i; nothing)

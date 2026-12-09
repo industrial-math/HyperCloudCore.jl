@@ -42,7 +42,13 @@ end
 
 function build_scheme(::Val{:Upwind}, conf::Dict, context::Dict)
     T, D, M, order, div_order = _scheme_basics(conf, context)
-    return UpwindDivergence(T, D, M, order, conf[:upwind_alg_nd]::Symbol, context[:Flux]; div_order = div_order)
+    alg = conf[:upwind_alg_nd]
+    alg isa Symbol && alg in (:Classic, :Tiwari, :Praveen) ||
+        throw(ArgumentError(":upwind_alg_nd must be :Classic, :Tiwari or :Praveen, got $(repr(alg))"))
+    alg === :Tiwari && M != 1 && throw(ArgumentError(":upwind_alg_nd = :Tiwari requires a scalar equation"))
+    alg === :Praveen && (D != 2 || M != 1) &&
+        throw(ArgumentError(":upwind_alg_nd = :Praveen requires a two-dimensional scalar equation"))
+    return UpwindDivergence(T, D, M, order, alg, context[:Flux]; div_order = div_order)
 end
 
 function build_scheme(::Val{:Central}, conf::Dict, context::Dict)
