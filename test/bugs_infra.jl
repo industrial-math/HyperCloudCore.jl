@@ -11,6 +11,18 @@
     @test memory_estimate(pg; particles = n, slots = ceil(Int, n * spp)).bytes > limit
 end
 
+@testset "Kernel IR labels captured bodies in wrapped launches" begin
+    scale = 2
+    body = @inline (i, dst) -> (dst[i] = scale * i; nothing)
+    launches = Any[]
+    HyperCloudCore.record_launch!(launches, HyperCloudCore._listed_body!, ([2], body, (zeros(Int, 2),)))
+    args = (2, 1, 0, body, (HyperCloudCore.PerBlock(zeros(Int, 4)),))
+    HyperCloudCore.record_launch!(launches, HyperCloudCore._pairs_linear_body!, (2, HyperCloudCore._block_pairs_body!, args))
+    findings = HyperCloudCore.kernel_ir_findings(launches)
+    name = string(nameof(typeof(body)))
+    @test [f.label for f in findings] == ["_listed_body!>" * name, "_block_pairs_body!>" * name]
+end
+
 @testset "Checkpoint restores saved lists into a reserved grid" begin
     src = make_pg_1d(8; range = 2.4)
     set_positions!(src, [x / 2 for x in src.core.positions], false)

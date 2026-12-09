@@ -41,16 +41,19 @@ function record_launch!(launches::Vector, body, args::Tuple)
     return launches
 end
 
+# The wrapped body is recorded by type. Only singleton types have an instance available from that type.
+_kernel_type_name(T) = string(nameof(Base.issingletontype(T) ? T.instance : T))
+
 "The name of the kernel body of a recorded launch (the body of a pairs launch, of a listed launch, the launch's own)."
 function kernel_label(body, types::Type)
     name = string(nameof(body))
     p = types.parameters
     if body === _pairs_linear_body! && length(p) >= 3
         inner = p[3]                                                  # (q, N, body, args)
-        name = string(nameof(inner.instance))
-        name in ("_block_pairs_body!", "_listed_pairs_body!") && (name *= ">" * string(nameof(p[4].parameters[end - 1].instance)))
+        name = _kernel_type_name(inner)
+        name in ("_block_pairs_body!", "_listed_pairs_body!") && (name *= ">" * _kernel_type_name(p[4].parameters[end - 1]))
     elseif body === _listed_body! && length(p) >= 3
-        name *= ">" * string(nameof(p[3].instance))                   # (k, indices, body, args)
+        name *= ">" * _kernel_type_name(p[3])                         # (k, indices, body, args)
     end
     return name
 end
