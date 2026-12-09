@@ -192,6 +192,8 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
     slots_per_particle >= 0 || throw(ArgumentError("slots_per_particle must be non-negative, got $slots_per_particle"))
     foreach(o -> _prepare_budget!(o, pg), objs)
     est    = memory_estimate(pg, objs...; particles = 0, slots = 0)
+    # Float16 and Float32 cannot represent ordinary byte limits without overflow or rounding.
+    tolerance = tolerance isa Union{Float16, Float32} ? Float64(tolerance) : tolerance
     budget = floor(Int, limit * (1 - tolerance)) - est.fixed
     budget > 0 || throw(ArgumentError("a limit of $limit bytes does not even hold the fixed buffers ($(est.fixed) bytes)"))
     # A fractional slots-per-particle allowance rounds up to whole slots. Find the largest capacity

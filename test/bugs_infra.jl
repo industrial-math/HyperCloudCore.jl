@@ -11,6 +11,20 @@
     @test memory_estimate(pg; particles = n, slots = ceil(Int, n * spp)).bytes > limit
 end
 
+@testset "Reservation retains the byte limit with narrow floating-point tolerances" begin
+    pg = make_pg_1d(8; range = 2.4)
+    small = reserve!(pg; limit = 100_000, tolerance = Float16(0))
+    @test small.bytes <= small.limit
+
+    pg = make_pg_1d(8; range = 2.4)
+    est = memory_estimate(pg)
+    edge = memory_estimate(pg; particles = 66_000, slots = 66_000 * (est.slots ÷ est.particles)).bytes
+    limit = edge - 1
+    @test Float32(limit) == edge
+    large = reserve!(pg; limit, tolerance = 0.0f0)
+    @test large.particles == 65_999 && large.bytes <= limit
+end
+
 @testset "Default reservation ratio preserves the occupied slot count" begin
     dx = 1 / 11
     geom = get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true)
