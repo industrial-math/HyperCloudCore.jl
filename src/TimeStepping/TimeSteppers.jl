@@ -537,7 +537,9 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real) where 
     _foreach_part(pt -> _part_predictor!(pt, i, dt), parts)
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
-        _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, abs(a_ii) > T(1e-14))
+        # (a step of length zero evaluates the sources: the right-hand side of the solve, (U_out − U_in) / (Δt a_ii), was
+        # 0 · Inf = NaN, and the next stage's 0 · NaN made the whole state NaN)
+        _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, abs(a_ii) > T(1e-14) && !iszero(dt))
     end
     _parts_apply_bcs!(ex, parts, eq, i, t_i)
     return t_i

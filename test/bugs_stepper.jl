@@ -24,4 +24,29 @@
         end
         @test run(eqA, eqB) == run(eqB, eqB)
     end
+
+    @testset "A step of length zero with implicit sources leaves the state unchanged (both pipelines)" begin
+        # The right-hand side of the implicit solve, (U_out − U_in) / (Δt a_ii), was 0 · Inf = NaN at Δt = 0, and the next
+        # stage's (Δt a) K_I = 0 · NaN made every interior state NaN
+        sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+        eq8, eq2 = DiscreteTransport(Val(8), sym), DiscreteTransport(Val(2), sym)
+        ic(x, k) = 1 + 0.3 * sin(π * x + 0.4k)
+        pg = block_pg_1d(30, 8)
+        for i in 1:pg.meta.N
+            pg.rhos[i] = State{8, Float64}(ntuple(k -> ic(pg.core.positions[i][1], k), 8))
+        end
+        U0 = pg.rhos[1:pg.meta.N]
+        ts = GeneralRKTimeStepper(eq8, MUSCL(Float64, 1, 8, 2, MinmodLimiter(:hard), RusanovFlux()), MOOD(NoMOOD()),
+                                  (MeanRelaxationFull(0.05),), IMEX_ARS222_Tableau(Float64))
+        ts(eq8, pg, 0.0, 0.0)
+        @test pg.rhos[1:pg.meta.N] == U0
+        pgb = block_pg_1d(30, 2)
+        tsb = BlockTimeStepper(eq2, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), (BlockSourceTerm(MeanRelaxation(0.05)),),
+                               IMEX_ARS222_Tableau(Float64))
+        bs = BlockState(eq2, pgb)
+        set_block_states!((x, b) -> State{2, Float64}(ic(x[1], 2b - 1), ic(x[1], 2b)), bs, pgb)
+        B0 = parent(bs.data)[1:4 * pgb.meta.N]
+        tsb(eq2, pgb, bs, 0.0, 0.0)
+        @test parent(bs.data)[1:4 * pgb.meta.N] == B0
+    end
 end
