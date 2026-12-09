@@ -231,7 +231,7 @@ _mood_aux(c::MOODCriterion, U, pg::ParticleGrid, dt) = _global_range(c, U, pg.me
 "Global range `max − min` per component of `U[1:N]` for the plateau test of `MOODu2` (a reduction; `nothing` if off)."
 _global_range(::MOODCriterion, U, N) = nothing
 function _global_range(c::MOODu2, U::AbstractVector{State{M, T}}, N::Int) where {M, T}
-    c.plateau > zero(c.plateau) || return nothing
+    (N > 0 && c.plateau > zero(c.plateau)) || return nothing
     V = view(U, 1:N)
     lo = mapreduce(identity, (a, b) -> min.(a, b), V)
     hi = mapreduce(identity, (a, b) -> max.(a, b), V)
