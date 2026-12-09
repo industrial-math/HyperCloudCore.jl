@@ -29,4 +29,17 @@
             @test maximum(i -> abs(pg.core.volumes[i] / dx^D - 1), 1:pg.meta.N) < 100 * eps(T)
         end
     end
+
+    @testset "ghost fit of a degree the one-sided data cannot determine" begin
+        # 3-D lattice, R = 2.5Δx: a wall donor has enough interior neighbours for a cubic but only three planes of them
+        # along the normal; the singular moment matrix passed the pivot test (or was regularised) and the ghosts of
+        # linear data were off by up to 3.7. The degree is now dropped.
+        lin(x) = 1.3 + 0.7x[1] - 0.2x[3]
+        bc   = ExtrapolationBC(3)
+        geom = get_rectangular_domain(Float64, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0); bc_map = Dict{Int, AbstractBoundaryCondition}(t => bc for t in 1:6))
+        pg   = ParticleGrid(geom, (1 / 8, 1 / 8, 1 / 8), ExponentialWeightFunction(1.0, 2.5 / 8), 1)
+        buf  = [pg.core.is_boundary[i] ? SVector(99.0) : SVector(lin(pg.core.positions[i])) for i in 1:pg.meta.N]
+        for t in 1:6; bc(pg, buf, t, nothing, nothing, 0.0); end
+        @test maximum(i -> pg.core.is_boundary[i] ? abs(buf[i][1] - lin(pg.core.positions[i])) : 0.0, 1:pg.meta.N) < 1e-8
+    end
 end

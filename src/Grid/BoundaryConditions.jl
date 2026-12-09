@@ -251,8 +251,9 @@ donor copy) kinks it; degree 0 is the weighted average of the data.
 The degree is lowered where it is not supported: to the order of the donor particle minus one (MOOD lowered it),
 to what the data count carries (1.5× the unknowns, counting the constant term; a donor at a corner with too few
 interior neighbours is replaced by its best-supported interior neighbour nearest to the target first), and
-whenever the one-sided moment matrix is not positive definite even after the conditional regularisation. A
-boundary particle without any interior particle within two hops keeps its state. The condition needs no wall
+whenever the one-sided moment matrix is not positive definite even after the conditional regularisation, or the
+fit does not reproduce linear data to `√eps` (a degree the data count carries but the geometry of the data does not
+determine, e.g. a cubic from three lattice planes: 3-D, `R = 2.5Δx`). A boundary particle without any interior particle within two hops keeps its state. The condition needs no wall
 normals, so it works on every domain.
 
 In Float32, degrees ≥ 3 lose accuracy at the ghosts farthest from the data (a cubic evaluated up to `R + 4Δx` beyond
@@ -712,13 +713,15 @@ end
 # the interior scheme.
 # The fit is linear in the data: with the moment matrix `C` and `b = Σ_t w_t p_t U_tᵀ`, its value at the target is the
 # constant coefficient `e₁ᵀ C⁻¹ b` and at the wall point `p_wᵀ C⁻¹ b`, so the weight of `U_t` is `w_t (z ⋅ p_t)` with
-# `z = C⁻¹ e₁` (resp. `C⁻¹ p_w`). Returns `(false, fallback)` if the moment matrix does not factorise.
+# `z = C⁻¹ e₁` (resp. `C⁻¹ p_w`). Returns `(false, fallback)` if the moment matrix does not factorise, or if the fit
+# does not reproduce linear data (`_reproduces_linear`).
 @inline function _weights_degree_b(::Val{B}, ::Val{q}, sink, x_w, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf,
                                    invL) where {B, q, D, T}
     N_s, s = _ghost_moment_matrix(Val(B), Val(q), j, x_t, rg, indices, pos, isb, L, Li, wf, invL)
     C, ok  = _cholesky_moment(N_s)
     ok || return false, _sink_fallback(sink, j)
     z  = C \ SVector{B + 1, T}(ntuple(r -> r == 1 ? one(T) : zero(T), Val(B + 1)))
+    (q == 0 || _reproduces_linear(z, Val(q), s, j, x_t, rg, indices, pos, isb, L, Li, wf)) || return false, _sink_fallback(sink, j)
     zw = _wants_wall(sink) ? C \ _target_basis(Val(q), (x_w - x_t) * s) : z
     @inbounds begin
         r = _min_image(pos[j] - x_t, L, Li)
@@ -736,6 +739,33 @@ end
             acc = _sink_add(sink, acc, t, m, w * dot(z, p), w * dot(zw, p))
         end
         return true, acc
+    end
+end
+
+# Whether the weights `w_t (z ⋅ p_t)` of a fit of degree `q ≥ 1` reproduce constant and linear data at the target (sum 1,
+# first moments 0) to `√eps` of their absolute sum, as every such fit does in exact arithmetic. A one-sided stencil can
+# carry the support count of a degree but not the degree itself: a 3-D lattice with R = 2.5Δx gives a wall donor only
+# three planes of data, which cannot determine a cubic along the normal. Its moment matrix is singular; it passed the
+# pivot test with pivots of 1e-15..1e-10 or was regularised, and the ghost values of linear data came out off by up to
+# 3.7 (data of size 2; 1e-2 regularised). Such a degree is dropped like one whose matrix does not factorise. Out of line:
+# inlined, it changed the compiled fit itself (the ghost states of healthy fits moved by round-off, and in Float32 with
+# the thread count).
+@noinline function _reproduces_linear(z, ::Val{q}, s, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf) where {q, D, T}
+    @inbounds begin
+        r  = _min_image(pos[j] - x_t, L, Li)
+        a  = wf(sum(abs2, r)) * dot(z, _target_basis(Val(q), r * s))
+        a0, a1, aa = a, a * (r * s), abs(a)
+        for k in rg
+            m = indices[k]
+            isb[m] && continue
+            r  = _min_image(pos[m] - x_t, L, Li)
+            a  = wf(sum(abs2, r)) * dot(z, _target_basis(Val(q), r * s))
+            a0 += a
+            a1 += a * (r * s)
+            aa += abs(a)
+        end
+        tol = sqrt(eps(T)) * aa
+        return abs(a0 - one(T)) <= tol && maximum(abs, a1) <= tol
     end
 end
 
