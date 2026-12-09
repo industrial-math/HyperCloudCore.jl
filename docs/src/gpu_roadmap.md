@@ -222,8 +222,8 @@ the particles along the warp. How these were found and what they gained is on th
 
 | pass | kernel body | file |
 |---|---|---|
-| neighbour gather + scheme caches | `_rhs_gather!` | `TimeStepping/TimeSteppers.jl` |
-| flux divergence + explicit sources | `_rhs_flux!` | `TimeStepping/TimeSteppers.jl` |
+| neighbour gather + scheme caches. The MUSCL rare gather inlines the reconstruction-order dispatcher to avoid a local copy of the kernel arguments. The unsplit CPU gather keeps the dispatcher as a call. | `_rhs_gather!` | `TimeStepping/TimeSteppers.jl` |
+| flux divergence + explicit sources. In the block pipeline, the rare buffered MUSCL flux inlines the divergence-order dispatcher. | `_rhs_flux!` | `TimeStepping/TimeSteppers.jl` |
 | stage assembly, implicit solve, implicit RHS; the Euler substep MOOD checks with an SSP tableau; the count of the candidates accepted although not admissible | `_stage_predictor!`, `_stage_implicit_step!`, `_stage_implicit_rhs!`, `_substep_body!`, `_inadmissible_body!` | `TimeStepping/TimeSteppers.jl` |
 | cloud-quality check (moving grids) | `_closest_neighbour!` | `TimeStepping/TimeSteppers.jl` |
 | block pipeline: every pass in one launch over the (particle, block) pairs (`foreach_block`, a two-dimensional launch through `foreach_pairs`: the stage kernels of the standard stepper on the views of the blocks; the passes with per-particle scratch over `blocks_per_launch` blocks at a time); passes that only some particles do run over a list of them (`foreach_listed`, `foreach_block(…; list)`: the flux pass over the interior particles, the ghost fits and walls over the ghosts of a tag or of a group of tags with the same condition); the copies between the block state and the stage buffers are host-side | `BlockTimeStepper`, `_block_pairs_body!`, `_listed_pairs_body!`, `_listed_body!`, `_pairs_linear_body!` (the pairs as one linear launch: the CPU backends, and a second dimension beyond 65535 on a `KABackend`), `_boundary_rhs_body!` | `TimeStepping/BlockStepper.jl`, `Backend.jl` |

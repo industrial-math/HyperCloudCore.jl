@@ -15,6 +15,9 @@ changelog.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.
+- GPU: MUSCL's rare path (the particles without a cached fit) inlines its order dispatchers in the gather pass
+  and in the buffered block flux: 0.3 kB of local memory per work item instead of 2.2–2.8 kB. CPU code and
+  results are unchanged. (#88)
 
 ## [0.10.1] - 2026-12-08
 

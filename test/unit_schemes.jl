@@ -404,9 +404,18 @@ end
     for i in inner; update_content!(m, i, pg.rhos[i], pg.neighbor.ranges[i], pg, pg.rhos, ib); end
     expected(n) = n >= 9 ? 4 : n >= 5 ? 3 : n >= 2 ? 2 : 1
     starved = filter(i -> 2 <= nnb(i) < 9, inner)
+    has_linear_gradient(i) = isapprox(m.gradients[i][1][1], 1; atol = 1e-8) && isapprox(m.gradients[i][2][1], 2; atol = 1e-8)
     @test !isempty(starved) && any(i -> nnb(i) >= 5, starved)
     @test all(i -> pg.core.particle_orders[i] == expected(nnb(i)), inner)
-    @test all(i -> isapprox(m.gradients[i][1][1], 1; atol = 1e-8) && isapprox(m.gradients[i][2][1], 2; atol = 1e-8), starved)
+    @test all(has_linear_gradient, starved)
+
+    # Repeat the gather through the split launches so the starved particles use the inlined order dispatch.
+    fill!(view(pg.core.particle_orders, 1:N), 4)
+    update_size!(m, N)
+    args = (pg.rhos, pg.core.is_boundary, pg.neighbor.ranges, ib, m, pg, pg.core.is_boundary, true)
+    HyperCloudCore._foreach_particle_paths(HyperCloudCore._rhs_gather!, get_backend(), N, args, Val(5))
+    @test all(i -> pg.core.particle_orders[i] == expected(nnb(i)), inner)
+    @test all(has_linear_gradient, starved)
 end
 
 @testset "Streamed divergence" begin

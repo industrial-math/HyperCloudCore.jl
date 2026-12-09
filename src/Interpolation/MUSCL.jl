@@ -393,7 +393,12 @@ end
         apply_weights(wg, i, nb_slice, dist_all, w_all, df)   # cached full-order fit
     else
         scale_val = minimum(pg.meta.dx)
-        dispatch_interpolator(muscl.interpolators, p_order, nb_slice, dist_all, w_all, df, scale_val, Val(B_LEN), State{M, T})
+        if P === :rare
+            # The out-of-line dispatch copies the kernel arguments (2456 B of stack with wall faces).
+            @inline dispatch_interpolator(muscl.interpolators, p_order, nb_slice, dist_all, w_all, df, scale_val, Val(B_LEN), State{M, T})
+        else
+            dispatch_interpolator(muscl.interpolators, p_order, nb_slice, dist_all, w_all, df, scale_val, Val(B_LEN), State{M, T})
+        end
     end
 
     if p_order == 1
@@ -446,6 +451,10 @@ end
         extra = _flux_loop(muscl, eq, i, f_i, nb_slice, pg, U, ib, strategy, eff_order_i, BufferedFlux())
         fit = if cached
             apply_weights_divergence(wd, i, nb_slice, get_distances(pg), get_weights(pg), ib.df_flux)   # cached full-order fit
+        elseif P === :rare && (eq isa BlockOf || (eq isa ALEFrame && eq.eq isa BlockOf))
+            # Inlining cut the buffered block frame from 2744 B to 272 B. Whole-state fits spill more when inlined.
+            @inline compute_dynamic_divergence(muscl.interpolators, div_idx, nb_slice, get_distances(pg), get_weights(pg),
+                                               ib.df_flux, ib.df_scratch, pg.meta.dx)
         else
             compute_dynamic_divergence(muscl.interpolators, div_idx, nb_slice, get_distances(pg), get_weights(pg),
                                        ib.df_flux, ib.df_scratch, pg.meta.dx)

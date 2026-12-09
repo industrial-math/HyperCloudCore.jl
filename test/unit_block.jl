@@ -468,6 +468,16 @@ using HyperCloudCore: kernel_ir_findings
         @test any(mood_flags(ts_b)) && mood_flags(ts_b) == mood_flags(ts_f)
         @test pg_b.core.particle_orders[1:pg_b.meta.N] == pg_f.core.particle_orders[1:pg_f.meta.N]
         @test mood_inadmissible(ts_b) == 0
+        # The device split reaches the buffered rare flux when MOOD lowers the order.
+        split = HyperCloudCore._SPLIT_PATHS[]
+        HyperCloudCore._SPLIT_PATHS[] = true
+        dev_split, ts_f_split, ts_b_split, _, _, _ = try
+            mood_runs(eq_f, eq_b, MOOD(EPD1(), MOODu1(1e-3)), RK3_SSP_Tableau(Float64))
+        finally
+            HyperCloudCore._SPLIT_PATHS[] = split
+        end
+        @test dev_split < 1e-12
+        @test mood_flags(ts_b_split) == mood_flags(ts_f_split) == mood_flags(ts_b)
         # the forcing halo (StrictEPD0) and the stage candidates of a non-SSP tableau with an implicit source
         dev, ts_f, ts_b, bs, pg_f, pg_b = mood_runs(eq_f, eq_b, MOOD(StrictEPD0(), MOODu1(1e-3)), RK3_SSP_Tableau(Float64))
         @test dev < 1e-12 && mood_flags(ts_b) == mood_flags(ts_f)
