@@ -222,7 +222,7 @@ the particles along the warp. How these were found and what they gained is on th
 
 | pass | kernel body | file |
 |---|---|---|
-| neighbour gather + scheme caches | `_rhs_gather!` | `TimeStepping/TimeSteppers.jl` |
+| neighbour gather + scheme caches. The MUSCL rare gather inlines the reconstruction-order dispatcher to avoid a local copy of the kernel arguments. The unsplit CPU gather keeps the dispatcher as a call. | `_rhs_gather!` | `TimeStepping/TimeSteppers.jl` |
 | flux divergence + explicit sources | `_rhs_flux!` | `TimeStepping/TimeSteppers.jl` |
 | stage assembly, implicit solve, implicit RHS; the Euler substep MOOD checks with an SSP tableau; the count of the candidates accepted although not admissible | `_stage_predictor!`, `_stage_implicit_step!`, `_stage_implicit_rhs!`, `_substep_body!`, `_inadmissible_body!` | `TimeStepping/TimeSteppers.jl` |
 | cloud-quality check (moving grids) | `_closest_neighbour!` | `TimeStepping/TimeSteppers.jl` |

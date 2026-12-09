@@ -395,9 +395,8 @@ end
 # THE UNIVERSAL MLS INTERPOLATOR
 # =========================================================================
 # (the functors are `@inline`: their keyword body was a call the GPU compiler kept, which took the kernel's arguments by
-# reference. The dispatchers over the orders above still take them so in the gather pass of the dynamic fits, 2.8 kB
-# of local memory on a GPU; inlining them too removes that but makes the CPU steps 2-4 % slower: the code of every
-# order's fit inlined)
+# reference. MUSCL inlines the order dispatcher at its rare gather call site. Inlining the dispatcher for CPU callers
+# also inlines the fit for every order and made CPU steps 2–4 % slower.)
 
 @inline function (interp::Interpolator{D, IO, 1})(
     nb_slice::OrdinalRange{Int, Int},

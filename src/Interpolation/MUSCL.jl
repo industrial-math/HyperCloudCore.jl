@@ -393,7 +393,12 @@ end
         apply_weights(wg, i, nb_slice, dist_all, w_all, df)   # cached full-order fit
     else
         scale_val = minimum(pg.meta.dx)
-        dispatch_interpolator(muscl.interpolators, p_order, nb_slice, dist_all, w_all, df, scale_val, Val(B_LEN), State{M, T})
+        if P === :rare
+            # The out-of-line dispatch copies the kernel arguments (2456 B of stack with wall faces).
+            @inline dispatch_interpolator(muscl.interpolators, p_order, nb_slice, dist_all, w_all, df, scale_val, Val(B_LEN), State{M, T})
+        else
+            dispatch_interpolator(muscl.interpolators, p_order, nb_slice, dist_all, w_all, df, scale_val, Val(B_LEN), State{M, T})
+        end
     end
 
     if p_order == 1
