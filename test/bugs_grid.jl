@@ -16,4 +16,17 @@
         n = HyperCloudCore._collect_near!(pg, SVector(-2.1, -2.0), 0.25^2, idx, dvec)
         @test idx[1:n] == [3]
     end
+
+    @testset "pairs at the cutoff on a lattice" begin
+        # With R a multiple of the spacing, the pairs at distance R were listed or not by the rounding of the positions:
+        # a uniform periodic lattice had particles with 3 and with 4 neighbours (1-D, R = 2Δx), and Shepard volumes off
+        # Δx^D by up to 10 %
+        for T in (Float64, Float32), (D, k, full) in ((1, 2, 4), (2, 3, 28))
+            dx   = T(1) / 20
+            geom = get_rectangular_domain(T, ntuple(_ -> T(0), D), ntuple(_ -> T(1), D); is_periodic = true)
+            pg   = ParticleGrid(geom, ntuple(_ -> dx, D), ExponentialWeightFunction(one(T), T(k) * dx), 1)
+            @test all(i -> length(pg.neighbor.ranges[i]) == full, 1:pg.meta.N)
+            @test maximum(i -> abs(pg.core.volumes[i] / dx^D - 1), 1:pg.meta.N) < 100 * eps(T)
+        end
+    end
 end

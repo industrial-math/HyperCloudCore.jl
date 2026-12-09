@@ -329,9 +329,13 @@ function _repair_neighbours!(pg::ParticleGrid{D, M, T}, new_index::Vector{Int}, 
     fill!(view(mark, 1:N), false)
     for i in dirty; mark[i] = true; end
     idx, dvec = Int[], Space{D, T}[]
+    X_max = max(maximum(abs, pg.domain.canvas_mins), maximum(abs, pg.domain.canvas_maxs))
     for a in (N_kept + 1):N
         mark[a] = true
-        n = _collect_near!(pg, pos[a], R_sq * (1 + 16 * eps(T)), idx, dvec)
+        # (every particle whose list can hold `a`: the cutoff with the tolerance of `_in_cutoff` for any partner, also
+        # one across a periodic seam or beyond the canvas, and some margin)
+        R_mark = pg.meta.R + 4 * eps(T) * (max(maximum(abs, pos[a]), X_max) + 2 * pg.meta.R)
+        n = _collect_near!(pg, pos[a], R_mark^2 * (1 + 16 * eps(T)), idx, dvec)
         for k in 1:n; mark[idx[k]] = true; end
     end
     list = findall(view(mark, 1:N))
@@ -399,6 +403,19 @@ end
     return nothing
 end
 
+# Whether a pair at the squared distance `d2` (of the positions `p_i`, `p_j`) lies within the cutoff `R_sq` (the closed
+# ball). A pair at the cutoff itself (a lattice with `R` a multiple of the spacing) is decided with a tolerance of the
+# positions' round-off, `4 eps (|x| + R)` on the distance: the bare `d2 <= R_sq` listed such a pair or not by the rounding
+# of the two positions, so that a uniform periodic lattice got different stencils at different particles (1-D,
+# R = 2Δx: 3 or 4 neighbours, i.e. one-sided ones; Shepard volumes 0.90-1.10 Δx instead of Δx). Every search of the
+# lists (the full one, the repair, `_ensure_lists!`) compares through this, so they agree pair for pair.
+@inline function _in_cutoff(d2::T, R_sq::T, p_i, p_j) where {T}
+    d2 <= R_sq && return true
+    d2 <= T(1.01) * R_sq || return false
+    δ = 4 * eps(T) * (max(maximum(abs, p_i), maximum(abs, p_j)) + sqrt(R_sq))
+    return sqrt(d2) <= sqrt(R_sq) + δ
+end
+
 @inline function _count_neighbours!(i, counts, pos, bin_of, cell_start, cell_particles, bin_neighbors, L, L_inv, R_sq)
     c = 0
     @inbounds for b in bin_neighbors[bin_of[i]]
@@ -406,7 +423,7 @@ end
             j = cell_particles[s]
             if i != j
                 dist = get_distance(pos, i, j, L, L_inv)
-                sum(abs2, dist) <= R_sq && (c += 1)
+                _in_cutoff(sum(abs2, dist), R_sq, pos[i], pos[j]) && (c += 1)
             end
         end
     end
@@ -429,7 +446,7 @@ end
             if i != j
                 dist = get_distance(pos, i, j, L, L_inv)
                 d2 = sum(abs2, dist)
-                if d2 <= R_sq
+                if _in_cutoff(d2, R_sq, pos[i], pos[j])
                     write_idx = first(r) + offsets[i] * step(r)
                     offsets[i] += 1
                     indices[write_idx]   = j
