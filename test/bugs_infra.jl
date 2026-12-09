@@ -11,6 +11,19 @@
     @test memory_estimate(pg; particles = n, slots = ceil(Int, n * spp)).bytes > limit
 end
 
+@testset "Checkpoint restores saved lists into a reserved grid" begin
+    src = make_pg_1d(8; range = 2.4)
+    set_positions!(src, [x / 2 for x in src.core.positions], false)
+    ck = checkpoint_state(src)
+    dst = make_pg_1d(8; range = 2.4)
+    limit = memory_estimate(dst).bytes
+    r = reserve!(dst; limit, tolerance = 0)
+    @test r.slots == sum(ck.neighbor_counts) == 32
+    restore_checkpoint!(dst, ck)
+    @test isequal(checkpoint_state(dst), ck)
+    @test length(dst.neighbor.indices) == r.slots
+end
+
 @testset "Reservation includes the block stepper's per-block scratch" begin
     pg = make_pg_1d(8)
     eq = make_advection_1d()
