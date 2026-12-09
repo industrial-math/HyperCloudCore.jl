@@ -41,3 +41,28 @@ end
     @test !pg.core.is_boundary[i] && pg.core.tags[i] == 0 && pg.core.particle_orders[i] == 2
     @test extra[i] == State{1, Float64}(2.0)
 end
+
+@testset "Swept volumes reach neighbours across a periodic seam" begin
+    h = 0.05
+    wf = ExponentialWeightFunction(1.0, 2.5h)
+    piece = Moving(Tagged(Cuboid((0.031,), (0.30,)), 3), translating((1.0,)))
+    geom = GeometricDomain(Cuboid((0.0,), (1.0,); open = true) - piece;
+                           mins = (0.0,), maxs = (1.0,), is_periodic = true)
+    pg = ParticleGrid(geom, (h,), wf, 1)
+    N = pg.meta.N
+    pg.rhos[1:N] .= Ref(State{1, Float64}(1.0))
+    x, isb = pg.core.positions[1:N], pg.core.is_boundary[1:N]
+    i = findfirst(p -> p[1] ≈ 0.95, x)
+    volume = pg.core.volumes[i]
+
+    # The left face exposes just the quadrature point x = 0.0375.
+    offset(p) = p[1] - 0.0375 - round(p[1] - 0.0375)
+    S = sum(wf(offset(p)^2) for p in x[.!isb] if abs(offset(p)) <= pg.meta.R)
+    share = (h / 2) * wf(offset(x[i])^2) / S
+    place_ghosts!(pg, pg.core.positions, 0.0, 0.01)
+    pg.neighbor(pg)
+    report = sweep_boundaries!(pg, 0.0, 0.01, 1)
+    @test report.inserted == report.removed == 0
+    @test report.mass_residual ≈ State{1, Float64}(h / 2)
+    @test pg.core.volumes[i] - volume ≈ share
+end

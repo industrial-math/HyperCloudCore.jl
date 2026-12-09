@@ -85,7 +85,6 @@ end
 # blending, see `sweep_boundaries!`). A particle whose whole share is gone is removed right after.
 function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes, samples_per_dx::Int) where {D, M, T}
     N    = hg.meta.N
-    pos  = hg.core.positions
     isb  = hg.core.is_boundary
     V    = hg.core.volumes
     wf   = hg.neighbor.weight_func
@@ -94,7 +93,6 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
     hq   = dx / samples_per_dx
     ω    = hq^D
     cd   = hg.domain
-    inbox(x) = any(b -> all(b[1] .<= x .<= b[2]), boxes)
     # The lattice points that changed side. Each once: the boxes overlap (a set over several boxes), and on a
     # periodic axis the cell index runs over one period only (index 0 and n are one point after wrapping; a box
     # spanning the axis counted the seam twice and grew the region by 1/n of the swept volume).
@@ -119,32 +117,31 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
         end
     end
     isempty(changed) && return nothing
-    near = [i for i in 1:N if !isb[i] && inbox(pos[i])]
-    isempty(near) && return nothing
-    local_id = hg.shared.int_buffer
-    fill!(view(local_id, 1:N), 0)
-    for (l, i) in enumerate(near); local_id[i] = l; end
-    δV = zeros(T, length(near))
+    # The boxes locate changed quadrature points. Their donors come from the full
+    # search ball, which can extend across a periodic seam beyond those boxes.
+    δV = hg.shared.float_buffer
+    fill!(view(δV, 1:N), zero(T))
     idx, dvec = Int[], Space{D, T}[]
     for (y, in_new) in changed
         n = _collect_near!(hg, y, R_sq, idx, dvec)
         S = zero(T)
         @inbounds for k in 1:n
-            local_id[idx[k]] == 0 || (S += wf(sum(abs2, dvec[k])))
+            isb[idx[k]] || (S += wf(sum(abs2, dvec[k])))
         end
         S > 0 || continue
         sgn = in_new ? one(T) : -one(T)
         @inbounds for k in 1:n
-            l = local_id[idx[k]]
-            l == 0 && continue
-            δV[l] += sgn * ω * wf(sum(abs2, dvec[k])) / S
+            j = idx[k]
+            isb[j] && continue
+            δV[j] += sgn * ω * wf(sum(abs2, dvec[k])) / S
         end
     end
-    for (l, j) in enumerate(near)
-        Vn = V[j] + δV[l]
+    for j in 1:N
+        iszero(δV[j]) && continue
+        Vn = V[j] + δV[j]
         V[j] = Vn > T(1e-12) * V[j] ? Vn : zero(T)   # its whole share is covered: it is removed below and hands out
     end                                              # nothing (keeping the old volume put region that no longer exists back
-    fill!(view(local_id, 1:N), 0)                    # onto its neighbours)
+                                                     # onto its neighbours)
     return nothing
 end
 
