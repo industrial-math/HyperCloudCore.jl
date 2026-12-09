@@ -84,3 +84,24 @@ HyperCloudCore.wall_traction(::_PeriodicPressureFluid, moments, wall) = moments[
         @test abs(only(force)) <= 16eps(Float64)
     end
 end
+
+@testset "A constrained free body keeps clearance from an oblique wall" begin
+    h = 0.02
+    wall = Tagged(HalfSpace((0.55, 0.55), (1.0, 1.0)), 6)
+    rest = intersect(Cuboid((0.0, 0.0), (1.0, 1.0)), wall)
+    piece = free_body(Tagged(Ball((0.4, 0.5), 0.06), 5); mass = 1.0, center = (0.4, 0.5),
+                      rotate = false, translate = (true, false), velocity = (1.5, 0.0), clearance = 0.08)
+    geom = GeometricDomain(rest - piece; mins = (0.0, 0.0), maxs = (1.0, 1.0))
+    pg = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 1)
+    dt = 0.02
+    advance_bodies!(nothing, pg, 0.0, dt, _ -> error("unexpected stress evaluation"))
+    body = piece.motion
+    pose = body(dt)
+    @test body_state(body, dt).center[2] == 0.5
+    surf = body_surface(piece.shape, h / 2)
+    distance = minimum(-signed_distance(rest, HyperCloudCore.body_to_world(pose, y)) for y in surf.points)
+    @test distance ≈ body.clearance atol = 1e-14
+
+    advance_bodies!(nothing, pg, dt, dt, _ -> error("unexpected stress evaluation"))
+    @test norm(body_state(body, dt).velocity) < 1e-12
+end

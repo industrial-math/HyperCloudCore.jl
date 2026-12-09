@@ -727,11 +727,14 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
             end
         end
         worst >= b.clearance && break
-        V -= ((b.clearance - worst) / dt) * nw
-        V = Space{D, T}(ntuple(d -> b.translate[d] ? V[d] : zero(T), Val(D)))
-        into = sum(Vk .* nw)
-        into > zero(T) && (Vk -= into * nw)
-        Vk = Space{D, T}(ntuple(d -> b.translate[d] ? Vk[d] : zero(T), Val(D)))
+        # A correction may only use the allowed axes. Divide by the squared
+        # projected normal so it still supplies the full normal displacement.
+        nfree = Space{D, T}(ntuple(d -> b.translate[d] ? nw[d] : zero(T), Val(D)))
+        nfree_sq = sum(abs2, nfree)
+        iszero(nfree_sq) && break
+        V -= ((b.clearance - worst) / dt / nfree_sq) * nfree
+        into = sum(Vk .* nfree)
+        into > zero(T) && (Vk -= (into / nfree_sq) * nfree)
     end
     return V, Vk
 end
