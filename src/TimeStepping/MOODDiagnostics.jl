@@ -260,29 +260,33 @@ end
     _block_part(r.range, b, N), _block_part(r.scale, b, N), _block_part(r.tolerance, b, N), _block_part(r.transport, b, N),
     _block_part(r.components, b, N * r.W), _block_part(r.implicit, b, N), r.coefficient, r.N, r.W)
 
-# The violation of component `m` of the candidate without its implicit terms (NaN: it has none)
-@inline _transport_violation(::Nothing, coefficients, p, m, cand::State{M, T}, lo, hi) where {M, T} = T(NaN)
-@inline function _transport_violation(Ks::Tuple, coefficients, p, m, cand::State{M, T}, lo, hi) where {M, T}
-    x = @inbounds cand[m] - _implicit_sum(zero(cand), p, Ks, coefficients)[m]
+# Evaluate the transport-only state in the variables used to obtain the event's stencil bounds.
+@inline _diagnostic_variables(::MOODCriterion, eq, U) = U
+@inline function _transport_violation(U::State{M, T}, m, lo, hi) where {M, T}
+    x = @inbounds U[m]
     return max(x - hi, lo - x, zero(T))
 end
 
 # Kernel side of the record: the event of the check of particle `p` (of the block the record was cut for)
-@inline _record!(::Nothing, p, ev, cand) = nothing
-@inline function _record!(rec::MOODRecord, p::Int, ev::MOODEvent{M, T}, cand::State{M, T}) where {M, T}
+@inline _record!(::Nothing, p, ev, cand, criterion, eq) = nothing
+@inline function _record!(rec::MOODRecord, p::Int, ev::MOODEvent{M, T}, cand::State{M, T}, criterion, eq) where {M, T}
     ev.reasons == 0x0000 && return nothing
     bits = ev.reasons
     @inbounds begin
         rec.rejections[p] += Int32(1)
         if ev.component != 0
             m  = Int(ev.component)
-            tr = _transport_violation(rec.implicit, rec.coefficient, p, m, cand, ev.lo, ev.hi)
+            tr = T(NaN)
             # (the two bits for every rejected component, so that the mask of a particle does not depend on how its
             # state is cut into blocks: the worst component of a block is not the worst of the whole state)
-            if !isnan(tr)
+            if rec.implicit !== nothing
+                U = cand - _implicit_sum(zero(cand), p, rec.implicit, rec.coefficient)
+                transport = _diagnostic_variables(criterion, eq, U)
+                tr = _transport_violation(transport, m, ev.lo, ev.hi)
                 for j in 1:M
                     ev.rejected[j] || continue
-                    tj = _transport_violation(rec.implicit, rec.coefficient, p, j, cand, ev.los[j], ev.his[j])
+                    tj = _transport_violation(transport, j, ev.los[j], ev.his[j])
+                    isnan(tj) && continue
                     bits |= tj > ev.thresholds[j] ? MOOD_TRANSPORT : MOOD_RELAXATION
                 end
             end

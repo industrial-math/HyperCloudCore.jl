@@ -54,3 +54,18 @@ end
     @test :relaxation in reasons
     @test :transport in reasons
 end
+
+HyperCloudCore.is_admissible(::_EntropyTestEq, U::State) = all(isfinite, U)
+
+@testset "Primitive NAD measures transport in primitive variables" begin
+    S = State{2, Float64}
+    nad = MOODNAD(0.0; epsilon = 0, primitive = true)
+    for criterion in (nad, OnComponents(nad, 2))
+        f = nad_implicit_fields(criterion, S(1, 2), S(1, 3), S(0, 1); eq = _EntropyTestEq())
+        reasons = mood_reason_names(f.reasons[1])
+        @test f.component[1] == 2
+        @test f.transport[1] == 0
+        @test :relaxation in reasons
+        @test :transport ∉ reasons
+    end
+end

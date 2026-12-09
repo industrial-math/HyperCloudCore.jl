@@ -62,6 +62,7 @@ _reports_components(::MOODNAD) = true
 
 # The extrema of the checked variables over the stencil, and the candidate in them
 @inline _nad_variables(c::MOODNAD, eq, U::State) = c.primitive ? cons2prim(eq, U) : U
+@inline _diagnostic_variables(c::MOODNAD, eq, U::State) = _nad_variables(c, eq, U)
 @inline function _nad_extrema(c::MOODNAD, eq, rho_i::State, nb_slice, neighbour_fs)
     c.primitive || return findLocalExtrema(rho_i, nb_slice, neighbour_fs)
     lo = cons2prim(eq, rho_i); hi = lo
@@ -195,6 +196,7 @@ _reads_gradients(::ShockOnly) = true
 _needs_whole_state(c::Union{OnComponents, BeforeImplicit}) = _needs_whole_state(c.criterion)
 _needs_whole_state(::ShockOnly) = true
 _reports_components(c::_Wrapper) = _reports_components(c.criterion)
+@inline _diagnostic_variables(c::_Wrapper, eq, U) = _diagnostic_variables(c.criterion, eq, U)
 @inline _inner_mood(mood::MOOD) = MOOD(mood.strategy, mood.criterion.criterion, mood.diagnostics)
 
 # --- OnComponents

@@ -752,7 +752,7 @@ const _U2_RATIO_RADIUS = 1.5
     end
     flagged, ev = _criterion_check(mood, interp, p, rho_prev[p], nb_slices[p], cand, pg, rho_prev, range, eq, ev)
     flagged && (triggered[p] = true)
-    _record!(rec, p, ev, cand)
+    _record!(rec, p, ev, cand, mood.criterion, eq)
     return nothing
 end
 
