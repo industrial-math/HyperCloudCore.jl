@@ -188,8 +188,19 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
     est    = memory_estimate(pg, objs...; particles = 0, slots = 0)
     budget = floor(Int, limit * (1 - tolerance)) - est.fixed
     budget > 0 || throw(ArgumentError("a limit of $limit bytes does not even hold the cell list ($(est.fixed) bytes)"))
-    particles = floor(Int, budget / (est.per_particle + slots_per_particle * est.per_slot))
-    slots     = ceil(Int, particles * slots_per_particle)
+    # A fractional slots-per-particle allowance rounds up to whole slots. Find the largest capacity
+    # that fits with that rounding: n * slots_per_particle <= max_slots iff ceil(n * slots_per_particle) <= max_slots.
+    particles, upper = 0, div(budget, est.per_particle)
+    while particles < upper
+        n = upper - (upper - particles) ÷ 2
+        max_slots = div(budget - n * est.per_particle, est.per_slot)
+        if widen(n) * slots_per_particle <= max_slots
+            particles = n
+        else
+            upper = n - 1
+        end
+    end
+    slots = particles == 0 ? 0 : ceil(Int, widen(particles) * slots_per_particle)
     N, needed = pg.meta.N, _slots_needed(pg)
     particles >= N || throw(ArgumentError(
         "a limit of $limit bytes holds $particles particles at $slots_per_particle slots each, the grid has $N " *
