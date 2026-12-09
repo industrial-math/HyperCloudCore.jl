@@ -881,6 +881,7 @@ end
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
                           rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; parts = nothing)
     N = pg.meta.N
+    eq === nothing && _check_criterion_without_equation(mood.criterion)
     range = _check_aux(mood.criterion, work, rho_prev, pg, dt, parts)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),

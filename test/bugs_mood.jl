@@ -73,6 +73,26 @@ end
     @test :transport in reasons
 end
 
+@testset "Conserved NAD can flag without an equation on KA CPU" begin
+    S = State{2, Float64}
+    backend = get_backend()
+    primitive = OnComponents(MOODNAD(; primitive = true), 1)
+    pg = make_pg_1d(16)
+    s = State{1, Float64}(1)
+    g = CentralDivergence(Float64, 1, 1, 2)
+    @test_throws ArgumentError MOOD(primitive)(g, 1, s, pg.neighbor.ranges[1], s, pg, pg.rhos)
+    set_backend!(KABackend(HyperCloudCore.KA.CPU()))
+    try
+        f = nad_implicit_fields(MOODNAD(), S(1, 2), S(1, 3), S(0, 1))
+        @test f.component[1] == 2
+        @test f.transport[1] == 0
+        @test_throws ArgumentError nad_implicit_fields(OnComponents(MOODNAD(; primitive = true), 2),
+                                                      S(1, 2), S(1, 3), S(0, 1))
+    finally
+        set_backend!(backend)
+    end
+end
+
 HyperCloudCore.is_admissible(::_EntropyTestEq, U::State) = all(isfinite, U)
 
 @testset "Primitive NAD measures transport in primitive variables" begin
