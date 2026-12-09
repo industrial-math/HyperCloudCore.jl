@@ -409,21 +409,29 @@ end
 # of the two positions, so that a uniform periodic lattice got different stencils at different particles (1-D,
 # R = 2Δx: 3 or 4 neighbours, i.e. one-sided ones; Shepard volumes 0.90-1.10 Δx instead of Δx). Every search of the
 # lists (the full one, the repair, `_ensure_lists!`) compares through this, so they agree pair for pair.
-@inline function _in_cutoff(d2::T, R_sq::T, p_i, p_j) where {T}
-    d2 <= R_sq && return true
-    d2 <= T(1.01) * R_sq || return false
-    δ = 4 * eps(T) * (max(maximum(abs, p_i), maximum(abs, p_j)) + sqrt(R_sq))
-    return sqrt(d2) <= sqrt(R_sq) + δ
+# The particle's part (`R`, the shell bound, `|x_i|`) is formed once per particle (`_cutoff_of`), and the common decision
+# stays a select: the only branch is the rare, well predicted one into the shell just outside the cutoff (early returns
+# cost the full search 22 %, a branch-free bound on every pair 50 %).
+@inline function _cutoff_of(R_sq::T, p_i) where {T}
+    return (R_sq, T(1.01) * R_sq, sqrt(R_sq), maximum(abs, p_i))
 end
+@inline function _in_cutoff(d2::T, (R_sq, R_hi, R, a_i)::NTuple{4, T}, p_j) where {T}
+    inside = d2 <= R_sq
+    shell  = !inside & (d2 <= R_hi)
+    shell && return sqrt(d2) <= R + 4 * eps(T) * (max(a_i, maximum(abs, p_j)) + R)
+    return inside
+end
+@inline _in_cutoff(d2::T, R_sq::T, p_i, p_j) where {T} = _in_cutoff(d2, _cutoff_of(R_sq, p_i), p_j)
 
 @inline function _count_neighbours!(i, counts, pos, bin_of, cell_start, cell_particles, bin_neighbors, L, L_inv, R_sq)
     c = 0
+    cut = _cutoff_of(R_sq, @inbounds pos[i])
     @inbounds for b in bin_neighbors[bin_of[i]]
         for s in cell_start[b]:(cell_start[b + 1] - 1)
             j = cell_particles[s]
             if i != j
                 dist = get_distance(pos, i, j, L, L_inv)
-                _in_cutoff(sum(abs2, dist), R_sq, pos[i], pos[j]) && (c += 1)
+                _in_cutoff(sum(abs2, dist), cut, pos[j]) && (c += 1)
             end
         end
     end
@@ -440,13 +448,14 @@ end
 @inline function _write_neighbours!(i, pos, bin_of, cell_start, cell_particles, bin_neighbors, L, L_inv, R_sq,
                                     ranges, offsets, indices, weights, distances, weight_func)
     r = ranges[i]
+    cut = _cutoff_of(R_sq, @inbounds pos[i])
     @inbounds for b in bin_neighbors[bin_of[i]]
         for s in cell_start[b]:(cell_start[b + 1] - 1)
             j = cell_particles[s]
             if i != j
                 dist = get_distance(pos, i, j, L, L_inv)
                 d2 = sum(abs2, dist)
-                if _in_cutoff(d2, R_sq, pos[i], pos[j])
+                if _in_cutoff(d2, cut, pos[j])
                     write_idx = first(r) + offsets[i] * step(r)
                     offsets[i] += 1
                     indices[write_idx]   = j
