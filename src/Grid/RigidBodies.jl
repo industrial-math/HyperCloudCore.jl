@@ -360,10 +360,12 @@ function advance_body!(b::RigidBody{D, T, L, A}, t::Real, dt::Real, force::Space
         h = b.times[end] - b.times[end - 1]
         h > zero(T) && (tol = min(tol, h / 4))
     end
-    tol = max(tol, eps(T) * max(one(T), abs(t)))          # (at least an ulp: a knot at `t` itself is always replaced)
-    # the record from `t` on is replaced
-    n = searchsortedlast(b.times, t - tol)
-    n >= 1 || (n = 0)
+    # Compare time differences directly: rounding `t - tol` can erase the tolerance for an exact retry
+    # or round the cutoff onto an earlier knot when consecutive times are one representable value apart.
+    n = searchsortedlast(b.times, t)
+    while n >= 1 && t - b.times[n] <= tol
+        n -= 1
+    end
     if n == 0
         abs(b.times[1] - t) <= tol || t > b.times[1] ||
             throw(ArgumentError("advance_body!: the step starts at t = $t, before the body's record ($(b.times[1]))"))
