@@ -291,7 +291,13 @@ end
         for mm in 1:M
             violating[mm] || continue                       # only the components that violate the DMP
             max(abs(mini[mm]), abs(maxi[mm])) * h2 < δ && continue   # negligible curvature: variation below δ per spacing
-            same_sign  = (mini[mm] * h2) * (maxi[mm] * h2) > -δ^2
+            lo, hi = mini[mm] * h2, maxi[mm] * h2
+            # Compare lo * hi > -δ² without squaring state-scale quantities.
+            same_sign = if lo < zero(T) < hi
+                -lo / abs(δ) < abs(δ) / hi
+            else
+                lo > zero(T) || hi < zero(T) || (!iszero(δ) && (iszero(lo) || iszero(hi)))
+            end
             comparable = c.ratio <= zero(T) || minAbs[mm] >= c.ratio * maxAbs[mm]
             (same_sign && comparable) && continue
             ev = _note(ev, mm, MOOD_DMP | MOOD_NO_TOLERANCE | (same_sign ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN),

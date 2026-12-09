@@ -26,6 +26,24 @@ end
     end
 end
 
+@testset "MOODu2 compares curvature signs at small scales" begin
+    for (T, small) in ((Float32, 1f-24), (Float64, 1e-170))
+        S = State{1, T}
+        pg = make_pg_1d(16; T)
+        p = findfirst(x -> iszero(x[1]), pg.core.positions)
+        g = MUSCL(T, 1, 1, 3, NoLimiter(), RusanovFlux())
+        update_size!(g, pg.meta.N)
+        fill!(pg.core.particle_orders, 3)
+        U = [S(small * (1 + x[1]^2)) for x in pg.core.positions]
+        for j in 1:pg.meta.N
+            x = pg.core.positions[j][1]
+            g.gradients[j] = SVector(S(2small * x), S(2small))
+        end
+        mood = MOOD(MOODu2(T(0.001) * small; plateau = 0))
+        @test !mood(g, p, U[p], pg.neighbor.ranges[p], S(T(1.25) * small), pg, U)
+    end
+end
+
 function nad_implicit_fields(criterion, prev, cand, increment; eq = nothing)
     c = HyperCloudCore
     dx = 0.125
