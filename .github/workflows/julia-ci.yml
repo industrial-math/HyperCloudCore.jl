@@ -6,11 +6,10 @@ on:
   push:
     branches: ["main"]
     tags: ["*"]
+  # every pull request, also one into another branch (a stacked one): the checks belong to its head commit, so they
+  # still count when it is retargeted to the default branch. Not on "edited": a run for an edit of the title or
+  # description (such as ticking a box), even a skipped one, would take the place of the checks in the pull request.
   pull_request:
-    branches: ["main"]
-    # edited: when a stacked pull request is retargeted to the default branch (its base landed), as GitHub
-    # sends no other event then; description edits are filtered out below
-    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   # cancel intermediate runs of the same pull request
@@ -25,8 +24,6 @@ permissions:
 
 jobs:
   ci:
-    # edited: only a change of the base branch, never a change of the title or description
-    if: github.event.action != 'edited' || github.event.changes.base != null
     uses: industrial-math/.github/.github/workflows/julia-ci.yml@main
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
