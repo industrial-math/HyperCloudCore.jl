@@ -11,6 +11,17 @@
     @test memory_estimate(pg; particles = n, slots = ceil(Int, n * spp)).bytes > limit
 end
 
+@testset "Default reservation ratio preserves the occupied slot count" begin
+    dx = 1 / 11
+    geom = get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true)
+    pg = ParticleGrid(geom, (dx,), ExponentialWeightFunction(1.0, 2.8dx), 1;
+                      randomness = (0.45dx,), rng = MersenneTwister(1))
+    est = memory_estimate(pg)
+    @test est.slots == 50 && slots_per_particle(pg) === 50 / 11
+    r = reserve!(pg; limit = est.bytes, tolerance = 0)
+    @test r.particles == est.particles && r.slots == est.slots && r.bytes == est.bytes
+end
+
 @testset "Upwind builder rejects unsupported :upwind_alg_nd values" begin
     conf(alg) = Dict(:name => :Upwind, :order => 1, :upwind_alg_nd => alg)
     ctx = Dict{Symbol, Any}(:D => 1, :M => 1, :Flux => RusanovFlux())

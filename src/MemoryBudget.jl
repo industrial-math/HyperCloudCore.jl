@@ -132,9 +132,9 @@ neighbour count on a host grid (row-major slots), the maximum neighbour count on
 slots, `max_nb` slots per particle). The default of `reserve!`; raise it for a run whose neighbourhoods
 grow (moving or adaptive grids).
 """
-slots_per_particle(pg::ParticleGrid) = _slots_per_particle(pg)
-# (internal name: the keyword of `reserve!` shadows the exported one inside its body)
-_slots_per_particle(pg::ParticleGrid) = pg.meta.N == 0 ? 0.0 : _slots_needed(pg) / pg.meta.N
+slots_per_particle(pg::ParticleGrid) = Float64(_slots_per_particle(pg))
+# Keep the default reservation ratio exact: rounding the mean before multiplying by N can add a spurious slot.
+_slots_per_particle(pg::ParticleGrid) = _slots_needed(pg) // max(pg.meta.N, 1)
 
 # The slot capacity the current neighbour lists need (the capacity `pg.neighbor(pg)` sized them for).
 function _slots_needed(pg::ParticleGrid)
@@ -193,7 +193,7 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
     foreach(o -> _prepare_budget!(o, pg), objs)
     est    = memory_estimate(pg, objs...; particles = 0, slots = 0)
     budget = floor(Int, limit * (1 - tolerance)) - est.fixed
-    budget > 0 || throw(ArgumentError("a limit of $limit bytes does not even hold the cell list ($(est.fixed) bytes)"))
+    budget > 0 || throw(ArgumentError("a limit of $limit bytes does not even hold the fixed buffers ($(est.fixed) bytes)"))
     # A fractional slots-per-particle allowance rounds up to whole slots. Find the largest capacity
     # that fits with that rounding: n * slots_per_particle <= max_slots iff ceil(n * slots_per_particle) <= max_slots.
     particles, upper = 0, div(budget, est.per_particle)
