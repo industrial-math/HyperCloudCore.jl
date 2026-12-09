@@ -533,34 +533,50 @@ end
 # A cell list of the interior particles near a box, for the fits at the surface points (host)
 struct _PointBins{D, T}
     cells::Dict{NTuple{D, Int}, Vector{Int}}
-    h::T
+    h::Space{D, T}
+    periods::NTuple{D, Int}
+    L::Space{D, T}
+    invL::Space{D, T}
 end
-function _bin_points(pos, isb, N::Int, lo::Space{D, T}, hi::Space{D, T}, h::T) where {D, T}
+_body_bin(i, period) = period == 0 ? i : mod(i, period)
+
+function _bin_points(pos, isb, N::Int, lo::Space{D, T}, hi::Space{D, T}, h::T, L, invL) where {D, T}
+    periods = ntuple(d -> iszero(L[d]) ? 0 : max(1, floor(Int, L[d] / h)), Val(D))
+    widths = Space{D, T}(ntuple(d -> periods[d] == 0 ? h : L[d] / periods[d], Val(D)))
     cells = Dict{NTuple{D, Int}, Vector{Int}}()
     @inbounds for i in 1:N
         isb[i] && continue
         x = pos[i]
-        (all(x .>= lo) && all(x .<= hi)) || continue
-        push!(get!(() -> Int[], cells, ntuple(d -> floor(Int, x[d] / h), Val(D))), i)
+        all(ntuple(d -> periods[d] > 0 || lo[d] <= x[d] <= hi[d], Val(D))) || continue
+        key = ntuple(d -> _body_bin(floor(Int, x[d] / widths[d]), periods[d]), Val(D))
+        push!(get!(() -> Int[], cells, key), i)
     end
-    return _PointBins{D, T}(cells, h)
+    return _PointBins{D, T}(cells, widths, periods, L, invL)
 end
 
 # The value at `x` of the weighted least-squares fit (degree 0 or 1) of `vals` at the particles within `r` of `x`;
 # `nothing` without a particle in reach. Degree 1 falls back to the weighted mean where the particles do not span the
 # directions (fewer than D + 2 of them, or a degenerate normal matrix).
 function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}}, x::Space{D, T}, r::T, degree::Int) where {D, T, K}
-    c0 = ntuple(d -> floor(Int, x[d] / bins.h), Val(D))
-    nr = ceil(Int, r / bins.h)
+    ranges = ntuple(Val(D)) do d
+        c = floor(Int, x[d] / bins.h[d])
+        nr = ceil(Int, r / bins.h[d])
+        first = c - nr
+        period = bins.periods[d]
+        # A short period can fit in the stencil. Visit each of its bins only once.
+        last = period == 0 ? c + nr : min(c + nr, first + period - 1)
+        first:last
+    end
     sw = zero(T); s0 = zero(SVector{K, T})
     A  = zero(MMatrix{D, D, T, D * D}); b1 = zero(Space{D, T}); B = zeros(MMatrix{D, K, T, D * K})
     cnt = 0
     r2 = r * r
-    for off in CartesianIndices(ntuple(_ -> (-nr):nr, Val(D)))
-        list = get(bins.cells, ntuple(d -> c0[d] + off[d], Val(D)), nothing)
+    for cell in CartesianIndices(ranges)
+        key = ntuple(d -> _body_bin(cell[d], bins.periods[d]), Val(D))
+        list = get(bins.cells, key, nothing)
         list === nothing && continue
         @inbounds for i in list
-            dx = pos[i] - x
+            dx = _wrapped_diff(pos[i], x, bins.L, bins.invL)
             d2 = sum(abs2, dx)
             d2 < r2 || continue
             w = exp(-T(4) * d2 / r2)
@@ -611,7 +627,7 @@ function body_load(eq, pg::ParticleGrid{D, M, T}, piece::Moving{D, T}, moments::
     Xs   = [body_to_world(m, y) for y in surf.points]
     lo   = Space{D, T}(ntuple(d -> minimum(x -> x[d], Xs) - r, Val(D)))
     hi   = Space{D, T}(ntuple(d -> maximum(x -> x[d], Xs) + r, Val(D)))
-    bins = _bin_points(positions, is_boundary, pg.meta.N, lo, hi, r)
+    bins = _bin_points(positions, is_boundary, pg.meta.N, lo, hi, r, pg.domain.L_wrap, pg.domain.invL_wrap)
     a, Ωd = _pose_derivatives(piece, T(t))
     F = zero(Space{D, T}); τ = zero(SVector{_nang(Val(D)), T})
     for s in eachindex(Xs)

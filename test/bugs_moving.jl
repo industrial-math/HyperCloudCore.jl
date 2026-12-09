@@ -66,3 +66,21 @@ end
     @test report.mass_residual ≈ State{1, Float64}(h / 2)
     @test pg.core.volumes[i] - volume ≈ share
 end
+
+struct _PeriodicPressureFluid <: HyperbolicPDE{1, 1, Float64} end
+HyperCloudCore.wall_traction(::_PeriodicPressureFluid, moments, wall) = moments[1] * wall.normal
+
+@testset "Uniform pressure on a free body near a periodic seam" begin
+    h = 0.05
+    for a in (0.02, 0.42, 0.80)
+        body = free_body(Tagged(Cuboid((a,), (a + 0.18,)), 3); mass = 1.0, center = (a + 0.09,))
+        geom = GeometricDomain(Cuboid((0.0,), (1.0,); open = true) - body;
+                               mins = (0.0,), maxs = (1.0,), is_periodic = true)
+        pg = ParticleGrid(geom, (h,), ExponentialWeightFunction(1.0, 2.5h), 1)
+        N = pg.meta.N
+        x, isb = pg.core.positions[1:N], pg.core.is_boundary[1:N]
+        moments = fill(SVector(5.0), N)
+        force, _ = body_load(_PeriodicPressureFluid(), pg, body, moments, x, isb, 0.0)
+        @test abs(only(force)) <= 16eps(Float64)
+    end
+end
