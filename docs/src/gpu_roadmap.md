@@ -50,6 +50,13 @@ over devices each part its own, on its device); host-side hooks get the equation
 with one `Adapt.adapt_structure(::KernelTables{AT}, eq)` method that returns its equation with the arrays (and
 `Adapt.adapt_structure(to, eq)` that moves them, for the kernel views); everything else is unchanged.
 
+The operator of a [`MirrorBC`](@ref) reaches its kernels (the ghost fit of the standard pipeline, the block wall's
+reduction and application, also on a split state) in the same form, `kernel_tables(AT, op)`: the operator itself unless
+its package gives it a kernel form, e.g. one whose type says which parts of the operator a wall needs, so the kernels of
+a wall compile only those (HyperCloud's fully diffuse wall carries no specular share). The parameters of a block wall are
+those of the kernel form (`wall_reduction_type(kernel_tables(AT, op), eq)`); the host-side hooks and checks get the
+operator itself, and the form must agree with it on `uses_wall_state`.
+
 ```@docs
 KernelTables
 kernel_tables

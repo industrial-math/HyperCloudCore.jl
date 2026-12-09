@@ -1402,5 +1402,37 @@ using HyperCloudCore: kernel_ir_findings
         gl = [i for i in 1:pg1.meta.N if pg1.core.is_boundary[i] && pg1.core.tags[i] == 1]
         @test all(pt -> parent(pt.ts.wall_params[1])[gl] == parent(ts1.wall_params[1])[gl], devs.parts)
         @test host_state(devs) == collect(view(parent(bs1.data), 1:(4 * bs1.N[])))
+        # the kernels get the operator in its kernel form (`kernel_tables`), on a whole and on a split state; the host-side
+        # hooks the operator itself
+        bch() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumHost(); bounded = false), 2 => MirrorBC(WallSumHost(); bounded = false))
+        pgh = block_pg_1d(60, 2; bc = bch())
+        tsh = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        bsh = BlockState(eq2, pgh)
+        set_block_states!(field2, bsh, pgh)
+        pg2 = block_pg_1d(60, 2; bc = bcw())
+        ts2 = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        bs2 = BlockState(eq2, pg2)
+        set_block_states!(field2, bs2, pg2)
+        partsh = map([1:1, 2:3, 4:4]) do r
+            pgp = block_pg_1d(60, 2; bc = bch())
+            tsp = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64); blocks = r)
+            bsp = BlockState(eq2, pgp; blocks = r)
+            set_block_states!(field2, bsp, pgp)
+            BlockPart(pgp, tsp, bsp)
+        end
+        devsh = BlockDevices(eq2, partsh)
+        for k in 0:2
+            tsh(eq2, pgh, bsh, k * 1e-3, 1e-3); ts2(eq2, pg2, bs2, k * 1e-3, 1e-3); devsh(k * 1e-3, 1e-3)
+        end
+        @test view(parent(bsh.data), 1:(4 * bs2.N[])) == view(parent(bs2.data), 1:(4 * bs2.N[])) && parent(tsh.wall_params[1])[gl] == parent(ts2.wall_params[1])[gl]
+        @test host_state(devsh) == collect(view(parent(bs2.data), 1:(4 * bs2.N[])))
+        # the standard ghost fit: the form returns the wall-point value
+        b0 = [State{2, Float64}(1 + 0.2 * pgw.core.positions[i][1], 2.0) for i in 1:pgw.meta.N]
+        bp = copy(b0); bh = copy(b0)
+        MirrorBC(WallProbe(); bounded = false)(pgw, bp, 1, nothing, eq2, 0.0)
+        MirrorBC(WallProbeHost(); bounded = false)(pgw, bh, 1, nothing, eq2, 0.0)
+        @test bp == bh && bp != b0
+        @test_throws "uses_wall_state" MirrorBC(BadFormOp())(pgw, bh, 1, nothing, eq2, 0.0)
+        @test HyperCloudCore._kernel_op(Array, ReflectOp()) === ReflectOp() && HyperCloudCore._kernel_op(Array, nothing) === nothing
     end
 end

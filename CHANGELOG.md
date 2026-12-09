@@ -10,6 +10,14 @@ changelog.
 
 ## [Unreleased]
 
+### Changed
+
+- The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
+  physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
+  compile only those. Nothing changes for operators without such a form.
+
+## [0.10.1] - 2026-12-08
+
 ### Added
 
 - `kernel_tables(AT, x)` / `KernelTables{AT}`: an opt-in `Adapt` target for the form of an equation that kernels get.
@@ -554,7 +562,8 @@ Tagged later, on 2026-10-13, at the commit of 0.5.1; the date is that of the ver
 - First version, as Meshfree4HypEq: particle grids with cell-list neighbour search, MLS operators,
   Upwind/MUSCL/WENO schemes with limiters, MOOD, explicit RK and IMEX time stepping.
 
-[Unreleased]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.17...v0.10.0
 [0.9.17]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.16...v0.9.17
 [0.9.16]: https://github.com/industrial-math/HyperCloudCore.jl/compare/v0.9.15...v0.9.16

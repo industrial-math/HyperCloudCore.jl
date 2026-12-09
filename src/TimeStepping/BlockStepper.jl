@@ -944,7 +944,7 @@ function _block_bc!(::ExtrapolationBC{Q}, ts::BlockTimeStepper, pg, stage, tag::
 end
 function _block_bc!(bc::MirrorBC{Q, F, B}, ts::BlockTimeStepper, pg, stage, tag::Int, eq, t, N::Int, nb::Int) where {Q, F, B}
     # (an operator without a reduction, applied to every block's mirrored state with `BlockOf(eq, b)`)
-    _launch_ghost_fit_blocks!(pg, stage, stage, tag, _keq(ts, eq), t, Val(Q), _WallOp(bc.op), Val(true), Val(B), 1:nb, ts.ghost_geom;
+    _launch_ghost_fit_blocks!(pg, stage, stage, tag, _keq(ts, eq), t, Val(Q), _WallOp(_kop(ts, bc)), Val(true), Val(B), 1:nb, ts.ghost_geom;
                               block_offset = _block_offset(ts), list = _tag_list!(ts, pg, tag))
     return nothing
 end
@@ -979,15 +979,18 @@ function _launch_wall_apply!(ts::BlockTimeStepper{D, W, T}, bc::MirrorBC, pg, st
     gm = _wall_motion(pg, _first_tag(tag), t)
     c  = pg.core
     foreach_block(_block_wall_apply_body!, get_backend(), N, 1:nb,
-        (PerBlock(stage), PerBlock(ts.ghost_scratch), params, bc.op, _keq(ts, eq), PerBlockIndex(), S_all, N, num_blocks(ts.pde), c.positions,
+        (PerBlock(stage), PerBlock(ts.ghost_scratch), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S_all, N, num_blocks(ts.pde), c.positions,
          c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag)); block_offset = _block_offset(ts),
         list = _tag_list!(ts, pg, tag))
     return nothing
 end
 # The wall parameter array of a tag (a `Growable` of `wall_reduction_type`, on the stepper's storage), made on first use
 _wall_params!(ts::BlockTimeStepper, bc::MirrorBC, tag::Int, eq) = get!(ts.wall_params, tag) do
-    Growable{wall_reduction_type(bc.op, eq)}(typeof(parent(ts.ghost_scratch)).name.wrapper)
+    Growable{wall_reduction_type(_kop(ts, bc), eq)}(typeof(parent(ts.ghost_scratch)).name.wrapper)
 end
+# The operator of a wall condition in the form for the stepper's kernels (`_kernel_op`; the parameters of its reduction
+# are those of this form)
+_kop(ts::BlockTimeStepper, bc::MirrorBC) = _kernel_op(typeof(parent(ts.ghost_scratch)).name.wrapper, bc.op)
 # Whether a condition runs in the pipeline's wall passes (a `MirrorBC` whose operator reduces over the blocks)
 _is_block_wall(bc, eq) = bc isa MirrorBC && bc.op !== nothing && wall_reduction_type(bc.op, eq) !== nothing
 
@@ -1277,7 +1280,7 @@ function _parts_mirror!(ex, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
         gm = _wall_motion(pt.pg, _first_tag(tag), t)
         c  = pt.pg.core
         foreach_listed(_block_wall_reduce_body!, get_backend(), _tag_list!(pt.ts, pt.pg, tag)...,
-            (params, bc.op, _keq(pt.ts, eq), rows, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
+            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), rows, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
              _body_tag(tag), rows_w))
         _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, rows)
     end

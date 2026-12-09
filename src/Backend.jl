@@ -108,7 +108,8 @@ struct KernelTables{AT} end
 `x` (an equation, a block source term) in its form for the kernels of a stepper with arrays of type `AT`
 (`adapt(KernelTables{AT}(), x)`, see [`KernelTables`](@ref)): `x` itself unless its package gives it tables. The
 `BlockTimeStepper` builds the form of its equation and of its sources once, on its storage, and hands it to its kernels;
-the host-side hooks get the equation itself. Host-only.
+the host-side hooks get the equation itself. The operator of a `MirrorBC` reaches its kernels in this form too (a kernel
+form whose type says which parts of the operator a wall needs, so the wall's kernels compile only those). Host-only.
 """
 kernel_tables(::Type{AT}, x) where {AT} = adapt(KernelTables{AT}(), x)
 
