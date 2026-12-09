@@ -84,29 +84,33 @@ struct MOODEvent{M, T}
     rejected::NTuple{M, Bool}
     los::NTuple{M, T}                # the bounds of every rejected component (zero for the others)
     his::NTuple{M, T}
+    thresholds::NTuple{M, T}
 end
 @inline _new_event(::Nothing, ::State) = nothing
 @inline _new_event(rec, ::State{M, T}) where {M, T} =
     MOODEvent{M, T}(0x0000, Int32(0), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), ntuple(_ -> false, Val(M)),
-                    ntuple(_ -> zero(T), Val(M)), ntuple(_ -> zero(T), Val(M)))
+                    ntuple(_ -> zero(T), Val(M)), ntuple(_ -> zero(T), Val(M)), ntuple(_ -> zero(T), Val(M)))
 
 # Component `m` is rejected for the reasons `bits`. The worst one is kept: the largest v / (hi − lo), compared without
 # the division (a range of zero is the largest).
 @inline _note(::Nothing, m, bits, v, lo, hi, scale, tol, thr) = nothing
 @inline function _note(ev::MOODEvent{M, T}, m::Int, bits::UInt16, v::T, lo::T, hi::T, scale::T, tol::T, thr::T) where {M, T}
-    old, olo, ohi = ev.rejected, ev.los, ev.his
-    rejected = ntuple(j -> (j == m) | old[j], Val(M))
-    los = ntuple(j -> j == m ? lo : olo[j], Val(M))
-    his = ntuple(j -> j == m ? hi : ohi[j], Val(M))
+    old, olo, ohi, othr = ev.rejected, ev.los, ev.his, ev.thresholds
+    rejected = ntuple(@inline(j -> (j == m) | old[j]), Val(M))
+    los = ntuple(@inline(j -> j == m ? lo : olo[j]), Val(M))
+    his = ntuple(@inline(j -> j == m ? hi : ohi[j]), Val(M))
+    thresholds = ntuple(@inline(j -> j == m ? thr : othr[j]), Val(M))
     if ev.component == 0 || v * (ev.hi - ev.lo) > ev.violation * (hi - lo)
-        return MOODEvent{M, T}(ev.reasons | bits, Int32(m), v, lo, hi, scale, tol, thr, rejected, los, his)
+        return MOODEvent{M, T}(ev.reasons | bits, Int32(m), v, lo, hi, scale, tol, thr, rejected, los, his, thresholds)
     end
-    return MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, rejected, los, his)
+    return MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance,
+                          ev.threshold, rejected, los, his, thresholds)
 end
 # A reason that belongs to no component
 @inline _note_reason(::Nothing, bits) = nothing
 @inline _note_reason(ev::MOODEvent{M, T}, bits::UInt16) where {M, T} =
-    MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, ev.rejected, ev.los, ev.his)
+    MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance,
+                    ev.threshold, ev.rejected, ev.los, ev.his, ev.thresholds)
 
 """
     MOODDiagnostics{T}
@@ -279,7 +283,7 @@ end
                 for j in 1:M
                     ev.rejected[j] || continue
                     tj = _transport_violation(rec.implicit, rec.coefficient, p, j, cand, ev.los[j], ev.his[j])
-                    bits |= tj > ev.threshold ? MOOD_TRANSPORT : MOOD_RELAXATION
+                    bits |= tj > ev.thresholds[j] ? MOOD_TRANSPORT : MOOD_RELAXATION
                 end
             end
             rng = ev.hi - ev.lo

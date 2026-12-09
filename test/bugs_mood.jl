@@ -25,3 +25,32 @@ end
         end
     end
 end
+
+function nad_implicit_fields(criterion, prev, cand, increment; eq = nothing)
+    c = HyperCloudCore
+    dx = 0.125
+    geom = get_rectangular_domain(Float64, (-1,), (1,); is_periodic = true)
+    pg = ParticleGrid(geom, (dx,), ExponentialWeightFunction(1.0, 2.5dx), 2)
+    N = pg.meta.N
+    g = CentralDivergence(Float64, 1, 2, 2)
+    d = MOODDiagnostics{Float64}(Array, 2)
+    work = c.MOODWork(Array; diagnostics = d)
+    c.update_size!(work, N)
+    fill!(pg.core.particle_orders, 2)
+    U = fill(prev, N)
+    candidates = copy(U)
+    candidates[1] = cand
+    parts = ((c.Growable(fill(increment, N)),), (1.0,))
+    c.detect_and_drop!(MOOD(EPD1(), criterion; diagnostics = true), work, g, pg, U, candidates, true; eq, parts)
+    return mood_diagnostic_fields(d)
+end
+
+@testset "MOOD transport reasons use each component's threshold" begin
+    S = State{2, Float64}
+    f = nad_implicit_fields(MOODNAD(0.0; epsilon = 0), S(1e9, 1), S(1e9 + 1e-4, 2), S(1e-4, 1 - 1e-8))
+    reasons = mood_reason_names(f.reasons[1])
+    @test f.component[1] == 1
+    @test f.transport[1] == 0
+    @test :relaxation in reasons
+    @test :transport in reasons
+end
