@@ -2,8 +2,8 @@
 # MEMORY BUDGET
 #
 # Every growable buffer of a run (grid, time stepper, interpolator) is either *per particle* (length ≥ N)
-# or *per neighbour slot* (length ≥ the slot capacity of the neighbour lists, see `_slot_capacity`), and
-# the only arrays that are neither are the cell list of the bins. `memory_estimate` therefore prices a run
+# or *per neighbour slot* (length ≥ the slot capacity of the neighbour lists, see `_slot_capacity`), or
+# has a fixed size such as the block stepper's per-block scratch. `memory_estimate` therefore prices a run
 # from the element types of those buffers alone, without allocating anything, and `reserve!` sizes them
 # once, to the largest particle capacity that fits a byte limit, and freezes them: a later
 # `ensure_capacity!` beyond the reserved capacity throws a `CapacityError` instead of reallocating. A
@@ -18,11 +18,13 @@ export memory_estimate, reserve!, slots_per_particle
 
 # --- the growable buffers of each object ---------------------------------------------------------
 # `particle_buffers(x, moving)` and `slot_buffers(x)` list the `Growable`s of `x`; `fixed_arrays(x)` the
-# arrays that depend on neither count. Host-only state (the reordering permutations) is left out, and so
+# arrays that depend on neither count; `fixed_buffers(x)` gives any such growables and their required lengths.
+# Host-only state (the reordering permutations) is left out, and so
 # is `neighbor.ranges`, which holds N + 1 entries and is handled on its own.
 particle_buffers(::Any, ::Bool) = ()
 slot_buffers(::Any) = ()
 fixed_arrays(::Any) = ()
+fixed_buffers(::Any) = ()
 
 particle_buffers(pg::ParticleGrid, ::Bool) = (
     pg.rhos, pg.curvatures,
@@ -115,6 +117,7 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
 slot_buffers(ts::BlockTimeStepper) = map(g -> _Blocked(g, _launch_width(ts, length(ts.blocks))), slot_buffers(ts.stages))
+fixed_buffers(ts::BlockTimeStepper) = ((ts.u2_ranges, length(ts.blocks)),)
 particle_buffers(bs::BlockState, ::Bool) = (_Blocked(bs.data, bs.nb), _Blocked(bs.cfl, bs.nb))
 
 _array_bytes(a::AbstractArray) = length(a) * sizeof(eltype(a))
@@ -150,8 +153,8 @@ allocated):
 
     bytes = particles * per_particle + slots * per_slot + fixed
 
-`fixed` is the cell list of the bins, which depends on the domain and the interaction radius only. The
-moving-grid position buffers of a time stepper count when the grid has a mover. Returns
+`fixed` includes the cell list of the bins and the block stepper's per-block scratch. The moving-grid
+position buffers of a time stepper count when the grid has a mover. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots)`.
 """
 function memory_estimate(pg::ParticleGrid, objs...; particles::Int = pg.meta.N, slots::Int = _slots_needed(pg))
@@ -162,6 +165,9 @@ function memory_estimate(pg::ParticleGrid, objs...; particles::Int = pg.meta.N, 
     per_particle = sum(_element_bytes, Iterators.flatten(particle_buffers(o, moving) for o in all); init = 0) + ranges
     per_slot     = sum(_element_bytes, Iterators.flatten(slot_buffers(o) for o in all); init = 0)
     fixed        = sum(_array_bytes, Iterators.flatten(fixed_arrays(o) for o in all); init = 0) + ranges
+    for o in all, (g, n) in fixed_buffers(o)
+        fixed += n * _element_bytes(g)
+    end
     bytes = particles * per_particle + slots * per_slot + fixed
     return (; bytes, per_particle, per_slot, fixed, particles, slots)
 end
@@ -214,6 +220,9 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
     for o in (pg, objs...)
         foreach(b -> _reserve!(b, particles), particle_buffers(o, moving))
         foreach(b -> _reserve!(b, slots), slot_buffers(o))
+        for (g, n) in fixed_buffers(o)
+            _reserve!(g, n)
+        end
     end
     # Every buffer now has exactly the reserved length, so the estimate is what they occupy.
     return (; particles, slots, bytes = memory_estimate(pg, objs...; particles, slots).bytes, limit = Int(limit))
