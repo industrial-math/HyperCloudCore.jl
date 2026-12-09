@@ -69,3 +69,22 @@ HyperCloudCore.is_admissible(::_EntropyTestEq, U::State) = all(isfinite, U)
         @test :transport ∉ reasons
     end
 end
+
+@testset "MOODk records the wall tolerance only when used" begin
+    c = HyperCloudCore
+    bc = Dict{Int, AbstractBoundaryCondition}(1 => FixedDirichlet(), 2 => FixedDirichlet())
+    geom = get_rectangular_domain(Float64, (-1,), (1,); bc_map = bc)
+    pg = ParticleGrid(geom, (0.125,), ExponentialWeightFunction(1.0, 0.3125), 1)
+    g = CentralDivergence(Float64, 1, 1, 2)
+    p = findfirst(i -> !pg.core.is_boundary[i] && c._has_boundary_neighbour(pg, pg.neighbor.ranges[i]), 1:pg.meta.N)
+    S = State{1, Float64}
+    U = [S(2 + x[1]) for x in pg.core.positions]
+    cand = S(4)
+    crit = MOODk(0.0; rough = 1e6, ratio = -1, relative_wall = 0.02)
+    flagged, ev = c._criterion_check(MOOD(crit), g, p, U[p], pg.neighbor.ranges[p], cand, pg, U,
+                                     nothing, nothing, c._new_event(true, cand))
+    reasons = mood_reason_names(ev.reasons)
+    @test flagged
+    @test :smooth in reasons
+    @test :at_boundary ∉ reasons
+end

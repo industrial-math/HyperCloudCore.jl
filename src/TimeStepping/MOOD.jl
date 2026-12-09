@@ -681,7 +681,7 @@ end
         # 2. a smooth extremum
         extremum[mm] && continue
         bits = MOOD_DMP | (rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) | (τ <= zero(T) ? MOOD_NO_TOLERANCE : 0x0000) |
-               (at_wall ? MOOD_AT_BOUNDARY : 0x0000) | _extremum_bits(c.ratio, Lmin[mm], Lmax[mm])
+               ((rough[mm] && at_wall) ? MOOD_AT_BOUNDARY : 0x0000) | _extremum_bits(c.ratio, Lmin[mm], Lmax[mm])
         ev = _note(ev, mm, bits, v[mm], minU[mm], maxU[mm], S, τ, thr)
         ev === nothing && return true, nothing
         flagged = true
