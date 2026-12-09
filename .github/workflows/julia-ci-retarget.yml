@@ -1,0 +1,36 @@
+name: CI (retarget)
+
+# Runs CI (julia-ci.yml) for a pull request that is retargeted to the default branch, such as a stacked pull request
+# whose base landed: CI only runs for pull requests into the default branch, and GitHub sends no event but "edited"
+# then. It is a workflow of its own because "edited" also comes for every change of the title or description (such as
+# ticking a box), and a run of CI for it, even a skipped one, would replace CI's checks in the pull request.
+on:
+  pull_request:
+    branches: ["main"]
+    types: [edited]
+
+permissions:
+  actions: write         # julia-actions/cache removes outdated caches
+  contents: write        # deploydocs pushes to gh-pages
+  statuses: write
+  pull-requests: read
+
+jobs:
+  # the same job name as in julia-ci.yml, so that the checks get the names that branch protection requires
+  ci:
+    # only a change of the base branch, never one of the title or description
+    if: github.event.changes.base != null
+    concurrency:
+      # CI's group: a later push cancels this run, and this run cancels an earlier one
+      group: CI-${{ github.ref }}
+      cancel-in-progress: true
+    # keep secrets and with in step with julia-ci.yml
+    uses: industrial-math/.github/.github/workflows/julia-ci.yml@main
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+    # with:
+    #   julia-versions: '["1.10", "1.12", "1"]'   # the Julia versions to test (default ["1.12", "1"])
+    #   os: '["ubuntu-latest", "macos-latest"]'   # the runners to test on (default ["ubuntu-latest"])
+    #   xvfb: true                                 # tests and docs need a display (GLMakie)
+    #   docs: false                                # no Documenter docs
+    #   aisignoff-report: false                    # no AI signoff report in the docs
