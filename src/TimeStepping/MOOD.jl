@@ -460,9 +460,10 @@ end
 # stencil and comparable magnitudes among the nearest neighbours; a negative `ratio` switches the test off), and the
 # reason bits of a component that is none
 @inline _smooth_extrema(ratio::T, Lmin, Lmax, minAbs, maxAbs) where {T} =
-    (ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= ratio .* maxAbs)
+    (ratio >= zero(T)) .& ((Lmin .> zero(T)) .| (Lmax .< zero(T))) .& (minAbs .>= ratio .* maxAbs)
 @inline _extremum_bits(ratio, Lmin_m, Lmax_m) =
-    ratio < zero(ratio) ? MOOD_EXTREMUM_OFF : Lmin_m * Lmax_m > zero(Lmin_m) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN
+    ratio < zero(ratio) ? MOOD_EXTREMUM_OFF :
+    (Lmin_m > zero(Lmin_m) || Lmax_m < zero(Lmax_m)) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN
 # The violation of every component of the candidate `newRho` against the extrema of the stencil, `max(U* − max, min − U*, 0)`
 @inline _violations(newRho::State{M, T}, minU, maxU) where {M, T} =
     ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))

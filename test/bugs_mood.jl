@@ -10,3 +10,18 @@
     @test isempty(mood_flags(ts))
     @test mood_inadmissible(ts) == 0
 end
+
+@testset "MOODu3 and MOODk keep smooth extrema at small scales" begin
+    for (T, small) in ((Float32, 1f-24), (Float64, 1e-170))
+        pg = make_pg_1d(16; T)
+        p = findfirst(x -> iszero(x[1]), pg.core.positions)
+        g = CentralDivergence(T, 1, 1, 2)
+        for scale in (one(T), small)
+            U = [State{1, T}(scale * (1 + x[1]^2)) for x in pg.core.positions]
+            cand = State{1, T}(T(1.25) * scale)
+            for crit in (MOODu3(zero(T)), MOODk(zero(T)))
+                @test !MOOD(crit)(g, p, U[p], pg.neighbor.ranges[p], cand, pg, U)
+            end
+        end
+    end
+end
