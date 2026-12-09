@@ -385,6 +385,15 @@ function _adapt_events!(pg::ParticleGrid{D, M, T}, hg::ParticleGrid{D, M, T}, ad
     end
     dropped = length(escaped) - held
     mass0   = mass_before - lost
+    # The pre-check saw the old cloud: a particle that leaves in round one may have blocked a midpoint.
+    # Its neighbours must be reconsidered on the host even if the kernel did not flag them.
+    if !isempty(gone)
+        for i in gone, k in hg.neighbor.ranges[i]
+            push!(cand, hg.neighbor.indices[k])
+        end
+        sort!(unique!(cand))
+        on_host || (@_adapt_time :host_lists hg _ensure_lists!(hg, cand))
+    end
     # The seeds in the gaps next to the boundary, added with the first round as well
     seed_pos, seed_pairs = @_adapt_time :seeds hg _seed_candidates(hg, ad, max_order, cand, gone)
     n_seeds = length(seed_pos)
@@ -1065,7 +1074,7 @@ function _detect_events(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ma
                 half_d = nb.distances[k] / 2
                 empty  = true
                 for k2 in nb.ranges[i]                    # (as the pre-check: from the stored distance vectors)
-                    if sum(abs2, nb.distances[k2] - half_d) < clear_sq
+                    if sum(abs2, nb.distances[k2] - half_d) < clear_sq && !(nb.indices[k2] in dead)
                         empty = false; break
                     end
                 end

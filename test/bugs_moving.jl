@@ -16,3 +16,28 @@
         @test body_state(body, t).velocity == Space{1, T}(7dt)
     end
 end
+
+@testset "An escaping particle cannot block an inflow seed" begin
+    h = 0.1
+    bc = Dict{Int, AbstractBoundaryCondition}(1 => OutflowBC(), 2 => OutflowBC())
+    geom = get_rectangular_domain(Float64, (0.0,), (1.0,); bc_map = bc)
+    pg = ParticleGrid(geom, (h,), ExponentialWeightFunction(1.0, 3.5h), 1; mover = LagrangianMover())
+    for i in 1:pg.meta.N
+        pg.rhos[i] = State{1, Float64}(1.0)
+        pg.core.is_boundary[i] && continue
+        x = pg.core.positions[i][1]
+        pg.core.positions[i] = Space{1, Float64}(iszero(x) ? -0.002 : x + 0.12 * (1 - x) / 0.9)
+    end
+    pg.neighbor(pg)
+    extra = fill(State{1, Float64}(2.0), pg.meta.N)
+    mass_before = interior_mass(pg)
+    ad = ParticleAdaptivity(Float64; max_gap = 2.5, min_gap = 0, max_rounds = 1)
+    report = adapt_particles!(pg, ad, 2; states = (extra,))
+    @test report.escaped == report.seeded == 1
+    @test report.seeded_content ≈ State{1, Float64}(h)
+    @test interior_mass(pg) ≈ mass_before - report.escaped_content + report.seeded_content
+    i = pg.meta.N
+    @test pg.core.positions[i] ≈ Space{1, Float64}(0.06)
+    @test !pg.core.is_boundary[i] && pg.core.tags[i] == 0 && pg.core.particle_orders[i] == 2
+    @test extra[i] == State{1, Float64}(2.0)
+end
