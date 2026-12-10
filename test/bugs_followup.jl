@@ -188,3 +188,18 @@ end
     r = adapt_particles!(pg, ad, 2)
     @test (r.escaped, r.seeded) == (1, 1) && pg.meta.N == est.particles
 end
+
+@testset "The stress fit of a free body bins only the particles near it, across a periodic seam" begin
+    # The fix of the periodic seam binned every interior particle of a periodic cloud for every body and step (1.27 MB
+    # and 0.6 ms per load on 25 555 particles instead of 17 kB and 0.03 ms); the box around the body is now filtered
+    # with its periodic images
+    pg = ParticleGrid(get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); is_periodic = true), (0.02, 0.02), ExponentialWeightFunction(1.0, 0.05), 1)
+    N = pg.meta.N
+    pos, isb = pg.core.positions[1:N], pg.core.is_boundary[1:N]
+    L, Li = pg.domain.L_wrap, pg.domain.invL_wrap
+    binned(lo, hi) = sort!(reduce(vcat, values(HyperCloudCore._bin_points(pos, isb, N, SVector(lo...), SVector(hi...), 0.05, L, Li).cells); init = Int[]))
+    near(lo, hi) = [i for i in 1:N if !isb[i] && all(d -> HyperCloudCore._in_box(pos[i][d], lo[d], hi[d], 1, L[d], Li[d]), 1:2)]
+    @test binned((0.4, 0.4), (0.6, 0.6)) == near((0.4, 0.4), (0.6, 0.6)) && length(binned((0.4, 0.4), (0.6, 0.6))) < N ÷ 10
+    seam = binned((-0.1, 0.4), (0.1, 0.6))                    # across the seam at x = 0: the particles on both sides
+    @test any(i -> pos[i][1] > 0.85, seam) && any(i -> pos[i][1] < 0.15, seam) && length(seam) < N ÷ 10
+end
