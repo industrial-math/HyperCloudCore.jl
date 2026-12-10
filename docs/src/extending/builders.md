@@ -73,7 +73,7 @@ The `context::Dict{Symbol, Any}` carries everything that is already built:
 
 Put a pre-built domain in `:Grid_domain`. For compatibility the domain builder uses the first domain
 object in dictionary iteration order and warns if it comes from another key or if several keys hold
-domain objects.
+domain objects. Each set of domain keys warns once.
 
 For `:spherical`, give exactly one finite minimum and maximum per spatial dimension, with positive
 finite extents. In 1-D, scalar bounds are also accepted. Built-in limiters that use `:Limiter_mode`

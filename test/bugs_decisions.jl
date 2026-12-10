@@ -115,10 +115,24 @@ end
     right = get_rectangular_domain(Float64, (0.0,), (2.0,))
     @test (@test_logs build_domain(Dict(:domain => left), ctx)) === left
     legacy = Dict{Symbol, Any}(:domain => :rectangular, :unknown => right)
-    @test (@test_logs (:warn, r"Using :Grid_unknown.*:Grid_domain") build_domain(legacy, ctx)) === right
+    @test (@test_logs (:warn, r"Using :Grid_unknown.*:Grid_domain") begin
+        build_domain(legacy, ctx)
+        build_domain(legacy, ctx)
+    end) === right
 
     both = Dict(:domain => left, :unknown => right)
     key = first(keys(both))
     warning = Regex("(?=.*:Grid_domain)(?=.*:Grid_unknown).*Using :Grid_$key")
-    @test (@test_logs (:warn, warning) build_domain(both, ctx)) === both[key]
+    @test (@test_logs (:warn, warning) begin
+        build_domain(both, ctx)
+        build_domain(both, ctx)
+    end) === both[key]
+
+    another_legacy = Dict(:other => left)
+    @test_logs (:warn, r"Using :Grid_unknown") (:warn, r"Using :Grid_other") begin
+        build_domain(legacy, ctx)
+        build_domain(another_legacy, ctx)
+        build_domain(legacy, ctx)
+        build_domain(another_legacy, ctx)
+    end
 end

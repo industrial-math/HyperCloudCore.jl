@@ -67,6 +67,7 @@ All read `:periodic` (`Bool` or `NTuple{D, Bool}`, default `false`) and the boun
 (`:bc`, see [`parse_bc`](@ref)). Pass a pre-built [`GeometricDomain`](@ref) as `:domain`. For compatibility,
 the first `GeometricDomain` in dictionary iteration order takes precedence over a selector. A warning
 identifies the selected key when it is outside `:Grid_domain` or when several keys hold a domain.
+The warning is limited to one per set of domain keys.
 """
 function build_domain end
 
@@ -77,9 +78,11 @@ function build_domain(domain_conf::Dict, context::Dict)
         key = first(domain_keys)
         if length(domain_keys) > 1
             names = join((repr(Symbol("Grid_", k)) for k in domain_keys), ", ")
-            @warn "Multiple Grid keys hold a GeometricDomain ($names). Using $(repr(Symbol("Grid_", key)))."
+            id = (:hypercloud_grid_domain, Tuple(sort(domain_keys; by = string)))
+            @warn "Multiple Grid keys hold a GeometricDomain ($names). Using $(repr(Symbol("Grid_", key)))." maxlog=1 _id=id
         elseif key !== :domain
-            @warn "Using $(repr(Symbol("Grid_", key))) for the GeometricDomain. Use :Grid_domain to pass a pre-built domain."
+            id = (:hypercloud_grid_domain, (key,))
+            @warn "Using $(repr(Symbol("Grid_", key))) for the GeometricDomain. Use :Grid_domain to pass a pre-built domain." maxlog=1 _id=id
         end
         return domain_conf[key]
     end
