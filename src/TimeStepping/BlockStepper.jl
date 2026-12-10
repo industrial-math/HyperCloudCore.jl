@@ -1062,7 +1062,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
             _flux_listed!(backend, N, blocks, plain, off, lists.plain_interior, split)
             _flux_listed!(backend, N, blocks, near, off, lists.near, split)
             pair = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), PerSlot(walls, N), interp, pg,
-                    stages.work.dirty, full, Val(:all), zero(State{W, T}), (parent(stages.Y_stages[i]), table, N, nb))
+                    stages.work.dirty, full, Val(:all), zero(State{W, T}))
             _wall_block_paths(_wall_pair_body!, backend, interp, N, blocks, pair, Val(9), off, lists.layer)
         else
             split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
@@ -1074,8 +1074,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
     if walls isa WallFaces
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
         # (the emission pass over the layer and all blocks in one launch: it has no scratch per launch slot)
-        args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}),
-                (parent(stages.Y_stages[i]), table, N, nb))
+        args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
         _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
     end
     return nothing
@@ -1410,8 +1409,6 @@ end
 # (a block: its residual into the launch slot's array, gathered per species after the launch, the flux pass's first and the
 # wall pairs' added; what the particle sends is the same for every block and stored by one of them)
 @inline _wall_resid_zero(w::WallFaces, eq::BlockOf) = zero(eltype(w.slot))
-# (the pairs of a layer particle whose half fluxes are taken anew, `_ghost_halves`: over all its blocks, with the equation of the blocks)
-@inline _ctx_eq(eq::BlockOf) = eq.eq
 @inline _wall_store!(b::_BandFaces, eq::BlockOf, i, r) = (@inbounds b.w.slot[i] = r; nothing)
 @inline function _wall_pair_store!(w::WallFaces, eq::BlockOf, p, r, out)
     @inbounds w.slot[p] += r

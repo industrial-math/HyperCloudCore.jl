@@ -60,7 +60,8 @@ slot_buffers(m::MUSCL) = (m.dweights, (_moment_active(m) ? (m.mweights,) : ())..
 # vectors per slot. The factors that every stage's right-hand side holds are made by `_prepare_budget!` of the stepper;
 # the residuals of a launch's blocks are the block stepper's (`_Blocked`).
 particle_buffers(w::WallFaces, ::Bool) = (w.role, w.wghost, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
-slot_buffers(w::WallFaces) = (w.rev,)
+# (with moving walls also the half fluxes and local faces per slot of the pairs that have another frame, `_wall_slot_halves!`)
+slot_buffers(w::WallFaces) = (w.rev, (_wall_has_slot_halves(w) ? (w.ghalf, w.gloc) : ())...)
 _wall_budget!(::Any, K_stages) = nothing
 _wall_budget!(w::WallFaces, K_stages) = foreach(i -> _wall_applied!(w, UInt(i), 0), eachindex(K_stages))
 

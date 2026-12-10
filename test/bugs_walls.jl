@@ -67,7 +67,7 @@
                     j = pg.neighbor.indices[k]; tag = pg.core.tags[j]
                     (pg.core.is_boundary[j] && tag in (7, 8)) || continue
                     push!(tags, tag)
-                    λ = only(HyperCloudCore._pair_closure(wf, pg, i, j, tag, d[k], d[k], eq2, pg.rhos)[1])
+                    λ = only(HyperCloudCore._pair_closure(wf, pg, i, j, k, tag, d[k], d[k])[1])
                     λh = only(HyperCloudCore._wall_pair_ghost(RusanovFlux(), eq2, EmitFace(), pg.rhos[i], d[k], d[k], nothing,
                                                               vel(tag, pg.core.positions[j]), pg.core.normals[j])[2])
                     miss = max(miss, abs(λ - λh) / (1 + abs(λh)))
