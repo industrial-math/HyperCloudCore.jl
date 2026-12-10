@@ -76,9 +76,10 @@ object in dictionary iteration order and warns if it comes from another key or i
 domain objects.
 
 For `:spherical`, give exactly one finite minimum and maximum per spatial dimension, with positive
-finite extents. Built-in limiters accept only `:hard` and `:soft` for `:Limiter_mode`. For built-in
-grid movers use `:Grid_mover_alpha` only with `:scaled_lagrangian` and `:Grid_mover_amplitude` only
-with `:sinusoidal`. Custom `Val` builder methods can read their own options.
+finite extents. In 1-D, scalar bounds are also accepted. Built-in limiters that use `:Limiter_mode`
+accept `:hard` and `:soft`. `:Limiter_name => :none` ignores the mode. Built-in grid movers can share
+configuration keys. `:scaled_lagrangian` reads `:Grid_mover_alpha` and `:sinusoidal` reads
+`:Grid_mover_amplitude`. Custom `Val` builder methods can read their own options.
 
 ## Parameter conversion
 

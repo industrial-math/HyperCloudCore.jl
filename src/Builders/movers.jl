@@ -13,7 +13,8 @@
 | `:sinusoidal` | [`PrescribedMover`](@ref) with [`SinusoidalVelocity`](@ref) | `:mover_amplitude` (needs `context[:Domain]`) |
 
 The `:sinusoidal` velocity, ``w_d(x) = A \\sin(2\\pi (x_d - \\mathrm{min}_d) / L_d)``, is periodic on the domain.
-Each built-in mover accepts only its listed `:mover_*` keys, whose values must be finite real numbers.
+The listed `:mover_*` keys can be shared across built-in movers. The selected mover reads its listed
+parameters, which must be finite real numbers.
 Custom movers dispatched on `Val` accept their own keys. Called by [`build_particle_grid`](@ref).
 """
 function build_mover end
@@ -28,15 +29,16 @@ _unknown_mover(name) =
     throw(ArgumentError(":Grid_mover must be :none, :lagrangian, :scaled_lagrangian, :sinusoidal or a registered mover Symbol, got $(repr(name))"))
 build_mover(::Val{name}, conf::Dict, context::Dict) where {name} = _unknown_mover(name)
 
-function _check_mover_keys(conf, name, accepted = nothing)
+function _check_mover_keys(conf)
     for (key, value) in conf
         # A legacy domain object can be stored under any Grid key.
-        value isa GeometricDomain && key !== accepted && continue
+        value isa GeometricDomain && continue
         # Reserve mover_* and catch a repeated e in the selector or parameter prefix.
-        (key === :mover || key === accepted || !occursin(r"^move+r(?:_|$)", string(key))) && continue
-        options = accepted === nothing ? "no mover parameters" : "only $(repr(Symbol("Grid_", accepted)))"
-        throw(ArgumentError("Unsupported $(repr(Symbol("Grid_", key))) for :Grid_mover = $(repr(name)). " *
-                            "Use :Grid_mover to select the mover. This mover accepts $options."))
+        key in (:mover, :mover_alpha, :mover_amplitude) && continue
+        occursin(r"^move+r(?:_|$)", string(key)) || continue
+        throw(ArgumentError("Unsupported $(repr(Symbol("Grid_", key))). " *
+                            "Use :Grid_mover to select a mover, :Grid_mover_alpha for :scaled_lagrangian, " *
+                            "or :Grid_mover_amplitude for :sinusoidal."))
     end
     return nothing
 end
@@ -49,16 +51,16 @@ function _mover_parameter(conf, key, T)
 end
 
 function build_mover(::Val{:none}, conf::Dict, context::Dict)
-    _check_mover_keys(conf, :none)
+    _check_mover_keys(conf)
     return NoGridMover()
 end
 function build_mover(::Val{:lagrangian}, conf::Dict, context::Dict)
-    _check_mover_keys(conf, :lagrangian)
+    _check_mover_keys(conf)
     return LagrangianMover()
 end
 
 function build_mover(::Val{:scaled_lagrangian}, conf::Dict, context::Dict)
-    _check_mover_keys(conf, :scaled_lagrangian, :mover_alpha)
+    _check_mover_keys(conf)
     return ScaledLagrangianMover(_mover_parameter(conf, :mover_alpha, real_type(context)))
 end
 
@@ -79,7 +81,7 @@ end
 end
 
 function build_mover(::Val{:sinusoidal}, conf::Dict, context::Dict)
-    _check_mover_keys(conf, :sinusoidal, :mover_amplitude)
+    _check_mover_keys(conf)
     T    = real_type(context)
     A    = _mover_parameter(conf, :mover_amplitude, T)
     D    = context[:D]::Int

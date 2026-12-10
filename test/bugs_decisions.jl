@@ -87,11 +87,13 @@ HyperCloudCore.build_domain(::Val{:decisions_domain}, conf::Dict, ctx::Dict) = c
         @test build_limiter(Dict(:name => limiter, :mode => :soft), ctx) isa AbstractSlopeLimiter
     end
     @test_throws ArgumentError build_limiter(Dict(:name => :BJ, :mode => "hard"), ctx)
+    @test build_limiter(Dict(:name => :none, :mode => :none), ctx) isa NoLimiter
     @test build_limiter(Dict(:name => :decisions_limiter, :custom_mode => :hard), ctx) isa MinmodLimiter
 
     @test_throws ArgumentError build_mover(Dict(:moveer => :lagrangian), ctx)
     @test_throws ArgumentError build_mover(Dict(:mover => :lagrangain), ctx)
-    @test_throws ArgumentError build_mover(Dict(:mover => :none, :mover_amplitude => 0.1), ctx)
+    @test build_mover(Dict(:mover => :none, :mover_amplitude => 0.1), ctx) isa NoGridMover
+    @test build_mover(Dict(:mover => :lagrangian, :mover_alpha => 0.5), ctx) isa LagrangianMover
     @test_throws ArgumentError build_mover(Dict(:mover => :scaled_lagrangian, :mover_alpah => 0.5), ctx)
     @test_throws ArgumentError build_mover(Dict(:mover => :scaled_lagrangian, :mover_alpha => NaN), ctx)
     @test build_mover(Dict(:mover => :decisions_mover, :mover_factor => 0.5), ctx).alpha == 0.5
@@ -102,6 +104,8 @@ HyperCloudCore.build_domain(::Val{:decisions_domain}, conf::Dict, ctx::Dict) = c
     end
     sphere = build_domain(Dict(:domain => :spherical, :mins => [-1.0], :maxs => (1.0,)), ctx)
     @test sphere.maxs == SVector(1.0)
+    scalar_sphere = build_domain(Dict(:domain => :spherical, :mins => -1.0, :maxs => 1.0), ctx)
+    @test scalar_sphere.mins == SVector(-1.0) && scalar_sphere.maxs == SVector(1.0)
     @test build_domain(Dict(:domain => :decisions_domain, :custom_range => 0:3), ctx) === 0:3
 end
 

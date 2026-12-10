@@ -56,7 +56,7 @@ end
 - `:rectangular`: [`get_rectangular_domain`](@ref) on the box `:mins`, `:maxs`;
 - `:spherical`: [`get_spherical_domain`](@ref) with the midpoint of the box as centre and half its first
   extent as radius. Both bounds need exactly `context[:D]` finite real coordinates, with each maximum
-  strictly above its minimum;
+  strictly above its minimum. In 1-D, a bound can be a scalar;
 - `:shape`: the [`AbstractShape`](@ref) in `:shape` (an instance, or a string of Julia code that evaluates to
   one, in which `T` is the run's float type: `"Ball((T(0), T(0)), T(0.5))"` works for Float32 and Float64), with
   `:mins`/`:maxs` where the shape is unbounded (optional otherwise; several statements separated by `;` work, and
@@ -179,6 +179,7 @@ end
 
 function _spherical_bound(conf, key, T, D)
     bound = get(conf, key, nothing)
+    bound isa Real && (bound = (bound,))
     (bound isa Union{Tuple, AbstractVector} && length(bound) == D &&
      all(x -> x isa Real && isfinite(T(x)), bound)) ||
         throw(ArgumentError("$(repr(Symbol("Grid_", key))) for a spherical domain must contain $D finite real coordinates representable as $T, got $(repr(bound))"))
