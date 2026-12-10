@@ -423,14 +423,19 @@ function _adapt_events!(pg::ParticleGrid{D, M, T}, hg::ParticleGrid{D, M, T}, ad
         n_seed_r   = pending ? length(seed_pos) : 0
         # Capacity first: the remaps below rewrite states and volumes in place, so a `CapacityError` (buffers frozen
         # by `reserve!`) thrown by `_apply_topology!` would leave the grid in a non-conservative intermediate state
-        N_new = N + sum(ev -> length(ev.added) - length(ev.removed), events; init = 0) + n_seed_r
+        # (the escaped particles leave with round 1 as well: counted once, also where an event removes one of them;
+        # counted before only the seeds, so an exact reservation was asked for one particle per escape too many)
+        ev_removed = Set{Int}(r for ev in events for r in ev.removed)
+        gone_r     = pending ? [i for i in gone if !(i in ev_removed)] : Int[]
+        N_new = N + sum(ev -> length(ev.added) - length(ev.removed), events; init = 0) + n_seed_r - length(gone_r)
         @_adapt_time :capacity pg begin
             if N_new > N
                 ensure_capacity!(hg, N_new)
                 on_host || ensure_capacity!(pg, N_new)
             end
             # ... and the neighbour slots the search after the topology change will need (in the layout of `pg`)
-            counted = pending ? vcat(events, [_AdaptEvent{D, T}(x, Int[], [x]) for x in seed_pos]) : events
+            counted = pending ? vcat(events, [_AdaptEvent{D, T}(x, Int[], [x]) for x in seed_pos],
+                                     isempty(gone_r) ? _AdaptEvent{D, T}[] : [_AdaptEvent{D, T}(zero(Space{D, T}), gone_r, Space{D, T}[])]) : events
             total_nb, max_nb = _slots_after_events(hg, counted)
             ensure_capacity!(pg.neighbor, _slot_capacity(eltype(pg.neighbor.ranges), total_nb, max_nb, N_new))
         end

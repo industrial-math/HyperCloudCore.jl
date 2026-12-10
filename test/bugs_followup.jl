@@ -159,3 +159,32 @@ HyperCloudCore.is_admissible(::_LogPrimitive, U::State) = U[1] > 0 && all(isfini
     @test f.rejections[1] > 0 && isnan(f.transport[1])
     @test f.reasons[1] & (HyperCloudCore.MOOD_TRANSPORT | HyperCloudCore.MOOD_RELAXATION) == 0
 end
+
+@testset "An exact reservation holds the seed that replaces an escaped particle" begin
+    # Round 1 removes the escaped particles and adds the seeds; its capacity check counted the seed and not the escape,
+    # so a grid reserved for exactly its particles and slots was asked for one particle more and threw `CapacityError`
+    h = 0.1
+    bc = Dict{Int, AbstractBoundaryCondition}(1 => OutflowBC(), 2 => OutflowBC())
+    function mk()
+        pg = ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,); bc_map = bc), (h,), ExponentialWeightFunction(1.0, 3.5h), 1;
+                          mover = LagrangianMover())
+        for i in 1:pg.meta.N
+            pg.rhos[i] = State{1, Float64}(1.0)
+            pg.core.is_boundary[i] && continue
+            x = pg.core.positions[i][1]
+            pg.core.positions[i] = SVector(iszero(x) ? -0.002 : x + 0.12 * (1 - x) / 0.9)
+        end
+        pg.neighbor(pg)
+        return pg
+    end
+    ad = ParticleAdaptivity(Float64; max_gap = 2.5, min_gap = 0, max_rounds = 1)
+    free = mk()
+    r0 = adapt_particles!(free, ad, 2)
+    @test (r0.escaped, r0.seeded) == (1, 1)
+    pg = mk()
+    est = memory_estimate(pg)
+    @test (free.meta.N, memory_estimate(free).slots) == (est.particles, est.slots)   # the fixture: an exact fit after the round
+    reserve!(pg; limit = est.bytes, tolerance = 0)
+    r = adapt_particles!(pg, ad, 2)
+    @test (r.escaped, r.seeded) == (1, 1) && pg.meta.N == est.particles
+end
