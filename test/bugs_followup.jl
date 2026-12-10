@@ -132,3 +132,30 @@ HyperCloudCore.implicit_solve(s::_StiffDecay, U, dt_coeff::Real, p::Int, pg, t::
         @test all(i -> all(isfinite, pg.rhos[i]), 1:pg.meta.N)
     end
 end
+
+# Primitive variables that exist only for an admissible state (a logarithm of the density)
+struct _LogPrimitive <: HyperbolicPDE{1, 2, Float64} end
+HyperCloudCore.cons2prim(::_LogPrimitive, U::State) = State{2, Float64}(log(U[1]), U[2])
+HyperCloudCore.is_admissible(::_LogPrimitive, U::State) = U[1] > 0 && all(isfinite, U)
+
+@testset "Primitive NAD diagnostics of an inadmissible transport-only state" begin
+    # The transport value of the diagnostics converted the candidate without its implicit terms to primitive variables:
+    # a valid candidate whose transport-only density is −1 threw `DomainError` (only with diagnostics on). Its transport
+    # value is now unavailable (NaN), without a transport or relaxation reason.
+    pg = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (0.125,), ExponentialWeightFunction(1.0, 0.3125), 2)
+    N = pg.meta.N
+    sc = CentralDivergence(Float64, 1, 2, 2)
+    d = MOODDiagnostics{Float64}(Array, 2)
+    U = fill(State{2, Float64}(1, 2), N)
+    v = copy(U)
+    v[1] = State{2, Float64}(1, 3)
+    parts = ((HyperCloudCore.Growable(fill(State{2, Float64}(2, 1), N)),), (1.0,))   # implicit part: the transport-only density is −1
+    work = HyperCloudCore.MOODWork(Array; diagnostics = d)
+    HyperCloudCore.update_size!(work, N)
+    fill!(pg.core.particle_orders, 2)
+    HyperCloudCore.detect_and_drop!(MOOD(EPD1(), MOODNAD(0.0; primitive = true); diagnostics = true), work, sc, pg, U, v, true;
+                                    eq = _LogPrimitive(), parts)
+    f = mood_diagnostic_fields(d)
+    @test f.rejections[1] > 0 && isnan(f.transport[1])
+    @test f.reasons[1] & (HyperCloudCore.MOOD_TRANSPORT | HyperCloudCore.MOOD_RELAXATION) == 0
+end

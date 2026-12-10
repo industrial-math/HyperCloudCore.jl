@@ -262,6 +262,7 @@ end
 
 # Evaluate the transport-only state in the variables used to obtain the event's stencil bounds.
 @inline _diagnostic_variables(::MOODCriterion, eq, U) = U
+@inline _diagnostic_available(::MOODCriterion, eq, U) = true
 @inline function _transport_violation(U::State{M, T}, m, lo, hi) where {M, T}
     x = @inbounds U[m]
     return max(x - hi, lo - x, zero(T))
@@ -279,8 +280,10 @@ end
             tr = T(NaN)
             # (the two bits for every rejected component, so that the mask of a particle does not depend on how its
             # state is cut into blocks: the worst component of a block is not the worst of the whole state)
-            if rec.implicit !== nothing
-                U = cand - _implicit_sum(zero(cand), p, rec.implicit, rec.coefficient)
+            # (no transport value where the transport-only state has no checked variables: primitive NAD of an
+            # inadmissible one, whose conversion would throw; `NaN` and no transport or relaxation bit, as without implicit terms)
+            U = rec.implicit === nothing ? cand : cand - _implicit_sum(zero(cand), p, rec.implicit, rec.coefficient)
+            if rec.implicit !== nothing && _diagnostic_available(criterion, eq, U)
                 transport = _diagnostic_variables(criterion, eq, U)
                 tr = _transport_violation(transport, m, ev.lo, ev.hi)
                 for j in 1:M

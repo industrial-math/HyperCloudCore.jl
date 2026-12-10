@@ -64,6 +64,9 @@ _reports_components(::MOODNAD) = true
 @inline _nad_variables(c::MOODNAD, eq, U::State) = c.primitive ? cons2prim(eq, U) : U
 @inline _nad_variables(::MOODNAD, ::Nothing, U::State) = U
 @inline _diagnostic_variables(c::MOODNAD, eq, U::State) = _nad_variables(c, eq, U)
+# Whether the transport-only state has the checked variables: the primitive ones need an admissible state (`cons2prim`
+# of a negative density throws, e.g. `log`)
+@inline _diagnostic_available(c::MOODNAD, eq, U::State) = !c.primitive || _admissible(eq, U)
 @inline _nad_extrema(::MOODNAD, ::Nothing, rho_i::State, nb_slice, neighbour_fs) =
     findLocalExtrema(rho_i, nb_slice, neighbour_fs)
 @inline function _nad_extrema(c::MOODNAD, eq, rho_i::State, nb_slice, neighbour_fs)
@@ -206,6 +209,7 @@ _needs_whole_state(c::Union{OnComponents, BeforeImplicit}) = _needs_whole_state(
 _needs_whole_state(::ShockOnly) = true
 _reports_components(c::_Wrapper) = _reports_components(c.criterion)
 @inline _diagnostic_variables(c::_Wrapper, eq, U) = _diagnostic_variables(c.criterion, eq, U)
+@inline _diagnostic_available(c::_Wrapper, eq, U) = _diagnostic_available(c.criterion, eq, U)
 @inline _inner_mood(mood::MOOD) = MOOD(mood.strategy, mood.criterion.criterion, mood.diagnostics)
 
 # --- OnComponents
