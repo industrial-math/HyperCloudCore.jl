@@ -221,13 +221,16 @@ function refresh_geometry!(pg::ParticleGrid{D, M, T}) where {D, M, T}
 end
 
 # Kernel body: distances and weights of the existing neighbour slots of particle `i`.
+# (the cutoff test of the search, `_in_cutoff`: a bare `d2 <= R_sq` zeroed the weights of listed pairs at the cutoff,
+# 12 of 80 on an unmoved 1-D lattice with R = 2Δx)
 @inline function _refresh_slots!(i, pos, ranges, indices, distances, weights, L, L_inv, R_sq, wf, zero_T)
+    cut = _cutoff_of(R_sq, @inbounds pos[i])
     @inbounds for k in ranges[i]
         j    = indices[k]
         dist = get_distance(pos, i, j, L, L_inv)
         d2   = sum(abs2, dist)
         distances[k] = dist
-        weights[k]   = d2 <= R_sq ? wf(d2) : zero_T
+        weights[k]   = _in_cutoff(d2, cut, pos[j]) ? wf(d2) : zero_T
     end
     return nothing
 end

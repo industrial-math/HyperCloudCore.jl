@@ -26,3 +26,20 @@
     end
 end
 
+@testset "The geometry refresh and the slot estimate use the search's cutoff" begin
+    # The search accepts a pair at the cutoff within 4 eps (|x| + R) (`_in_cutoff`); the refresh of the distances and
+    # weights compared with a bare R² and zeroed the weights of listed pairs at R (12 of 80 on an unmoved lattice), and
+    # the slot estimate of the adaptivity missed such pairs (no upper bound)
+    dx = 1 / 20
+    pg = ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true), (dx,), ExponentialWeightFunction(1.0, 2dx), 1)
+    ns = first(pg.neighbor.ranges[pg.meta.N + 1]) - 1
+    w0 = copy(pg.neighbor.weights[1:ns])
+    refresh_geometry!(pg)                                     # positions unchanged
+    @test pg.neighbor.weights[1:ns] == w0
+    # a lattice away from the origin (positions with round-off of 10 eps): replacing a particle by one at its position
+    # leaves the slot count as it is, and the estimate must be an upper bound of it
+    pg = ParticleGrid(get_rectangular_domain(Float64, (10.0,), (11.0,); is_periodic = true), (dx,), ExponentialWeightFunction(1.0, 2dx), 1)
+    total = sum(i -> length(pg.neighbor.ranges[i]), 1:pg.meta.N)
+    est(k) = first(HyperCloudCore._slots_after_events(pg, [(removed = [k], added = [pg.core.positions[k]])]))
+    @test minimum(est, 1:pg.meta.N) >= total
+end

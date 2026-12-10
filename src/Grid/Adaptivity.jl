@@ -663,8 +663,9 @@ an upper bound (round-off at exactly `R`).
 """
 function _slots_after_events(pg::ParticleGrid{D, M, T}, events) where {D, M, T}
     N, nb = pg.meta.N, pg.neighbor
-    R_sq  = pg.meta.R^2 * (1 + 16 * eps(T))
+    R     = pg.meta.R
     L, Li = pg.domain.L_wrap, pg.domain.invL_wrap
+    X_max = max(maximum(abs, pg.domain.canvas_mins), maximum(abs, pg.domain.canvas_maxs))
     removed = Set{Int}(r for ev in events for r in ev.removed)
     added   = [x for ev in events for x in ev.added]
     delta   = Dict{Int, Int}()                                    # change of the count of a surviving particle
@@ -676,6 +677,10 @@ function _slots_after_events(pg::ParticleGrid{D, M, T}, events) where {D, M, T}
     idx, dvec = Int[], Space{D, T}[]
     for (a, xa) in enumerate(added)
         c = 0
+        # (the marking radius of the repair, `_repair_neighbours!`: the search's cutoff test `_in_cutoff` accepts pairs up to
+        # `R + 4 eps (|x| + R)`, which the bare `R² (1 + 16 eps)` missed, so the estimate was no upper bound)
+        R_mark = R + 4 * eps(T) * (max(maximum(abs, xa), X_max) + 2 * R)
+        R_sq   = R_mark^2 * (1 + 16 * eps(T))
         for k in 1:_collect_near!(pg, xa, R_sq, idx, dvec)
             j = idx[k]
             j in removed && continue
