@@ -10,6 +10,21 @@
     @test dense == [1, 1, 2]
 end
 
+struct DecisionsBulkCopyVector{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(src::DecisionsBulkCopyVector) = size(src.data)
+Base.getindex(::DecisionsBulkCopyVector, ::Int) = error("scalar reads are disabled")
+Base.copyto!(dest::Union{SubArray, Base.ReshapedArray}, src::DecisionsBulkCopyVector) = copyto!(dest, src.data)
+
+@testset "Growable forwards bulk copies to host wrappers" begin
+    src = Growable(DecisionsBulkCopyVector([1, 2]))
+    dest_view = view(zeros(Int, 4), 2:3)
+    dest_reshape = reshape(view(zeros(Int, 4), 2:3), 1, 2)
+    @test copyto!(dest_view, src) === dest_view && parent(dest_view) == [0, 1, 2, 0]
+    @test copyto!(dest_reshape, src) === dest_reshape && dest_reshape == [1 2]
+end
+
 @isdefined(block_pg_1d) || include("block_helpers.jl")
 
 @testset "Sequential implicit block sources retain stiff relaxation" begin
