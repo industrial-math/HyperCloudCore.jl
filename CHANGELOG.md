@@ -47,6 +47,10 @@ Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
   differed between the precisions, and the moments next to a moving lid by 8e-3 after five steps.
 - A time stepper or scheme reused on another grid used the previous grid's cached weights (wrong results, or an
   out-of-bounds read with another particle count): geometry versions now come from one process-wide counter.
+- MOOD checks again the particles next to a conservative wall whose wall emission a lowered order changed: a
+  partial pass changes the residuals around the recomputed particles and with them the emission into layer particles
+  up to two stencils away, which were outside the dirty mask and accepted unchecked (final states differed by up to
+  8e-4 from a run with a wide check).
 - Neighbour lists on a lattice whose stencil radius is an exact multiple of the spacing (R = 2Δx, 3Δx, …) include
   every pair at distance R, wherever the cloud lies; round-off decided pair by pair before (lopsided stencils,
   Shepard volumes off by up to 10 %). The geometry refresh and the adaptivity's slot estimate use the same cutoff.
