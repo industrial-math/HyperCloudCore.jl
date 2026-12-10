@@ -11,9 +11,12 @@ Scratch owned by the time stepper: `triggered` (this pass), `changed` (orders th
 The masks are `Growable` buffers with arrays of type `storage`. `inadmissible` counts the interior candidates
 accepted while not admissible in the last step (see `mood_inadmissible`), `warned` whether that was reported.
 `diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them; `scale` the
-scale of every particle's state for a criterion that reads it ([`MOODk`](@ref)), `nothing` otherwise.
+scale of every particle's state for a criterion that reads it ([`MOODk`](@ref)), `nothing` otherwise; `levels` the
+neighbourhood minimum of the orders of every particle for the interface orders of `EPD2` (`nothing` for the other
+strategies), refreshed before every flux pass.
 """
-struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}, GS <: Union{Nothing, Growable}}
+struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}, GS <: Union{Nothing, Growable},
+                GL <: Union{Nothing, Growable{Int}}}
     triggered::GB
     changed::GB
     dirty::GB
@@ -25,10 +28,11 @@ struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, 
     warned::Base.RefValue{Bool}
     diagnostics::DG
     scale::GS                       # per particle: the scale of its state for a criterion that asks for it (`_needs_scale`)
+    levels::GL                      # per particle: the neighbourhood minimum of the orders (EPD2, `_flux_strategy`)
 end
-MOODWork(::Type{AT} = Array; diagnostics = nothing, scale = nothing) where {AT <: AbstractArray} =
+MOODWork(::Type{AT} = Array; diagnostics = nothing, scale = nothing, levels = nothing) where {AT <: AbstractArray} =
     MOODWork(Growable{Bool}(AT), Growable{Bool}(AT), Growable{Bool}(AT), Growable{Bool}(AT), Growable{Int}(AT), Growable{Bool}(AT), Ref(0),
-             Ref(0), Ref(false), diagnostics, scale)
+             Ref(0), Ref(false), diagnostics, scale, levels)
 
 # (`nb`: the blocks per particle of the block pipeline, for the diagnostics; the masks are per particle)
 function update_size!(w::MOODWork, N::Int, nb::Int = 1)
@@ -38,7 +42,8 @@ function update_size!(w::MOODWork, N::Int, nb::Int = 1)
     return nothing
 end
 # The per-particle buffers of the MOOD scratch (`update_size!` and the memory budget iterate them)
-_mask_buffers(w::MOODWork) = (w.triggered, w.changed, w.dirty, w.scratch, w.snapshot, w.triggered_step, (w.scale === nothing ? () : (w.scale,))...)
+_mask_buffers(w::MOODWork) = (w.triggered, w.changed, w.dirty, w.scratch, w.snapshot, w.triggered_step, (w.scale === nothing ? () : (w.scale,))...,
+                               (w.levels === nothing ? () : (w.levels,))...)
 
 """
     InteractionBuffer{D, M, T}(storage = Array)
@@ -166,7 +171,8 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     _check_criterion(mood.criterion, pde, div_interp)
     _check_wall_scheme(div_interp)
     _check_max_eigenvalue(pde)
-    work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing)
+    work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing,
+                    levels = mood.strategy isa EPD2 ? Growable{Int}(AT) : nothing)
     ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
     return StageBuffers{D, M, T, G, typeof(mood), VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
         div_interp, mood, bt, full_search_per_stage, volume_estimator, ratio,
@@ -859,7 +865,7 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     split = _split_paths(interp, backend)
     args = (Y, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, pg, ts.work.changed, full)
     split ? _foreach_particle_paths(_rhs_gather!, backend, N, args, Val(5)) : foreach_particle(_rhs_gather!, backend, N, args)
-    args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, ts.mood.strategy, mover, pg,
+    args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, _flux_strategy(ts.mood.strategy, ts.work, pg), mover, pg,
             ts.explicit_sources, ts.work.dirty, full, moving, t, zero(State{M, T}), zero(Space{D, T}))   # (20 arguments)
     walls = _scheme_flux(interp)
     if walls isa WallFaces

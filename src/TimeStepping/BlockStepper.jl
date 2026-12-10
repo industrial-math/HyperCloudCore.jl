@@ -1053,7 +1053,8 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
         split ? _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = off, slots_fastest = sf) :
                 foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = off, slots_fastest = sf)
         args = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), stages.K_X_stages[i], stages.K_V_stages[i],
-                stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), stages.mood.strategy,
+                stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N),
+                _flux_strategy(stages.mood.strategy, stages.work, pg),
                 mover, pg, (), stages.work.dirty, full, moving, t_i, zero(State{W, T}), zero(Space{D, T}))
         if walls isa WallFaces
             # (the particles away from the walls with the plain flux, those next to them without the wall pairs, then the

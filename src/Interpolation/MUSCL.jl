@@ -597,6 +597,7 @@ end
     # ghosts of such a wall, and what it accumulates for the closure
     wall_i     = _wall_particle(muscl.flux, eq, pg, U, i)
     wall_acc   = _wall_zero(muscl.flux, eq)
+    side_i     = _interface_side(strategy, pg, i)     # (what the interface orders of its pairs need of the particle)
 
     @inbounds for global_idx in nb_slice
         dist_k = dist_all[global_idx]
@@ -612,7 +613,7 @@ end
         p_interface_j_raw = build_basis(degree, -T(0.5) * dist_k)
 
         # Interface degrees resolved by the MOOD strategy (EPD0 / EPD1 / EPD2 / ...)
-        interface_order_i, interface_order_j = _get_interface_orders(strategy, pg, i, j_idx)
+        interface_order_i, interface_order_j = _pair_orders(strategy, pg, side_i, i, j_idx)
 
         p_interface_i = mask_basis(p_interface_i_raw, interface_order_i, Val(D))
         p_interface_j = mask_basis(p_interface_j_raw, interface_order_j, Val(D))
@@ -689,12 +690,13 @@ end
     degree     = Val(max(1, MAX_ORDER - 1))
     a          = eq.speeds
     acc        = zero(State{M, T})
+    side_i     = _interface_side(strategy, pg, i)
     @inbounds for global_idx in nb_slice
         dist_k = dist_all[global_idx]
         j_idx  = nb_indices[global_idx]
         f_j    = U[j_idx]
         grad_j = muscl.gradients[j_idx]
-        interface_order_i, interface_order_j = _get_interface_orders(strategy, pg, i, j_idx)
+        interface_order_i, interface_order_j = _pair_orders(strategy, pg, side_i, i, j_idx)
         p_interface_i = mask_basis(build_basis(degree,  T(0.5) * dist_k), interface_order_i, Val(D))
         p_interface_j = mask_basis(build_basis(degree, -T(0.5) * dist_k), interface_order_j, Val(D))
         fij = f_i + sum(grad_i .* p_interface_i)
