@@ -55,7 +55,8 @@ end
 
 - `:rectangular`: [`get_rectangular_domain`](@ref) on the box `:mins`, `:maxs`;
 - `:spherical`: [`get_spherical_domain`](@ref) with the midpoint of the box as centre and half its first
-  extent as radius (needs `context[:D]`);
+  extent as radius. Both bounds need exactly `context[:D]` finite real coordinates, with each maximum
+  strictly above its minimum;
 - `:shape`: the [`AbstractShape`](@ref) in `:shape` (an instance, or a string of Julia code that evaluates to
   one, in which `T` is the run's float type: `"Ball((T(0), T(0)), T(0.5))"` works for Float32 and Float64), with
   `:mins`/`:maxs` where the shape is unbounded (optional otherwise; several statements separated by `;` work, and
@@ -160,19 +161,26 @@ end
 function build_domain(::Val{:spherical}, domain_conf::Dict, context::Dict)
     T = real_type(context)
     D = context[:D]::Int
-    
+
+    req_mins = _spherical_bound(domain_conf, :mins, T, D)
+    req_maxs = _spherical_bound(domain_conf, :maxs, T, D)
+    extents = req_maxs .- req_mins
+    all(extent -> isfinite(extent) && extent > zero(T), extents) ||
+        throw(ArgumentError(":Grid_mins and :Grid_maxs for a spherical domain must give a positive finite extent along every axis"))
+    radius = extents[1] / 2
+    radius > zero(T) || throw(ArgumentError(":Grid_mins and :Grid_maxs must give a positive radius representable as $T"))
+
     bc_map = parse_bc(domain_conf)
-    
-    # Directly pull periodicity
     is_per = get(domain_conf, :periodic, false)
-    
-    req_mins = Tuple(T.(domain_conf[:mins]))
-    req_maxs = Tuple(T.(domain_conf[:maxs]))
-    
-    # The sphere is inscribed in the box: centre at its middle, radius half its x extent (the other extents are not
-    # used, so a non-cubic box gives the sphere of its first axis).
+
     center = ntuple(d -> (req_mins[d] + req_maxs[d]) / 2, Val(D))
-    radius = (req_maxs[1] - req_mins[1]) / 2
-    
     return get_spherical_domain(T, center, radius; bc_map = bc_map, is_periodic = is_per)
+end
+
+function _spherical_bound(conf, key, T, D)
+    bound = get(conf, key, nothing)
+    (bound isa Union{Tuple, AbstractVector} && length(bound) == D &&
+     all(x -> x isa Real && isfinite(T(x)), bound)) ||
+        throw(ArgumentError("$(repr(Symbol("Grid_", key))) for a spherical domain must contain $D finite real coordinates representable as $T, got $(repr(bound))"))
+    return Tuple(T.(bound))
 end

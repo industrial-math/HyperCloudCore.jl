@@ -222,8 +222,9 @@ end
 @testset "Moving grid accuracy" begin
     # Reference solutions are evaluated at the stored (moved) particle positions.
     @testset "Prescribed motion: MUSCL3 keeps its EOC" begin
-        shared  = merge(BASE_1D, Dict(:tmax => 0.5, :Grid_mover => :sinusoidal, :Grid_mover_amplitude => 0.2))
-        methods = Dict(:moving => muscl(3), :static => merge(muscl(3), Dict(:Grid_mover => :none)))
+        shared  = merge(BASE_1D, Dict(:tmax => 0.5))
+        methods = Dict(:moving => merge(muscl(3), Dict(:Grid_mover => :sinusoidal, :Grid_mover_amplitude => 0.2)),
+                       :static => muscl(3))
         sim = run_suite(shared, methods; varied = Dict(:Grid_Ns => [(100,), (200,)]))
         r_moving = eoc(sim(:moving; Grid_Ns = (100,)), sim(:moving; Grid_Ns = (200,)))
         r_static = eoc(sim(:static; Grid_Ns = (100,)), sim(:static; Grid_Ns = (200,)))

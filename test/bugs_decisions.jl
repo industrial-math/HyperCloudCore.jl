@@ -10,6 +10,35 @@
     @test dense == [1, 1, 2]
 end
 
+HyperCloudCore.build_limiter(::Val{:decisions_limiter}, conf::Dict, ctx::Dict) = MinmodLimiter(conf[:custom_mode])
+HyperCloudCore.build_mover(::Val{:decisions_mover}, conf::Dict, ctx::Dict) = ScaledLagrangianMover(conf[:mover_factor])
+HyperCloudCore.build_domain(::Val{:decisions_domain}, conf::Dict, ctx::Dict) = conf[:custom_range]
+
+@testset "Built-in configuration values" begin
+    ctx = Dict{Symbol, Any}(:D => 1, :T => Float64)
+    for limiter in (:minmod, :superbee, :VK, :BJ)
+        @test_throws ArgumentError build_limiter(Dict(:name => limiter, :mode => :haard), ctx)
+        @test build_limiter(Dict(:name => limiter, :mode => :soft), ctx) isa AbstractSlopeLimiter
+    end
+    @test_throws ArgumentError build_limiter(Dict(:name => :BJ, :mode => "hard"), ctx)
+    @test build_limiter(Dict(:name => :decisions_limiter, :custom_mode => :hard), ctx) isa MinmodLimiter
+
+    @test_throws ArgumentError build_mover(Dict(:moveer => :lagrangian), ctx)
+    @test_throws ArgumentError build_mover(Dict(:mover => :lagrangain), ctx)
+    @test_throws ArgumentError build_mover(Dict(:mover => :none, :mover_amplitude => 0.1), ctx)
+    @test_throws ArgumentError build_mover(Dict(:mover => :scaled_lagrangian, :mover_alpah => 0.5), ctx)
+    @test_throws ArgumentError build_mover(Dict(:mover => :scaled_lagrangian, :mover_alpha => NaN), ctx)
+    @test build_mover(Dict(:mover => :decisions_mover, :mover_factor => 0.5), ctx).alpha == 0.5
+
+    for (mins, maxs) in (((-1.0, -99.0), (1.0, 99.0)), ((-1.0,), (1.0, 99.0)), ((-1.0,), (-2.0,)),
+                         ((NaN,), (1.0,)), ((), (1.0,)))
+        @test_throws ArgumentError build_domain(Dict(:domain => :spherical, :mins => mins, :maxs => maxs), ctx)
+    end
+    sphere = build_domain(Dict(:domain => :spherical, :mins => [-1.0], :maxs => (1.0,)), ctx)
+    @test sphere.maxs == SVector(1.0)
+    @test build_domain(Dict(:domain => :decisions_domain, :custom_range => 0:3), ctx) === 0:3
+end
+
 @testset "Domain objects under Grid keys" begin
     ctx = Dict{Symbol, Any}(:D => 1, :T => Float64)
     left = get_rectangular_domain(Float64, (0.0,), (1.0,))

@@ -75,6 +75,11 @@ Put a pre-built domain in `:Grid_domain`. For compatibility the domain builder u
 object in dictionary iteration order and warns if it comes from another key or if several keys hold
 domain objects.
 
+For `:spherical`, give exactly one finite minimum and maximum per spatial dimension, with positive
+finite extents. Built-in limiters accept only `:hard` and `:soft` for `:Limiter_mode`. For built-in
+grid movers use `:Grid_mover_alpha` only with `:scaled_lagrangian` and `:Grid_mover_amplitude` only
+with `:sinusoidal`. Custom `Val` builder methods can read their own options.
+
 ## Parameter conversion
 
 Configuration values arrive as plain numbers, tuples or vectors. The `param2*` helpers turn them into the static
