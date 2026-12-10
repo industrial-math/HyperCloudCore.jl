@@ -19,6 +19,38 @@ changelog.
   and in the buffered block flux: 0.3 kB of local memory per work item instead of 2.2–2.8 kB. CPU code and
   results are unchanged. (#88)
 
+### Fixed
+
+Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
+
+- A time stepper or scheme reused on another grid used the previous grid's cached weights (wrong results, or an
+  out-of-bounds read with another particle count): geometry versions now come from one process-wide counter.
+- Neighbour lists on a lattice whose stencil radius is an exact multiple of the spacing (R = 2Δx, 3Δx, …) include
+  every pair at distance R, wherever the cloud lies; round-off decided pair by pair before (lopsided stencils,
+  Shepard volumes off by up to 10 %). The geometry refresh and the adaptivity's slot estimate use the same cutoff.
+- `ExtrapolationBC` and `MirrorBC` lower a ghost-fit degree that one-sided data cannot determine (e.g. degree 3 on a
+  3-D lattice with R = 2.5Δx gave ghost values off by O(1) for linear data), also when only the wall value is wrong.
+- The point queries of particle management, moving boundaries and MLS volumes no longer miss particles beyond the
+  canvas of a non-periodic axis.
+- A `BlockTimeStepper` called with an equation other than its own uses that equation's transport speeds.
+- A time step of length zero leaves the state unchanged, also with stiff implicit sources (it gave NaN).
+- Legacy scalar equations with only the three-argument `max_eigenvalue` run on the block pipeline on grids at rest.
+- MOOD: MOODu2, MOODu3 and MOODk keep smooth extrema at very small state scales (a product of second differences
+  underflowed); MOODu2 can step an empty cloud; conserved NAD works on the KA backend without an equation; the
+  diagnostics measure primitive NAD in primitive variables, use each component's threshold, mark the wall tolerance
+  only where it was used, and no longer throw for an inadmissible transport-only state.
+- Free bodies: the stress fit and the swept volumes of moving boundaries use neighbours across periodic seams (a
+  slab near a seam accelerated under uniform pressure); a body restricted to one translation axis keeps its
+  clearance from an oblique wall; steps one representable time apart keep their trajectory knots.
+- Adaptivity: a departing particle no longer blocks a valid inflow seed, and an exact reservation holds the seed
+  that replaces it.
+- Memory: `reserve!` stays within the byte limit for fractional slot allowances and any number type of tolerance,
+  accepts exact-fit budgets and an exact-fit empty grid, and counts the block stepper's per-block scratch.
+- Checkpoints restore saved neighbour lists without a temporary neighbour search (a reserved grid could run out of
+  capacity on restore).
+- The upwind builder refuses algorithms outside their dimension when the scheme is built; `kernel_ir_findings`
+  handles launches that wrap closures with captured values.
+
 ## [0.10.1] - 2026-12-08
 
 ### Added
