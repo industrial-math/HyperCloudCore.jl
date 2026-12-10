@@ -23,6 +23,10 @@ changelog.
 
 Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
 
+- A ghost equally far beyond two or three faces of a box (the edges and corners of the ghost band on a lattice)
+  gets the same face tag in Float32 and Float64: distances within 8 eps of the largest tie, and the lowest tag (the
+  first piece of a union or intersection) wins. Round-off decided before: 180 of 4066 ghosts of a 12³ lattice box
+  differed between the precisions, and the moments next to a moving lid by 8e-3 after five steps.
 - A time stepper or scheme reused on another grid used the previous grid's cached weights (wrong results, or an
   out-of-bounds read with another particle count): geometry versions now come from one process-wide counter.
 - Neighbour lists on a lattice whose stencil radius is an exact multiple of the spacing (R = 2Δx, 3Δx, …) include
