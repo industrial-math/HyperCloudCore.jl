@@ -60,7 +60,11 @@ refused when the stepper is built.
 """
 @inline block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State, d::Int, b::Int) where {D, W, T} =
     block_max_eigenvalue(eq, U, d, b, zero(T))
-@inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int, shift::Real) = max_eigenvalue(eq, U, d, shift)
+# (at `shift = 0` the three-argument bound, as the standard pipeline on a grid at rest calls it: a scalar equation that
+# still implements only that form, the deprecated route, has no signed speed for the shifted default and threw for a
+# missing `wave_speed` on the block pipeline; the value is the same for every other equation)
+@inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int, shift::Real) =
+    iszero(shift) ? max_eigenvalue(eq, U, d) : max_eigenvalue(eq, U, d, shift)
 
 """
     block_transport_speeds(eq::HyperbolicPDE{D, W, T}, d::Int, b::Int) -> State{W, T} or nothing

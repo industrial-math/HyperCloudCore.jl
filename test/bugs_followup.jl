@@ -43,3 +43,27 @@ end
     est(k) = first(HyperCloudCore._slots_after_events(pg, [(removed = [k], added = [pg.core.positions[k]])]))
     @test minimum(est, 1:pg.meta.N) >= total
 end
+
+# A scalar equation that still implements only the three-argument bound (the deprecated route) and no signed speed
+struct _LegacyScalarBound <: HyperbolicPDE{1, 1, Float64} end
+HyperCloudCore.flux(::_LegacyScalarBound, u::State) = Flux{1, 1, Float64}((u,))
+HyperCloudCore.max_eigenvalue(::_LegacyScalarBound, u::State, d::Int) = 1.0
+
+@testset "A legacy scalar equation runs on the block pipeline on a grid at rest" begin
+    # the block bound's default called the shifted bound also at shift 0, whose scalar default needs `wave_speed`: the
+    # block run threw where the standard one ran
+    eq = _LegacyScalarBound()
+    pg_s, pg_b = (set_ic!(make_pg_1d(16; range = 2.4), x -> 1 + 0.5 * sinpi(x)) for _ in 1:2)
+    sc() = MUSCL(Float64, 1, 1, 2, NoLimiter(), RusanovFlux())
+    ts_s = GeneralRKTimeStepper(eq, sc(), MOOD(), RK2_SSP_Tableau(Float64))
+    ts_b = BlockTimeStepper(eq, sc(), RK2_SSP_Tableau(Float64))
+    bs = BlockState(eq, pg_b)
+    set_block_states!((x, b) -> State{1, Float64}(1 + 0.5 * sinpi(x[1])), bs, pg_b)
+    for k in 0:2
+        ts_s(eq, pg_s, k * 0.01, 0.01)
+        ts_b(eq, pg_b, bs, k * 0.01, 0.01)
+    end
+    u_b = [block_view(bs, 1)[i][1] for i in 1:pg_b.meta.N]
+    @test all(isapprox.(u_b, [pg_s.rhos[i][1] for i in 1:pg_s.meta.N]; atol = 1e-13))
+    @test HyperCloudCore.block_max_eigenvalue(eq, State{1, Float64}(2.0), 1, 1) == 1.0
+end
