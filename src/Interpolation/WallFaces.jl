@@ -981,7 +981,8 @@ end
         f_L, f_R, F_L, F_R = sort_flux(z, E, Fz, flux(eq, E), dir)
         F_num = w.inner(f_L, f_R, F_L, F_R, eq)
         acc += _contract(c, F_num - Fz)
-        if _moment_active(muscl)          # (the moment correction of a first-order scheme, as in `_flux_loop`)
+        if _moment_active(muscl)          # (the moment correction of a first-order scheme, as in `_flux_loop`; its terms are
+            # not in the closure's residuals: with it the content is not closed, see the page "Wall Faces")
             acc -= (T(0.5) * sum(max_eigenvalues(eq, f_L, f_R) .* muscl.mweights[k])) * E
         end
     end
