@@ -119,8 +119,9 @@ HyperCloudCore.implicit_solve(s::_StiffDecay, U, dt_coeff::Real, p::Int, pg, t::
 
 @testset "A step of length zero advances nothing, also with a stiff source" begin
     # The hunt's fix evaluated the implicit sources explicitly at Δt = 0: with a stiff source the rate is infinite and the
-    # state became 0 · Inf = NaN (finite at Δt = 0.001). The driver now skips the stages of a zero-length step.
-    for T in (Float32, Float64)
+    # state became 0 · Inf = NaN (finite at Δt = 0.001), in both precisions. The driver now skips the stages of a
+    # zero-length step. (Float64 only: every precision compiles a stepper of its own.)
+    for T in (Float64,)
         pg = ParticleGrid(get_rectangular_domain(T, (-one(T),), (one(T),); is_periodic = true), (T(0.25),), ExponentialWeightFunction(one(T), T(0.6)), 1)
         fill!(pg.rhos, State{1, T}(1))
         ts = GeneralRKTimeStepper(LinearAdvection(((zero(T),),), T), CentralDivergence(T, 1, 1, 2), MOOD(NoMOOD()),

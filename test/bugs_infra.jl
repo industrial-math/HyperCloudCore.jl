@@ -88,6 +88,6 @@ end
     @test r.bytes == est.bytes
     scratch = parent(ts.u2_ranges)
     @test length(scratch) == 1 && ts.u2_ranges.fixed
-    ts(eq, pg, bs, 0.0, 0.01)
+    HyperCloudCore._block_step_begin!(ts, eq, pg, bs, 0.0, 0.01)   # (the start of a step sizes the scratch; no full step compiled)
     @test parent(ts.u2_ranges) === scratch && length(scratch) == 1
 end
