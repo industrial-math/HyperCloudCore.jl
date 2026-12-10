@@ -26,9 +26,9 @@ _emit_L(::DiscreteTransport{D, W, T, NB, L}) where {D, W, T, NB, L} = L
     State{W, T}(ntuple(_ -> one(T) / _emit_L(w.eq), Val(W)))
 @inline HyperCloudCore.wall_mass(::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = SVector{1, T}(sum(U))
 @inline HyperCloudCore.wall_mass(::BlockOf{D, W, T, <:DiscreteTransport}, U::State{W, T}) where {D, W, T} = sum(U)
-# A wall that moves: the same emission (it does not move with the wall); the pairs are closed in the frame of the wall,
-# with the Rusanov flux of `ALEFrame(eq, w)`. The emission needs nothing of the particle: the local face is the wall's
-# velocity.
+# A wall that moves: the same emission (it does not move with the wall); its pairs are closed in the frame of its normal
+# motion, with the Rusanov flux of `ALEFrame(eq, (w ⋅ ν) ν)`. The emission needs nothing of the particle: the local face is
+# the wall's velocity.
 @inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Ui::State{W, T}, w) where {D, W, T} = w
 @inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int, w) where {D, W, T} = w
 # (the same wall on Burgers' equation, whose flux is not linear: refused)
@@ -261,11 +261,12 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         @test wl isa WallFaces{RusanovFlux, false, true} && ws isa WallFaces{RusanovFlux, false, false} && Array(wl.loctag) == [true, false]
         @test abs(cl) < 1e-12 && abs(cs) < 1e-12
         @test maximum(maximum(abs.(pgl.rhos[i] - pgs.rhos[i])) for i in 1:pgs.meta.N) < 1e-12
-        # (the band of the wall with local faces carries its tag; its motion is zero: no moving piece)
-        @test all(in((0, 1)), Array(wl.wtag)[1:pgl.meta.N]) && any(==(1), Array(wl.wtag)[1:pgl.meta.N]) && all(iszero, Array(wl.motion))
+        # (the band of the wall with local faces carries the nearest of its ghosts; its motion is zero: no moving piece)
+        gl = Array(wl.wghost)[1:pgl.meta.N]
+        @test all(g -> g == 0 || (pgl.core.is_boundary[g] && pgl.core.tags[g] == 1), gl) && any(!=(0), gl) && all(iszero, Array(wl.motion))
     end
 
-    @testset "A moving wall: the pairs closed in the frame of the wall" begin
+    @testset "A moving wall: the pairs carry the flux of its normal motion" begin
         # A piston closing the tube from the right (the wall at x = 0.6 moves with −0.2 into a gas at rest): its pairs
         # carry the flux of its motion, c ⋅ w n, and the gas in front of it is compressed by what the piston sweeps.
         # The mass is measured by the trapezoid rule up to the walls (the sweep's volumes follow the region in steps).
@@ -306,10 +307,11 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         # wall's velocity and converges. For the Rusanov flux of the test the frame gives the closure c ⋅ w n_i of the
         # particle's density that the hooks of 0.9 had here: the same run to the last digit)
         @test abs(m1) < 5e-3
-        # the tags of the band next to the moving wall: its layer and the particles next to it
-        role, wtag = Array(w.role)[1:pg.meta.N], Array(w.wtag)[1:pg.meta.N]
+        # the band next to the moving wall carries the nearest of its ghosts: its layer and the particles next to it
+        role, wg = Array(w.role)[1:pg.meta.N], Array(w.wghost)[1:pg.meta.N]
+        wtag = [g == 0 ? 0 : pg.core.tags[g] for g in wg]
         @test all(i -> wtag[i] in (0, 2), 1:pg.meta.N) && count(==(2), wtag) > count(i -> role[i] == 0x02 && wtag[i] == 2, 1:pg.meta.N) > 0
-        @test all(i -> wtag[i] == 0 || role[i] != 0x00, 1:pg.meta.N)
+        @test all(i -> wtag[i] == 0 || role[i] != 0x00, 1:pg.meta.N) && all(g -> g == 0 || pg.core.is_boundary[g], wg)
         # the block pipeline: the same run
         pg_b = piston_grid(2)
         bs = BlockState(eq_b, pg_b)
