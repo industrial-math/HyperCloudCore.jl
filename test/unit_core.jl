@@ -1422,8 +1422,19 @@ end
         end
         buf = copy(pg.rhos)
         alloc_of(cond, tag) = (cond(pg, buf, tag, ts, eq, 0.0); @allocated cond(pg, buf, tag, ts, eq, 0.0))   # function barrier: a concrete `cond`
+        # The arguments and the launch on the concrete backend, which is what may not allocate. The whole call goes
+        # through `foreach_particle` on the abstract `get_backend()`, which is inferred only while `foreach_particle`
+        # has the package's three methods: a test backend of another group (`block_helpers.jl`), defined earlier in the
+        # same process (HYPERCLOUDCORE_TEST_JOBS=1), turns it into a dynamic call that boxes the arguments (384 bytes).
+        args_alloc(cond, tag) = (HyperCloudCore._ghost_fit_args(cond, pg, buf, tag, eq, 0.0);
+                                 @allocated HyperCloudCore._ghost_fit_args(cond, pg, buf, tag, eq, 0.0))
+        launch_alloc(args) = (foreach_particle(HyperCloudCore._ghost_fit_body!, PolyesterBackend(), pg.meta.N, args);
+                              @allocated foreach_particle(HyperCloudCore._ghost_fit_body!, PolyesterBackend(), pg.meta.N, args))
+        own_methods = length(methods(foreach_particle)) == 3
         for (tag, cond) in bc                                      # (the Dict loop of apply_boundary_conditions! itself allocates)
-            @test alloc_of(cond, tag) == 0
+            @test args_alloc(cond, tag) == 0
+            @test launch_alloc(HyperCloudCore._ghost_fit_args(cond, pg, buf, tag, eq, 0.0)) == 0
+            own_methods && @test alloc_of(cond, tag) == 0
         end
     end
 

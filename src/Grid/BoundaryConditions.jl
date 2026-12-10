@@ -318,14 +318,22 @@ end
 MirrorBC(op = nothing; degree::Int = 1, bounded::Bool = true) = MirrorBC{degree, typeof(op), bounded}(op)
 requires_shape(::MirrorBC) = true
 
-function (::ExtrapolationBC{Q})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos) where {Q}
-    _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), nothing, Val(false), Val(false))
+function (bc::ExtrapolationBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos)
+    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(bc, pg, rhos_buffer, tag, eq, t))
     return nothing
 end
-function (bc::MirrorBC{Q, F, B})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos) where {Q, F, B}
-    _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), _WallOp(_kernel_op(_storage_type(rhos_buffer), bc.op)), Val(true), Val(B))
+function (bc::MirrorBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos)
+    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(bc, pg, rhos_buffer, tag, eq, t))
     return nothing
 end
+# The arguments of the ghost-fit launch of a condition (separate from the launch, so that the tests can check that
+# building them and the launch on a concrete backend allocate nothing: the call on the abstract `get_backend()` is
+# inferred only while `foreach_particle` has at most three methods, and boxes the arguments once a test defines
+# another backend)
+_ghost_fit_args(::ExtrapolationBC{Q}, pg, buf, tag, eq, t) where {Q} =
+    _ghost_fit_args(pg, buf, tag, eq, t, Val(Q), nothing, Val(false), Val(false))
+_ghost_fit_args(bc::MirrorBC{Q, F, B}, pg, buf, tag, eq, t) where {Q, F, B} =
+    _ghost_fit_args(pg, buf, tag, eq, t, Val(Q), _WallOp(_kernel_op(_storage_type(buf), bc.op)), Val(true), Val(B))
 
 # In 3-D the degree is capped at 3 (20 unknowns, the limit of the package's other 3-D fits): degrees 4-5 (35/56
 # unknowns) would take StaticArrays' allocating, host-only Cholesky inside the kernel
@@ -333,16 +341,18 @@ _ghost_degree(::Val{Q}, ::Val{D}) where {Q, D} = Val(D == 3 ? min(Q, 3) : Q)
 
 # The ghost states of `tag` in `buf`, fitted from the interior states of `buf` (the block pipeline has its own form,
 # `_launch_ghost_fit_blocks!`)
-function _launch_ghost_fit!(pg::ParticleGrid{D, M, T}, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val) where {D, M, T}
+function _launch_ghost_fit!(pg::ParticleGrid, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val)
+    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(pg, buf, tag, eq, t, valQ, op, mirror, bounded))
+    return nothing
+end
+function _ghost_fit_args(pg::ParticleGrid{D, M, T}, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val) where {D, M, T}
     valQ = _ghost_degree(valQ, Val(D))
     nb   = pg.neighbor
     invL = one(T) / minimum(pg.meta.dx)
     gm   = _wall_motion(pg, tag, t)
-    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N,
-        (buf, pg.core.positions, pg.core.is_boundary, pg.core.tags, pg.core.normals, pg.core.wall_distances,
-         pg.core.wall_curvatures, pg.core.particle_orders, nb.ranges, nb.indices, nb.weight_func,
-         (pg.domain.L_wrap, pg.domain.invL_wrap, invL), gm, tag, valQ, op, eq, mirror, bounded, Val(D)))   # (≤ 20 arguments)
-    return nothing
+    return (buf, pg.core.positions, pg.core.is_boundary, pg.core.tags, pg.core.normals, pg.core.wall_distances,
+            pg.core.wall_curvatures, pg.core.particle_orders, nb.ranges, nb.indices, nb.weight_func,
+            (pg.domain.L_wrap, pg.domain.invL_wrap, invL), gm, tag, valQ, op, eq, mirror, bounded, Val(D))   # (≤ 20 arguments)
 end
 
 # The operator enters the kernel inside a struct: a plain `Function` argument makes the Polyester loop allocate
