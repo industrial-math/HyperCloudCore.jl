@@ -1174,7 +1174,7 @@ function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockStat
     nb     = _num_local(ts)
     moving = _is_moving(pg)
     nc = _launch_width(ts, nb)
-    update_size!(stages, N, nb, length(pg.neighbor.indices), moving, nc)
+    update_size!(stages, N, nb, length(pg.neighbor.indices), moving, nc; implicit = _has_implicit(ts))
     update_size!(interp, N)
     _launch_scratch_size!(ts.grad_scratch, nc * N)         # (the gradient cache once per block of a launch)
     moving && ensure_capacity!(ts.grid_w, N)

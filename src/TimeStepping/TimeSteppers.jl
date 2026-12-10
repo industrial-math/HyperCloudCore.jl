@@ -294,15 +294,33 @@ const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M,
 @inline _stage_array(sb::_Stages, i::Int) = i > sb.num_stages ? sb.rho_cand : sb.Y_stages[i]
 
 # The declaration of the buffers by sizing class (see `StageBuffers`)
-_state_buffers(sb::_Stages) = (sb.rho_n, sb.rho_cand, sb.Y_stages..., sb.K_E_stages..., sb.K_I_stages...)
+# The right-hand sides are those a step writes (`_explicit_rhs_used`, `_implicit_rhs_written`): ARS222 never writes `K_E[3]` nor
+# `K_I[1]`, an explicit tableau without implicit sources no `K_I`; their buffers are not sized (they are passed to the
+# predictor, which reads no stage with a zero coefficient). `implicit`: the stepper has implicit sources (a bare
+# `StageBuffers` does not know: all of them)
+_state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
+    (sb.rho_n, sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_used(sb, i), sb.K_E_stages)...,
+     _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)...)
+_written(f::F, bufs::Tuple) where {F} = Tuple(bufs[i] for i in eachindex(bufs) if f(i))
+_implicit_rhs_written(sb::_Stages, i::Int, implicit::Bool) =
+    implicit && (abs(sb.tableau.a[i, i]) > 1e-14 || _implicit_rhs_used(sb, i))   # (the rule of `_parts_form_candidate!`)
+_has_implicit_terms(::StageBuffers) = true
+_has_implicit_terms(ts::GeneralRKTimeStepper) = _has_implicit(ts)
+# The right-hand sides of the stages for the kernels that combine them (the predictor, the implicit terms of the MOOD
+# checks), a buffer the step never writes replaced by `rho_n` (never read: its coefficient is zero): a block launch makes
+# the view of every block of every array argument, which a buffer of length zero fails under bounds checks
+_written_rhs(sb::_Stages, ::Val{:E}) =
+    ntuple(i -> _explicit_rhs_used(sb, i) ? sb.K_E_stages[i] : sb.rho_n, Val(length(sb.K_E_stages)))
+_written_rhs(sb::_Stages, ::Val{:I}, implicit::Bool) =
+    ntuple(i -> _implicit_rhs_written(sb, i, implicit) ? sb.K_I_stages[i] : sb.rho_n, Val(length(sb.K_I_stages)))
 _substep_buffers(sb::_Stages) = _checks_substeps(sb) ? (sb.rho_sub,) : ()
 _moving_buffers(sb::_Stages) = (sb.x_n, sb.x_cand, sb.X_stages..., sb.K_X_stages..., sb.v_n, sb.v_cand, sb.V_stages..., sb.K_V_stages...)
 
 # The buffers for `nb` blocks of `N` particles (`nb = 1`: one state): the state buffers `nb N` (block-major), the
 # positions and volumes of a moving grid and the MOOD masks per particle, the interaction buffer for the `nc` blocks of
 # a launch (`M_neighbors` slots each)
-function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bool, nc::Int)
-    foreach(g -> ensure_capacity!(g, nb * N), _state_buffers(sb))
+function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bool, nc::Int; implicit::Bool = _has_implicit_terms(sb))
+    foreach(g -> ensure_capacity!(g, nb * N), _state_buffers(sb, implicit))
     foreach(g -> ensure_capacity!(g, nb * N), _substep_buffers(sb))
     moving && foreach(g -> ensure_capacity!(g, N), _moving_buffers(sb))
     uses_slot_buffers(sb.divergence_interpolator) && update_size!(sb.int_buffer, nc * M_neighbors)
@@ -659,7 +677,8 @@ function _part_predictor!(pt::_StepPart, i::Int, dt)
     # (boundary particles keep the state of the step start, `rho_n`: the stepper's copy, not the grid's state, so that the
     # stage can be formed for any state array)
     _part_launch(_stage_predictor!, pt,
-        (per(_stage_array(sb, i)), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, sb.K_E_stages), map(per, sb.K_I_stages),
+        (per(_stage_array(sb, i)), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, _written_rhs(sb, Val(:E))),
+         map(per, _written_rhs(sb, Val(:I), _has_implicit(pt.ts))),
          (sb.K_X_stages, sb.K_V_stages, sb.V_stages), per(sb.rho_n), pg.core.is_boundary, coef, dt, moving, _content_form(pt.ts, pg),
          zero(dt), _zero_space(sb)))
     return nothing
@@ -748,7 +767,8 @@ function _part_substep!(pt::_StepPart, i::Int, dt)
     sb  = _part_stages(pt)
     per = x -> _per(pt, x)
     _part_launch(_substep_body!, pt,
-        (per(sb.rho_sub), per(sb.Y_stages[i - 1]), per(sb.K_E_stages[i - 1]), per(sb.K_I_stages[i - 1]), (sb.K_V_stages[i - 1], sb.V_stages[i - 1]),
+        (per(sb.rho_sub), per(sb.Y_stages[i - 1]), per(sb.K_E_stages[i - 1]), per(_written_rhs(sb, Val(:I), _has_implicit(pt.ts))[i - 1]),
+         (sb.K_V_stages[i - 1], sb.V_stages[i - 1]),
          pt.pg.core.is_boundary, sb.substep_ratio * dt, _has_implicit(pt.ts), _content_form(pt.ts, pt.pg)))
     return nothing
 end
@@ -805,7 +825,7 @@ function _mood_implicit_parts(ts::_Stages{D, M, T}, i::Int, dt, with_implicit::B
     cs = _checks_substeps(ts) ? ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S) :
          i <= s               ? ntuple(j -> j <= i ? T(dt * bt.a[i, j]) : zero(T), S) :
                                 ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
-    return (ts.K_I_stages, cs)
+    return (_written_rhs(ts, Val(:I), true), cs)
 end
 
 # The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or
