@@ -72,7 +72,7 @@ const TEST_GROUPS = [
     "blocks"     => ["unit_block.jl", "unit_checkpoint.jl", "bugs_stepper.jl"],
     "backends-a" => ["unit_backends.jl"],
     "backends-b" => ["unit_backends.jl"],
-    "core"       => ["unit_core.jl", "bugs_grid.jl", "bugs_mood.jl", "bugs_moving.jl", "bugs_infra.jl", "bugs_followup.jl"],
+    "core"       => ["unit_core.jl", "bugs_grid.jl", "bugs_mood.jl", "bugs_moving.jl", "bugs_infra.jl", "bugs_followup.jl", "bugs_decisions.jl"],
     "pipeline"   => ["pipeline_tests.jl"],
     "walls"      => ["unit_wallfaces.jl"],
 ]
