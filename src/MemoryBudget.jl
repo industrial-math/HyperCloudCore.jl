@@ -156,6 +156,11 @@ allocated):
 `fixed` includes the cell list of the bins and the block stepper's per-block scratch. The moving-grid
 position buffers of a time stepper count when the grid has a mover. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots)`.
+
+The estimate is what the buffers occupy after [`reserve!`](@ref) (exactly the reserved capacities). Without a
+reservation a buffer that grew holds up to 25 % more (the headroom of `ensure_capacity!`): an unreserved block run
+occupies about 1.25 times `bytes` (measured: 1.25 for a 3-D cube with 4096 components and a 2-D mixture with 3600; on a device
+also the pool's cache and the context, which no estimate prices). Size a run that is to fill a device with a reservation.
 """
 function memory_estimate(pg::ParticleGrid, objs...; particles::Int = pg.meta.N, slots::Int = _slots_needed(pg))
     foreach(o -> _prepare_budget!(o, pg), objs)
