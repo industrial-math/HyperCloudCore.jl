@@ -452,9 +452,11 @@ of a bounded shape form a closed surface: `Σ weights .* normals` and the first 
 the lattice to a box (the part of an unbounded shape in it, e.g. the face of a half space).
 """
 function body_surface(shape::AbstractShape{D, T}, spacing::Real; mins = nothing, maxs = nothing) where {D, T}
-    lo, hi = bounding_box(shape)
-    mins === nothing || (lo = max.(lo, _space(T, Val(D), mins)))
-    maxs === nothing || (hi = min.(hi, _space(T, Val(D), maxs)))
+    # (`lo`, `hi` assigned once: the closures below capture them, and a reassigned capture is boxed, which left the loop
+    # over the lattice uninferred: 43 million allocations and 2.7 s for the 2 million points of `free_body`)
+    box = bounding_box(shape)
+    lo  = mins === nothing ? box[1] : max.(box[1], _space(T, Val(D), mins))
+    hi  = maxs === nothing ? box[2] : min.(box[2], _space(T, Val(D), maxs))
     all(isfinite, lo) && all(isfinite, hi) || throw(ArgumentError("body_surface: the shape is unbounded (give `mins` and `maxs`)"))
     all(hi .>= lo) || return BodySurface{D, T}(Space{D, T}[], Space{D, T}[], T[], T(spacing))
     h  = T(spacing)
