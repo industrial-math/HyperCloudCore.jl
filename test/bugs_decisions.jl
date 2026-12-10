@@ -9,3 +9,17 @@
     @test copyto!(dense, 2, src, 1, 2) === dense
     @test dense == [1, 1, 2]
 end
+
+@testset "Domain objects under Grid keys" begin
+    ctx = Dict{Symbol, Any}(:D => 1, :T => Float64)
+    left = get_rectangular_domain(Float64, (0.0,), (1.0,))
+    right = get_rectangular_domain(Float64, (0.0,), (2.0,))
+    @test (@test_logs build_domain(Dict(:domain => left), ctx)) === left
+    legacy = Dict{Symbol, Any}(:domain => :rectangular, :unknown => right)
+    @test (@test_logs (:warn, r"Using :Grid_unknown.*:Grid_domain") build_domain(legacy, ctx)) === right
+
+    both = Dict(:domain => left, :unknown => right)
+    key = first(keys(both))
+    warning = Regex("(?=.*:Grid_domain)(?=.*:Grid_unknown).*Using :Grid_$key")
+    @test (@test_logs (:warn, warning) build_domain(both, ctx)) === both[key]
+end

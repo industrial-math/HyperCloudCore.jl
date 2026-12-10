@@ -71,6 +71,10 @@ The `context::Dict{Symbol, Any}` carries everything that is already built:
 
 [`build_particle_grid`](@ref) calls [`build_weights`](@ref), [`build_mover`](@ref) and [`build_volume_estimator`](@ref) itself, and [`build_domain`](@ref) resolves the boundary conditions with [`parse_bc`](@ref). The per-builder keys are listed in the docstrings below.
 
+Put a pre-built domain in `:Grid_domain`. For compatibility the domain builder uses the first domain
+object in dictionary iteration order and warns if it comes from another key or if several keys hold
+domain objects.
+
 ## Parameter conversion
 
 Configuration values arrive as plain numbers, tuples or vectors. The `param2*` helpers turn them into the static

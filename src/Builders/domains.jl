@@ -63,15 +63,24 @@ end
   `Moving` piece is a function, which the hash of an instance does not see.
 
 All read `:periodic` (`Bool` or `NTuple{D, Bool}`, default `false`) and the boundary conditions
-(`:bc`, see [`parse_bc`](@ref)). A [`GeometricDomain`](@ref) among the values of `domain_conf` is returned
-as it is, so a pre-built domain can be passed through the configuration.
+(`:bc`, see [`parse_bc`](@ref)). Pass a pre-built [`GeometricDomain`](@ref) as `:domain`. For compatibility,
+the first `GeometricDomain` in dictionary iteration order takes precedence over a selector. A warning
+identifies the selected key when it is outside `:Grid_domain` or when several keys hold a domain.
 """
 function build_domain end
 
 function build_domain(domain_conf::Dict, context::Dict)
 
-    for (_,val) in domain_conf
-        if val isa GeometricDomain; return val end
+    domain_keys = [key for (key, val) in domain_conf if val isa GeometricDomain]
+    if !isempty(domain_keys)
+        key = first(domain_keys)
+        if length(domain_keys) > 1
+            names = join((repr(Symbol("Grid_", k)) for k in domain_keys), ", ")
+            @warn "Multiple Grid keys hold a GeometricDomain ($names). Using $(repr(Symbol("Grid_", key)))."
+        elseif key !== :domain
+            @warn "Using $(repr(Symbol("Grid_", key))) for the GeometricDomain. Use :Grid_domain to pass a pre-built domain."
+        end
+        return domain_conf[key]
     end
 
     if !haskey(domain_conf, :domain)
