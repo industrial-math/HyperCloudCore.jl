@@ -250,7 +250,9 @@ function (nd::NeighborData{D, T})(pg::ParticleGrid{D, M, T}; wrap::Bool = true) 
     R = eltype(nd.ranges)                                 # the slot layout
 
     # --- ENFORCE PER-AXIS PERIODIC WRAPPING ---
-    wrap && foreach_particle(_wrap_position!, backend, N, (pg.core.positions, pg.domain.is_periodic, pg.domain.L, pg.domain.canvas_mins))
+    if wrap && any(pg.domain.is_periodic)
+        foreach_particle(_wrap_position!, backend, N, (pg.core.positions, pg.domain.is_periodic, pg.domain.L, pg.domain.canvas_mins))
+    end
 
     build_global_bins!(pg)
 
@@ -264,10 +266,15 @@ function (nd::NeighborData{D, T})(pg::ParticleGrid{D, M, T}; wrap::Bool = true) 
     foreach_particle(_count_neighbours!, backend, N,
         (counts, pos, bins.bin_of, bins.cell_start, bins.cell_particles, bins.bin_neighbors, L, L_inv, R_sq))
 
-    # --- PREFIX SUM → neighbour slots ---
-    incl = pg.shared.int_buffer
-    cumsum!(view(incl, 1:N), view(counts, 1:N))
-    total_neighbors = N == 0 ? 0 : sum(view(counts, 1:N))
+    # Row-major slots use the prefix sum to place each row. The slot-major
+    # layout has a fixed stride and needs only the largest row for capacity.
+    incl = R === SlotMajorSlots ? nothing : pg.shared.int_buffer
+    total_neighbors = if incl === nothing || N == 0
+        0
+    else
+        cumsum!(view(incl, 1:N), view(counts, 1:N))
+        sum(view(counts, 1:N))
+    end
     pg.meta.max_nb  = maximum(view(counts, 1:N); init = 0)
     capacity = _slot_capacity(R, total_neighbors, pg.meta.max_nb, N)
     foreach_particle(_neighbour_ranges!, backend, N, (nd.ranges, incl, counts, N))
@@ -433,7 +440,7 @@ end
 
 # Slot range of particle `i` in the layout of `ranges`, from its count and the inclusive prefix sum of the counts.
 @inline function _neighbour_ranges!(i, ranges, incl, counts, N)
-    ranges[i] = _slot_range(eltype(ranges), i, counts[i], incl[i], N)
+    ranges[i] = _slot_range(eltype(ranges), i, counts[i], incl === nothing ? 0 : incl[i], N)
     return nothing
 end
 
