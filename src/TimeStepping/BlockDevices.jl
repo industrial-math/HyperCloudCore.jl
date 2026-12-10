@@ -110,6 +110,7 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     all(pt -> pt.pg.meta.N == N && pt.bs.N[] == N, parts) || throw(ArgumentError("BlockDevices: the parts' grids and states must hold the same particles"))
     p1 = first(parts)
     for pt in parts
+        _check_block_mover(pt.pg.mover)
         pt.ts.pde === eq || pt.ts.pde == eq || throw(ArgumentError("BlockDevices: every part's stepper must be built for the equation"))
         (pt.ts.stages.num_stages == p1.ts.stages.num_stages && pt.ts.stages.tableau == p1.ts.stages.tableau &&
          length(pt.ts.explicit_sources) == length(p1.ts.explicit_sources) && length(pt.ts.implicit_sources) == length(p1.ts.implicit_sources)) ||

@@ -64,6 +64,9 @@ A custom mover subtypes `GridMover` and implements
 grid_velocity(::MyMover, eq, U, p, pg, t) -> Space{D, T}
 ```
 
+Custom `GridMover` subtypes work with the standard stepper. The block pipeline accepts the four
+built-in movers listed above.
+
 evaluated at the current stage positions (`pg.core.positions`) and stage state `U`. Mesh-quality corrections, such as a repulsion term that keeps Lagrangian particles from clustering, belong here.
 
 ## Geometry during a step

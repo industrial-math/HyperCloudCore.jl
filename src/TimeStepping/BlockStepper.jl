@@ -462,9 +462,17 @@ end
 
 # The frame velocity of particle `p` from the full state array: state-independent movers as in the standard stepper,
 # the Lagrangian ones through `block_fluid_velocity`
-@inline _block_grid_velocity(mover::GridMover, eq, Y, N, nb, p, pg, t) = grid_velocity(mover, eq, Y[p], p, pg, t)
+@inline _block_grid_velocity(mover::Union{NoGridMover, PrescribedMover}, eq, Y, N, nb, p, pg, t) =
+    grid_velocity(mover, eq, nothing, p, pg, t)
 @inline _block_grid_velocity(::LagrangianMover, eq, Y, N, nb, p, pg, t) = block_fluid_velocity(eq, Y, N, nb, p)
 @inline _block_grid_velocity(m::ScaledLagrangianMover, eq, Y, N, nb, p, pg, t) = m.alpha * block_fluid_velocity(eq, Y, N, nb, p)
+
+@inline function _check_block_mover(mover)
+    mover isa Union{NoGridMover, PrescribedMover, LagrangianMover, ScaledLagrangianMover} ||
+        throw(ArgumentError("BlockTimeStepper: mover must be NoGridMover, PrescribedMover, LagrangianMover or " *
+                            "ScaledLagrangianMover, got $(typeof(mover))"))
+    return nothing
+end
 
 @inline function _block_velocity_body!(p, w, mover, eq, Y, N, nb, pg, is_boundary, t, zero_space)
     w[p] = is_boundary[p] ? zero_space : _block_grid_velocity(mover, eq, Y, N, nb, p, pg, t)
@@ -688,6 +696,7 @@ order, and the previous stage's right-hand side is recomputed on the affected pa
 `MOODu2`'s curvature test reads the scheme's gradient cache, so the block's gradients at the previous stage are
 gathered before its flag pass (one pre-pass per block and checkpoint).
 
+The grid's mover must be `NoGridMover`, `PrescribedMover`, `LagrangianMover` or `ScaledLagrangianMover`.
 On a moving grid (`pg.mover`) the frame velocity of every particle is reduced before each flux pass
 ([`block_fluid_velocity`](@ref) for the Lagrangian movers, the mover's velocity otherwise) and the pass runs in the
 frozen-velocity ALE frame of the particle; the positions are stage variables as in the standard stepper, the
@@ -899,6 +908,7 @@ mood_diagnostics(ts::BlockTimeStepper) = mood_diagnostics(ts.stages)
 
 function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::ParticleGrid{D, W, T}, bs::BlockState{W, T},
                                          time::Real, dt::T) where {D, W, T}
+    _check_block_mover(pg.mover)
     nb = bs.nb
     (nb == num_blocks(eq) && nb == num_blocks(ts.pde) && ts.blocks == 1:nb) ||
         throw(ArgumentError("BlockTimeStepper: the state has $nb blocks, the equation $(num_blocks(eq)), the stepper's equation $(num_blocks(ts.pde)) " *

@@ -22,6 +22,9 @@ array currently held (`V`, e.g. a `Vector` or a `ROCArray`); `Growable{T}(ArrayT
 with storage of type `ArrayType{T}`. The wrapper indexes like its parent on the host and disappears
 under `Adapt.adapt`, so kernel bodies receive the raw array. `reserve!` fixes the capacity: a fixed
 buffer throws a `CapacityError` instead of growing.
+
+Whole-array `copyto!` with dense arrays, views, reshapes, permuted arrays or other `Growable`s
+delegates to the underlying storage.
 """
 mutable struct Growable{T, V <: AbstractVector{T}} <: AbstractVector{T}
     data::V
@@ -62,8 +65,11 @@ Base.copyto!(dest::Growable, doffs::Integer, src::AbstractArray, soffs::Integer,
 Base.copyto!(dest::AbstractArray, doffs::Integer, src::Growable, soffs::Integer, n::Integer) = copyto!(dest, doffs, src.data, soffs, n)
 Base.copyto!(dest::Growable, doffs::Integer, src::Growable, soffs::Integer, n::Integer) = (copyto!(dest.data, doffs, src.data, soffs, n); dest)
 Base.copyto!(dest::Growable, src::AbstractArray) = (copyto!(dest.data, src); dest)
-Base.copyto!(dest::AbstractArray, src::Growable) = copyto!(dest, src.data)
+Base.copyto!(dest::Union{DenseArray, SubArray, Base.ReshapedArray}, src::Growable) = copyto!(dest, src.data)
 Base.copyto!(dest::Growable, src::Growable) = (copyto!(dest.data, src.data); dest)
+# Base specializes both the general permuted copy and the copy with matching element type and rank.
+Base.copyto!(dest::PermutedDimsArray, src::Growable) = copyto!(dest, src.data)
+Base.copyto!(dest::PermutedDimsArray{T, 1}, src::Growable{T}) where {T} = copyto!(dest, src.data)
 Base.show(io::IO, g::Growable) = (print(io, "Growable("); show(io, g.data); print(io, ")"))
 Base.show(io::IO, m::MIME"text/plain", g::Growable) = (print(io, "Growable wrapping "); show(io, m, g.data))
 
