@@ -580,7 +580,7 @@ end
     # (linear transport with the per-component upwind flux, the cached weights: the upwind value per axis, see below)
     _transport_loop_on() && how isa CachedWeights && _upwind_transport(muscl, eq) &&
         return _transport_loop(muscl, eq, i, f_i, nb_slice, pg, U, strategy, eff_order_i)
-    grad_i     = muscl.gradients[i]
+    grad_i     = @inbounds muscl.gradients[i]
     F_i        = flux(eq, f_i)
     dist_all   = get_distances(pg)
     nb_indices = pg.neighbor.indices
@@ -683,7 +683,7 @@ end
 
 @inline function _transport_loop(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER}, eq, i, f_i::State{M, T}, nb_slice, pg, U, strategy,
                                  eff_order_i) where {D, M, T, B_LEN, MAX_ORDER}
-    grad_i     = muscl.gradients[i]
+    grad_i     = @inbounds muscl.gradients[i]
     dist_all   = get_distances(pg)
     nb_indices = pg.neighbor.indices
     orders     = pg.core.particle_orders

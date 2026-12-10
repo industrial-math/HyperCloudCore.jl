@@ -66,18 +66,20 @@ end
 @inline function _nb_min_order(pg, idx)
     orders = pg.core.particle_orders
     nb_idx = pg.neighbor.indices
-    o = orders[idx]
+    o = @inbounds orders[idx]
     @inbounds for k in pg.neighbor.ranges[idx]
         o = min(o, orders[nb_idx[k]])
     end
     return o
 end
 
+# (`@inbounds` inside: an `@inbounds` of the caller does not reach an inlined callee, and the flux kernel of a 2-D block
+# carried 17 bounds checks from these lookups)
 @inline _get_interface_orders(::MOODStrategy, pg, i, j) =
-    (pg.core.particle_orders[i], pg.core.particle_orders[j])          # EPD0, StrictEPD0, NoStrategy
+    @inbounds (pg.core.particle_orders[i], pg.core.particle_orders[j])          # EPD0, StrictEPD0, NoStrategy
 
 @inline function _get_interface_orders(::EPD1, pg, i, j)
-    o = min(pg.core.particle_orders[i], pg.core.particle_orders[j])
+    o = @inbounds min(pg.core.particle_orders[i], pg.core.particle_orders[j])
     return (o, o)
 end
 
