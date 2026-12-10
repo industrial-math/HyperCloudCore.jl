@@ -10,6 +10,17 @@
     @test dense == [1, 1, 2]
 end
 
+@isdefined(block_pg_1d) || include("block_helpers.jl")
+
+@testset "Several implicit block sources use the final stage state" begin
+    for backend in (PolyesterBackend(), KABackend(HyperCloudCore.KA.CPU()))
+        blocks = (BlockSourceTerm(MeanRelaxation(0.1)), BlockSourceTerm(MeanRelaxation(0.2)))
+        standard = (MeanRelaxationFull(0.1), MeanRelaxationFull(0.2))
+        dev, _, _ = relaxation_runs(blocks, standard, IMEX_ARS222_Tableau(Float64); N = 25, tend = 0.1, backend)
+        @test dev < 1e-13
+    end
+end
+
 struct DecisionsMover <: GridMover end
 HyperCloudCore.grid_velocity(::DecisionsMover, eq, U, p, pg, t) = SVector(0.1 * U[1])
 

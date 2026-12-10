@@ -395,9 +395,8 @@ end
 end
 
 # Kernel bodies of the per-block passes (see Backend.jl): the explicit source added to the right-hand side, the
-# implicit stage solve with its right-hand side `(U_out − U_in) / (Δt a_ii)` (the increments of several implicit
-# sources, applied one after another, add up), and the explicit evaluation of an implicit source where the stage has
-# no implicit diagonal
+# implicit stage solve (only a lone source also writes its right-hand side from the increment), and the explicit
+# evaluation of an implicit source at the stage state
 @inline function _block_explicit_source!(p, K_E, Y, params, st, b, is_boundary, pg, t, full, dirty)
     (is_boundary[p] || !(full || dirty[p])) && return nothing
     K_E[p] += block_source(st, Y[p], b, params[p], p, pg, t)
@@ -439,6 +438,12 @@ end
     Y[p]  = U_out
     inc   = (U_out - U_in) * inv_dt_ii
     K_I[p] = first ? inc : K_I[p] + inc
+    return nothing
+end
+# Keep the single-source kernel's arithmetic. With multiple sources, only update the stage
+# until all the solves have run.
+@inline function _block_implicit_step!(p, Y, ::Nothing, params, st, b, is_boundary, dt_ii, inv_dt_ii, pg, t, first)
+    is_boundary[p] || (Y[p] = block_implicit_solve(st, Y[p], b, params[p], dt_ii, p, pg, t))
     return nothing
 end
 @inline function _block_implicit_rhs!(p, K_I, Y, params, st, b, is_boundary, pg, t, first)
@@ -683,8 +688,10 @@ split over devices, see [`BlockDevices`](@ref): such a stepper steps through the
 `sources` are [`BlockSourceTerm`](@ref)s. Explicit ones enter the right-hand side of every stage after a
 reduction over the blocks at the stage state; implicit ones are solved at the stages with an implicit diagonal
 (`a_ii ≠ 0`: the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
-`K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
-evaluated explicitly at the others; they need an IMEX tableau. The explicit part of the tableau may be
+`K_I = (U_out − U_in) / (Δt a_ii)` for a single source). With several implicit sources, the solves run
+in order and the right-hand side is the sum of all sources evaluated at the final solved stage state, as
+in the standard stepper. At stages without an implicit diagonal the sources are evaluated explicitly.
+Implicit sources need an IMEX tableau. The explicit part of the tableau may be
 any explicit RK method. (A tableau without an implicit diagonal is refused with implicit sources, where the standard
 stepper applies its point sources explicitly with a warning; `_implicit_sources_tableau` holds the rule of both.)
 
@@ -1015,7 +1022,8 @@ _is_block_wall(bc, eq) = bc isa MirrorBC && bc.op !== nothing && wall_reduction_
 # source's reduced parameters (`src.params`), over the (particle, block) pairs
 function _launch_implicit_step!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, dt_ii, t_i, first::Bool)
     foreach_block(_block_implicit_step!, get_backend(), N, 1:nb,
-        (PerBlock(stage), PerBlock(K_I), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, dt_ii, inv(dt_ii), pg, t_i, first);
+        (PerBlock(stage), K_I === nothing ? nothing : PerBlock(K_I), src.params, src.term, PerBlockIndex(),
+         pg.core.is_boundary, dt_ii, inv(dt_ii), pg, t_i, first);
         block_offset = _block_offset(ts))
     return nothing
 end
@@ -1220,19 +1228,31 @@ _part_launch(body::F, pt::_BlockStepPart, args::Tuple) where {F} =
 
 _part_begin!(pt::_BlockStepPart, eq, time, dt) = _block_step_begin!(pt.ts, eq, pt.pg, pt.bs, time, dt)
 
-# The implicit block sources of stage `i` of the parts: per source the reduction over all blocks of every particle (with
-# `dt_coeff = Δt a_ii` at a stage with an implicit diagonal, `implicit`), then the solve per block, or else the explicit
-# evaluation; several implicit sources one after another, their right-hand sides summed into `K_I[i]`
+# Reduce before each sequential solve. For several sources, reduce again at the final solved state
+# to evaluate their right-hand sides, just as at a stage with no implicit diagonal.
 function _parts_implicit!(ex, parts, eq, i::Int, t_i, dt::T, a_ii, implicit::Bool) where {T}
     p1 = first(parts)
     N  = p1.pg.meta.N
-    for n in eachindex(p1.ts.implicit_sources)
-        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, implicit ? dt * a_ii : zero(T))
+    sources = p1.ts.implicit_sources
+    if implicit
+        dt_ii = dt * a_ii
+        single = length(sources) == 1
+        for n in eachindex(sources)
+            _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, dt_ii)
+            _foreach_part(parts) do pt
+                K_I = single ? pt.ts.stages.K_I_stages[i] : nothing
+                _launch_implicit_step!(pt.ts, pt.pg, pt.ts.implicit_sources[n], _part_stage(pt, i), K_I, N, _num_local(pt.ts),
+                                       dt_ii, t_i, n == 1)
+            end
+        end
+        single && return nothing
+    end
+    for n in eachindex(sources)
+        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, zero(T))
         _foreach_part(parts) do pt
             src = pt.ts.implicit_sources[n]
             K_I = pt.ts.stages.K_I_stages[i]
-            implicit ? _launch_implicit_step!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), dt * a_ii, t_i, n == 1) :
-                       _launch_implicit_rhs!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), t_i, n == 1)
+            _launch_implicit_rhs!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), t_i, n == 1)
         end
     end
     return nothing

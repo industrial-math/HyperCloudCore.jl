@@ -78,13 +78,14 @@ the stage), stored per particle in a [`BlockSourceTerm`](@ref). It is additive o
 [`block_partial`](@ref) (by default the equation's [`block_moments`](@ref), the moments of the velocities it holds),
 HyperCloudCore sums the contributions of a particle's blocks ([`block_reduce`](@ref)) and [`finalize_reduction`](@ref)
 turns the sum into the parameters; `block_source` and `block_implicit_solve`
-then update one block from those parameters. The stepper runs the reduction once per stage and source
-(with `dt_coeff = Δt a_ii` for an implicit solve, `0` for an explicit evaluation) and the per-block pass
+then update one block from those parameters. The stepper runs the reduction before each solve or evaluation
+(with `dt_coeff = Δt a_ii` for an implicit solve, `0` for an evaluation) and the per-block pass
 after it. Implicit terms need an IMEX tableau (a tableau without an implicit diagonal is refused, where the standard
 stepper applies its point sources explicitly with a warning, see [the feature table](@ref "One step driver for both pipelines")); at its stages
-without an implicit diagonal they are evaluated explicitly, as in the standard stepper, and the right-hand side of a solved stage is
-``(U_{out} - U_{in}) / (\Delta t\, a_{ii})``. Several implicit terms are applied one after another (their
-increments add up).
+without an implicit diagonal they are evaluated explicitly, as in the standard stepper. For one implicit
+source the right-hand side of a solved stage is ``(U_{out} - U_{in}) / (\Delta t\, a_{ii})``. For several,
+the stepper solves them in order, then reduces and evaluates each source at the final solved stage state
+and sums the resulting right-hand sides.
 
 ## MOOD on blocks
 
