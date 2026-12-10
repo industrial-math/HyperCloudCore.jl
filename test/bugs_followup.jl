@@ -26,22 +26,47 @@
     end
 end
 
-@testset "The geometry refresh and the slot estimate use the search's cutoff" begin
-    # The search accepts a pair at the cutoff within 4 eps (|x| + R) (`_in_cutoff`); the refresh of the distances and
-    # weights compared with a bare R² and zeroed the weights of listed pairs at R (12 of 80 on an unmoved lattice), and
-    # the slot estimate of the adaptivity missed such pairs (no upper bound)
+@testset "One cutoff for the search, the refresh and the slot estimate, wherever the cloud lies" begin
+    # The cutoff of the lists is R² (1 + 64 eps) (`_cutoff_sq`). It replaced a tolerance of the positions' magnitude,
+    # 4 eps (|x| + R): a Float32 pair 0.25098 apart with R = 0.25 was listed at the origin 10 000 and not at 0, and missed
+    # when its particles lay two bins apart (bins exactly R wide). The refresh of the distances and weights compared with
+    # the bare R² and zeroed the weights of listed pairs at R (12 of 80 on an unmoved lattice); the slot estimate of the
+    # adaptivity searched with a smaller radius than the search and was no upper bound.
     dx = 1 / 20
     pg = ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true), (dx,), ExponentialWeightFunction(1.0, 2dx), 1)
     ns = first(pg.neighbor.ranges[pg.meta.N + 1]) - 1
     w0 = copy(pg.neighbor.weights[1:ns])
     refresh_geometry!(pg)                                     # positions unchanged
     @test pg.neighbor.weights[1:ns] == w0
-    # a lattice away from the origin (positions with round-off of 10 eps): replacing a particle by one at its position
-    # leaves the slot count as it is, and the estimate must be an upper bound of it
-    pg = ParticleGrid(get_rectangular_domain(Float64, (10.0,), (11.0,); is_periodic = true), (dx,), ExponentialWeightFunction(1.0, 2dx), 1)
-    total = sum(i -> length(pg.neighbor.ranges[i]), 1:pg.meta.N)
-    est(k) = first(HyperCloudCore._slots_after_events(pg, [(removed = [k], added = [pg.core.positions[k]])]))
-    @test minimum(est, 1:pg.meta.N) >= total
+    for T in (Float32, Float64), t in (0, 10_000)
+        R = T(1) / 4
+        mk() = ParticleGrid(get_rectangular_domain(T, (T(t),), (T(t) + 1,); is_periodic = true), (T(1) / 32,), ExponentialWeightFunction(one(T), R), 1)
+        # a pair just outside the cutoff in Float32 at both origins (one ulp of 10 000 beyond R), and one exactly at R
+        for (a, b, listed) in ((T(1) / 8, T(1) / 8 + R + T(2)^-10, false), (T(1) / 4, T(1) / 2, true))
+            pg = mk()
+            pg.core.positions[1], pg.core.positions[2] = SVector(T(t) + a), SVector(T(t) + b)
+            pg.meta.N = 2
+            pg.neighbor(pg)
+            d2 = sum(abs2, pg.core.positions[2] - pg.core.positions[1])
+            @test (pg.neighbor.counts[1] == 1) == (d2 <= HyperCloudCore._cutoff_sq(R)) == listed
+        end
+        # a jittered cloud with particles on the bin edges: the search lists exactly the pairs within the cutoff (all
+        # pairs, minimum image), and the slot estimate of replacing a particle by one at its place is an upper bound
+        pg = mk()
+        N = pg.meta.N
+        rng = MersenneTwister(3)
+        for i in 1:N
+            pg.core.positions[i] = SVector(T(t) + mod(T(i - 1) / N + (isodd(i) ? zero(T) : T(0.01) * randn(rng, T)), one(T)))
+        end
+        pg.neighbor(pg)
+        L, Li = pg.domain.L_wrap, pg.domain.invL_wrap
+        cut = HyperCloudCore._cutoff_sq(R)
+        brute(i) = count(j -> j != i && sum(abs2, HyperCloudCore.get_distance(pg.core.positions, i, j, L, Li)) <= cut, 1:N)
+        @test all(i -> pg.neighbor.counts[i] == brute(i), 1:N)
+        total = sum(view(pg.neighbor.counts, 1:N))
+        est(k) = first(HyperCloudCore._slots_after_events(pg, [(removed = [k], added = [pg.core.positions[k]])]))
+        @test minimum(est, 1:N) >= total
+    end
 end
 
 # A scalar equation that still implements only the three-argument bound (the deprecated route) and no signed speed

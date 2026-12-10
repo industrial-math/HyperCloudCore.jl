@@ -24,8 +24,11 @@ function GlobalBins(::Type{T}, domain_mins::Space{D, T}, domain_maxs::Space{D, T
     domain_size = domain_maxs .- domain_mins
 
     # `floor` guarantees coarse_size = domain_size / coarse_dims ≥ R (`ceil` gave coarse_size ≤ R, which
-    # misses neighbours between `coarse_size` and `R` away from a particle at the edge of its bin).
-    coarse_dims = ntuple(d -> max(1, floor(Int, domain_size[d] / R)), Val(D))
+    # misses neighbours between `coarse_size` and `R` away from a particle at the edge of its bin). The bins are wider than
+    # the cutoff of the lists (`_cutoff_sq`, R (1 + 32 eps)) by the round-off of the bin coordinates (eps per bin along the
+    # axis): with bins exactly `R` wide (the domain a multiple of R, a lattice) a pair at the cutoff whose two positions
+    # rounded to either side of a bin was two bins apart and missed.
+    coarse_dims = ntuple(d -> max(1, floor(Int, domain_size[d] / (R * (1 + (40 + 4 * domain_size[d] / R) * eps(T))))), Val(D))
     coarse_size = domain_size ./ coarse_dims
     num_bins    = prod(coarse_dims)
     cap         = ceil(Int, max_particles * 1.25)
@@ -253,7 +256,7 @@ function (nd::NeighborData{D, T})(pg::ParticleGrid{D, M, T}; wrap::Bool = true) 
 
     pos  = pg.core.positions
     bins = pg.bins
-    R_sq = pg.meta.R^2
+    R_sq = _cutoff_sq(pg.meta.R)                         # (the cutoff of the lists, see `_cutoff_sq`)
     L, L_inv = pg.domain.L_wrap, pg.domain.invL_wrap
 
     # --- PASS 1: COUNTING ---
@@ -316,7 +319,7 @@ function _repair_neighbours!(pg::ParticleGrid{D, M, T}, new_index::Vector{Int}, 
     N_kept = maximum(new_index; init = 0)
     backend = _launch_backend(pg)
     pos  = pg.core.positions
-    R_sq = pg.meta.R^2
+    R_sq = _cutoff_sq(pg.meta.R)                         # (the cutoff of the lists, see `_cutoff_sq`)
     L, L_inv = pg.domain.L_wrap, pg.domain.invL_wrap
     used = first(nd.ranges[N_old + 1]) - 1                # slots in use (the sentinel of the old particle set)
 
@@ -329,13 +332,10 @@ function _repair_neighbours!(pg::ParticleGrid{D, M, T}, new_index::Vector{Int}, 
     fill!(view(mark, 1:N), false)
     for i in dirty; mark[i] = true; end
     idx, dvec = Int[], Space{D, T}[]
-    X_max = max(maximum(abs, pg.domain.canvas_mins), maximum(abs, pg.domain.canvas_maxs))
+    R_mark = _mark_sq(pg.meta.R)       # (every particle whose list can hold `a`: the cutoff of the lists and a margin)
     for a in (N_kept + 1):N
         mark[a] = true
-        # (every particle whose list can hold `a`: the cutoff with the tolerance of `_in_cutoff` for any partner, also
-        # one across a periodic seam or beyond the canvas, and some margin)
-        R_mark = pg.meta.R + 4 * eps(T) * (max(maximum(abs, pos[a]), X_max) + 2 * pg.meta.R)
-        n = _collect_near!(pg, pos[a], R_mark^2 * (1 + 16 * eps(T)), idx, dvec)
+        n = _collect_near!(pg, pos[a], R_mark, idx, dvec)
         for k in 1:n; mark[idx[k]] = true; end
     end
     list = findall(view(mark, 1:N))
@@ -403,35 +403,27 @@ end
     return nothing
 end
 
-# Whether a pair at the squared distance `d2` (of the positions `p_i`, `p_j`) lies within the cutoff `R_sq` (the closed
-# ball). A pair at the cutoff itself (a lattice with `R` a multiple of the spacing) is decided with a tolerance of the
-# positions' round-off, `4 eps (|x| + R)` on the distance: the bare `d2 <= R_sq` listed such a pair or not by the rounding
-# of the two positions, so that a uniform periodic lattice got different stencils at different particles (1-D,
-# R = 2Δx: 3 or 4 neighbours, i.e. one-sided ones; Shepard volumes 0.90-1.10 Δx instead of Δx). Every search of the
-# lists (the full one, the repair, `_ensure_lists!`) compares through this, so they agree pair for pair.
-# The particle's part (`R`, the shell bound, `|x_i|`) is formed once per particle (`_cutoff_of`), and the common decision
-# stays a select: the only branch is the rare, well predicted one into the shell just outside the cutoff (early returns
-# cost the full search 22 %, a branch-free bound on every pair 50 %).
-@inline function _cutoff_of(R_sq::T, p_i) where {T}
-    return (R_sq, T(1.01) * R_sq, sqrt(R_sq), maximum(abs, p_i))
-end
-@inline function _in_cutoff(d2::T, (R_sq, R_hi, R, a_i)::NTuple{4, T}, p_j) where {T}
-    inside = d2 <= R_sq
-    shell  = !inside & (d2 <= R_hi)
-    shell && return sqrt(d2) <= R + 4 * eps(T) * (max(a_i, maximum(abs, p_j)) + R)
-    return inside
-end
-@inline _in_cutoff(d2::T, R_sq::T, p_i, p_j) where {T} = _in_cutoff(d2, _cutoff_of(R_sq, p_i), p_j)
+# The squared cutoff of the neighbour lists: `R²` widened by `64 eps` (a relative 32 eps on the distance). A pair at the
+# cutoff itself (a lattice with `R` a multiple of the spacing) was listed or not by the rounding of its two positions
+# with the bare `d2 <= R²`, so that a uniform periodic lattice got different stencils at different particles (1-D,
+# R = 2Δx: 3 or 4 neighbours, i.e. one-sided ones; Shepard volumes 0.90-1.10 Δx instead of Δx). The tolerance is
+# relative to `R` only: a pair is decided by its computed squared distance alone, the same wherever the cloud lies (a
+# tolerance of the positions' magnitude listed a Float32 pair 0.25098 apart with R = 0.25 at the origin 10 000 and not
+# at 0). It covers the round-off of the positions of a lattice with `|x| ≲ 10 R`. Every search of the lists (the full
+# one, the repair, `_ensure_lists!`), the refresh of the distances (`refresh_geometry!`) and the capacity estimates
+# use it; the bins are wider than it (`GlobalBins`), so the ±1-bin window holds every listed pair.
+@inline _cutoff_sq(R::T) where {T} = R^2 * (1 + 64 * eps(T))
+# A bound of it for the host-side searches around a point (`_collect_near!`), which compute the distances otherwise
+@inline _mark_sq(R::T) where {T} = _cutoff_sq(R) * (1 + 16 * eps(T))
 
 @inline function _count_neighbours!(i, counts, pos, bin_of, cell_start, cell_particles, bin_neighbors, L, L_inv, R_sq)
     c = 0
-    cut = _cutoff_of(R_sq, @inbounds pos[i])
     @inbounds for b in bin_neighbors[bin_of[i]]
         for s in cell_start[b]:(cell_start[b + 1] - 1)
             j = cell_particles[s]
             if i != j
                 dist = get_distance(pos, i, j, L, L_inv)
-                _in_cutoff(sum(abs2, dist), cut, pos[j]) && (c += 1)
+                sum(abs2, dist) <= R_sq && (c += 1)
             end
         end
     end
@@ -448,14 +440,13 @@ end
 @inline function _write_neighbours!(i, pos, bin_of, cell_start, cell_particles, bin_neighbors, L, L_inv, R_sq,
                                     ranges, offsets, indices, weights, distances, weight_func)
     r = ranges[i]
-    cut = _cutoff_of(R_sq, @inbounds pos[i])
     @inbounds for b in bin_neighbors[bin_of[i]]
         for s in cell_start[b]:(cell_start[b + 1] - 1)
             j = cell_particles[s]
             if i != j
                 dist = get_distance(pos, i, j, L, L_inv)
                 d2 = sum(abs2, dist)
-                if _in_cutoff(d2, cut, pos[j])
+                if d2 <= R_sq
                     write_idx = first(r) + offsets[i] * step(r)
                     offsets[i] += 1
                     indices[write_idx]   = j

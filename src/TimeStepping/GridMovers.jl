@@ -215,22 +215,21 @@ function refresh_geometry!(pg::ParticleGrid{D, M, T}) where {D, M, T}
     nb = pg.neighbor
     foreach_particle(_refresh_slots!, get_backend(), pg.meta.N,
         (pg.core.positions, nb.ranges, nb.indices, nb.distances, nb.weights, pg.domain.L_wrap, pg.domain.invL_wrap,
-         pg.meta.R^2, nb.weight_func, zero(T)))
+         _cutoff_sq(pg.meta.R), nb.weight_func, zero(T)))
     pg.meta.geometry_version = _next_geometry_version!()
     return nothing
 end
 
 # Kernel body: distances and weights of the existing neighbour slots of particle `i`.
-# (the cutoff test of the search, `_in_cutoff`: a bare `d2 <= R_sq` zeroed the weights of listed pairs at the cutoff,
-# 12 of 80 on an unmoved 1-D lattice with R = 2Δx)
+# (`R_sq`: the cutoff of the search, `_cutoff_sq`; the bare R² zeroed the weights of listed pairs at the cutoff, 12 of 80
+# on an unmoved 1-D lattice with R = 2Δx)
 @inline function _refresh_slots!(i, pos, ranges, indices, distances, weights, L, L_inv, R_sq, wf, zero_T)
-    cut = _cutoff_of(R_sq, @inbounds pos[i])
     @inbounds for k in ranges[i]
         j    = indices[k]
         dist = get_distance(pos, i, j, L, L_inv)
         d2   = sum(abs2, dist)
         distances[k] = dist
-        weights[k]   = _in_cutoff(d2, cut, pos[j]) ? wf(d2) : zero_T
+        weights[k]   = d2 <= R_sq ? wf(d2) : zero_T
     end
     return nothing
 end
