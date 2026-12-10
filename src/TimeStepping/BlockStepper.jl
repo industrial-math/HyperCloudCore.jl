@@ -1233,7 +1233,7 @@ end
 function _part_flag_pass!(pt::_BlockStepPart, eq, i::Int, full::Bool, dt)
     stages = pt.ts.stages
     _launch_flag_pass!(pt.ts, eq, pt.pg, i, full, pt.pg.meta.N, _num_local(pt.ts), _mood_implicit_parts(stages, i, dt, _has_implicit(pt.ts));
-                       dt = _mood_check_step(stages, dt))
+                       dt = _mood_check_step(stages, i, dt))
     return nothing
 end
 

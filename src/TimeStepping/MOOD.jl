@@ -327,6 +327,9 @@ a violation below a few units of round-off of the state's scale isn't one either
        τ = min( gate · Δt · |N(U, ∇U)| ,  tolerance · N^(−3/(2D)) · S )    where it is rough,
        τ = 0                                                             next to a jump of any component,
 
+   - `Δt` is the elapsed time from the reference to the candidate. It is the Euler substep length for a substep,
+     the explicit abscissa times the full step for an explicit or IMEX stage, or the full step for the final
+     combination.
    - `|N|` = [`nonadvective_rate`](@ref)`(eq, U_i, ∇U_i)`: along a particle path `DU/Dt = −N(U, ∇U)`, so an exact solution
      leaves the range of the states it is transported from by `Δt |N|` in a step `Δt` (for the Euler equations the
      compression `U div u` and the pressure terms). The maximum principle belongs to the transport alone. `|N|` is
@@ -559,12 +562,12 @@ the block pipeline over all blocks), a violating component is accepted if
      that range (measured on vortices and shear layers of a BGK model: 0.2 to 2 %), a first-order one does not; the
      maximum principle of the transport is that of the first-order scheme.
    - `relax · |ΔI|`: the implicit part of the candidate, `ΔI = Σ_j c_j K_j` over the stages (`K_j` the implicit
-     source of stage `j`, `c_j` its coefficient in the candidate times the step), which is not transport: the
-     relaxation moves a component towards its equilibrium whatever its neighbours are. All implicit terms of the
-     candidate count, not only that of its own stage: the last stage of an IMEX tableau carries those of the earlier
-     ones, and where the distribution is far from its equilibrium (the layer in front of a diffuse wall that moves or
-     has another temperature than the gas) they made the candidates of the first particles next to the wall leave
-     their range in every step. Zero for an explicit tableau or without implicit sources.
+     source of stage `j`). For a stage candidate `c_j = Δt a[i,j]` and for the final combination `c_j = Δt b[j]`,
+     where `Δt` is the full step. An Euler substep uses only its reference stage's source times the substep
+     length if implicit sources are applied explicitly. Without implicit sources the increment is zero.
+     The relaxation moves a component towards its equilibrium whatever its neighbours are. In the layer in front
+     of a moving or non-isothermal diffuse wall, the implicit terms of several stages can make a candidate leave
+     its range in every step.
    - `r ≤ flat · S`: a component that is constant up to the noise level of the distribution may leave its range by
      that range (the grid noise of a gas at rest, of the tails).
    - A component is **rough** where the largest second difference over the stencil (as `MOODu3`) exceeds both

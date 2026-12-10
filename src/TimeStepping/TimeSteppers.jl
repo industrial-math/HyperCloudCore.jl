@@ -227,7 +227,9 @@ not increase (ARS(2,3,3): `c = (0, γ, 1 − γ)`), and against `Y_{i-1}` the th
 checked against the bounds of the second, at `0.79 Δt`, which flagged a large part of a Lagrangian cloud
 in every step (the particle adaptivity then found no particle outside the excluded bands). The
 curvature test of `MOODu2` uses the scheme's cached gradients, those of `Y_{i-1}`. `mood_substeps =
-false` checks the stage candidates everywhere.
+false` checks the stage candidates everywhere. The time in the rate tolerance of `MOODu3` is
+`Δt/C` for an Euler substep, `c_t[i] * Δt` for a stage (the explicit abscissa also for IMEX),
+and `Δt` for the final combination when checked against `Uⁿ`.
 
 # Keyword options
 - `full_search_per_stage = false`: rebuild the neighbour topology at every stage position
@@ -782,9 +784,12 @@ function _mood_implicit_parts(ts::_Stages{D, M, T}, i::Int, dt, with_implicit::B
     return (ts.K_I_stages, cs)
 end
 
-# The step the candidate of a MOOD check lies ahead of its reference: the Euler substep `Δt/C` of an SSP tableau, or
-# else at most the step (the stage candidates against `Uⁿ`)
-@inline _mood_check_step(ts::_Stages, dt) = _checks_substeps(ts) ? dt * ts.substep_ratio : dt
+# The time from the reference to the candidate: an Euler substep of Y_{i-1}, a stage at the explicit
+# abscissa from Uⁿ, or the final combination from Uⁿ.
+@inline function _mood_check_step(ts::_Stages, i::Int, dt)
+    _checks_substeps(ts) && return dt * ts.substep_ratio
+    return i <= ts.num_stages ? ts.tableau.c_t[i] * dt : dt
+end
 # MOOD checks the Euler substeps (an SSP tableau, a criterion that flags anything)
 @inline _checks_substeps(ts::_Stages) = ts.substep_ratio > zero(ts.substep_ratio) && !(ts.mood.criterion isa NoMOOD)
 # The reference of a MOOD check at checkpoint `i` (the bounds of the DMP, the ranges of the plateau test): the state an
@@ -944,7 +949,7 @@ end
 function _part_flag_pass!(pt::_StandardPart, eq, i::Int, full::Bool, dt)
     ts = pt.ts
     _mood_flag_pass!(ts.mood, ts.work, ts.divergence_interpolator, pt.pg, _mood_reference(ts, i), _mood_candidate(ts, i), full, eq,
-                     _mood_check_step(ts, dt); parts = _mood_implicit_parts(ts, i, dt, _has_implicit(ts)))
+                     _mood_check_step(ts.stages, i, dt); parts = _mood_implicit_parts(ts, i, dt, _has_implicit(ts)))
     return nothing
 end
 # (the PAD of the flag pass checks the whole state: nothing across blocks)
