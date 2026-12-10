@@ -329,7 +329,8 @@ a violation below a few units of round-off of the state's scale isn't one either
 
    - `Δt` is the elapsed time from the reference to the candidate. It is the Euler substep length for a substep,
      the explicit abscissa times the full step for an explicit or IMEX stage, or the full step for the final
-     combination.
+     combination. (A checked stage with explicit abscissa 0, which no built-in tableau has, gets `τ = 0`: its
+     candidate holds no explicit flux, so every excursion beyond round-off that is not a smooth extremum is flagged.)
    - `|N|` = [`nonadvective_rate`](@ref)`(eq, U_i, ∇U_i)`: along a particle path `DU/Dt = −N(U, ∇U)`, so an exact solution
      leaves the range of the states it is transported from by `Δt |N|` in a step `Δt` (for the Euler equations the
      compression `U div u` and the pressure terms). The maximum principle belongs to the transport alone. `|N|` is
