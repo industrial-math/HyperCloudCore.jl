@@ -88,8 +88,8 @@ struct MOODEvent{M, T}
 end
 @inline _new_event(::Nothing, ::State) = nothing
 @inline _new_event(rec, ::State{M, T}) where {M, T} =
-    MOODEvent{M, T}(0x0000, Int32(0), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), ntuple(_ -> false, Val(M)),
-                    ntuple(_ -> zero(T), Val(M)), ntuple(_ -> zero(T), Val(M)), ntuple(_ -> zero(T), Val(M)))
+    MOODEvent{M, T}(0x0000, Int32(0), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), ntuple(@inline(_ -> false), Val(M)),
+                    ntuple(@inline(_ -> zero(T)), Val(M)), ntuple(@inline(_ -> zero(T)), Val(M)), ntuple(@inline(_ -> zero(T)), Val(M)))
 
 # Component `m` is rejected for the reasons `bits`. The worst one is kept: the largest v / (hi − lo), compared without
 # the division (a range of zero is the largest).
