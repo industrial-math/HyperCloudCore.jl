@@ -525,12 +525,29 @@ function _step_parts!(ex, parts, eq, time::Real, dt::T) where {T}
             _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
             moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
         end
-        _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
+        _explicit_rhs_used(sb1, i) && _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
     end
     _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
     _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
     _foreach_part(pt -> _part_end!(pt, eq, time, dt), parts)
     return nothing
+end
+
+# Whether the right-hand side of stage `i` enters anything: a later stage or the final combination (column `i` of the
+# tableau below the diagonal, and its final weight; the implicit part evaluated explicitly at a stage without a diagonal
+# entry: column `i` from the diagonal down), or the Euler substeps MOOD checks. A stiffly accurate IMEX tableau has
+# neither for its last explicit stage (ARS222: `b̃₃ = 0`) nor for the explicit evaluation of its first implicit stage
+# (`a[:, 1] = b₁ = 0`): those passes (a flux pass, a reduction of the sources and their evaluation, a third of the
+# transport of a step) computed what the predictor skips (`_stage_sum` adds no term with a zero coefficient, and so do
+# the implicit terms of the MOOD checks, `_implicit_sum`). The results are bit for bit those of the full evaluation.
+_explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a_t, sb.tableau.b_t, i, i + 1)
+_implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)
+function _column_used(A, b, i::Int, from::Int)
+    iszero(b[i]) || return true
+    for j in from:length(b)
+        iszero(A[j, i]) || return true
+    end
+    return false
 end
 
 # Stage `i` of the parts (the final combination for `i == s + 1`): the predictor, the implicit sources (a stage with an
@@ -544,7 +561,10 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real) where 
     _foreach_part(pt -> _part_predictor!(pt, i, dt), parts)
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
-        _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, abs(a_ii) > T(1e-14))   # (Δt > 0 here, see `_step_parts!`)
+        implicit = abs(a_ii) > T(1e-14)
+        # (a stage without an implicit diagonal only evaluates the sources, into `K_I[i]`: not where nothing reads it)
+        (implicit || _implicit_rhs_used(sb1, i)) &&
+            _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, implicit)                # (Δt > 0 here, see `_step_parts!`)
     end
     _parts_apply_bcs!(ex, parts, eq, i, t_i)
     return t_i
@@ -578,7 +598,7 @@ function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
             copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
             expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
         end
-        _parts_rhs!(ex, parts, eq, i - 1, t_prev, false)
+        _explicit_rhs_used(sb1, i - 1) && _parts_rhs!(ex, parts, eq, i - 1, t_prev, false)
         full = false
     end
 end
