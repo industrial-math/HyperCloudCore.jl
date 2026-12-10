@@ -893,8 +893,9 @@ end
 
 Starts the step from `t` to `t + dt` of every free body of the grid: the load of the fluid at `t` (if the equation
 has one, [`stress_moments_type`](@ref); [`body_load`](@ref), from the states of the body's ghosts), the contact model,
-the clearance. `launch!(out)` fills `out[p]` with the stress moments of particle `p`, ghosts included (the kernel pass
-of the stepper over its state, whose ghosts the boundary conditions have set).
+the clearance. `launch!(out)` fills `out[p]` with the stress moments of particle `p`, ghosts included. (The steppers
+apply the boundary conditions at `t` to a copy of their state, at the scheme's orders, and take the moments from it:
+the ghosts of the state itself hold the conditions of the previous step's end, or the interpolated states of a sweep.)
 """
 function advance_bodies!(eq, pg::ParticleGrid{D, M, T}, t, dt, launch!) where {D, M, T}
     geom = pg.geometry

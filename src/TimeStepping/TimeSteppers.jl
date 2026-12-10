@@ -503,8 +503,11 @@ _part_launch(body::F, pt::_StandardPart, args::Tuple) where {F} = foreach_partic
 
 # The step of the parts from `time` to `time + dt` (see `GeneralRKTimeStepper` for the algorithm): the stages with the
 # MOOD checkpoints, in lockstep over the parts
-function _step_parts!(ex, parts, eq, time::Real, dt::T) where {T}
+function _step_parts!(ex, parts, eq, time::Real, dt::T, body_moments! = nothing) where {T}
     _foreach_part(pt -> _part_begin!(pt, eq, time, dt), parts)
+    # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step are
+    # then a function of time, like those of the pieces with a prescribed motion)
+    body_moments! === nothing || _advance_free_bodies!(ex, parts, eq, time, dt, body_moments!)
     p1        = first(parts)
     sb1       = _part_stages(p1)
     s         = sb1.num_stages
@@ -974,28 +977,31 @@ end
 function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid, time::Real, dt::T) where {D, M, T}
     max_order = scheme_order(ts.divergence_interpolator)
     has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), max_order)
-    # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step
-    # are then a function of time, like those of the pieces with a prescribed motion)
+    # the step of the one part, the stepper's grid and state (with free bodies: their step from the load at its start)
+    parts = (_StandardPart(pg, ts),)
     if has_free_bodies(pg.geometry)
-        _initial_ghosts!(_NoExchange(), (_StandardPart(pg, ts),), eq, time, dt)
-        advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, pg.rhos, eq)))
+        _step_parts!(_NoExchange(), parts, eq, time, dt,
+                     (out, Y) -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, eq)))
+    else
+        _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
-    # the step of the one part, the stepper's grid and state
-    _step_parts!(_NoExchange(), (_StandardPart(pg, ts),), eq, time, dt)
     has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
     return nothing
 end
 
-# The ghosts of the state from the boundary conditions at `time`, before the first step of the free bodies: their load
-# is the traction of the ghosts' states (`body_load`), which every later step finds set by the boundary conditions of
-# the previous step's end, but the first finds as the initial state has them (an initial condition evaluated there: the
-# gas without what the wall emits). The conditions run on the first stage's buffer, which gives the ghosts back.
-function _initial_ghosts!(ex, parts, eq, time, dt)
-    any(b -> length(b.times) == 1, free_bodies(first(parts).pg)) || return nothing      # (one knot: no step taken yet)
-    _foreach_part(pt -> _part_begin!(pt, eq, time, dt), parts)                          # (the sizes of the buffers)
+# The step of the free bodies from `time` to `time + dt` (`advance_bodies!`), from the load of the fluid at the step's
+# start: the traction of their ghosts' states (`body_load`), which must be what the wall's conditions make of the state
+# at `time`. The state's own ghosts are not that: they hold the conditions of the previous step's end with that step's
+# orders, and after the sweep of a moving piece the interpolated states of the particles it moved. The conditions run on
+# a copy of the state in the first stage's buffer (after `_part_begin!`: the orders at the maximum and `rho_n` the
+# state, as in the step's first stage, whose predictor then overwrites the whole buffer), and the moments are taken
+# from there. Nothing else is written: the state, the orders and the MOOD state stay as they are.
+# `moments!(out, Y)` fills `out[p]` with the stress moments of particle `p` of the state array `Y` (of a part's layout).
+function _advance_free_bodies!(ex, parts, eq, time, dt, moments!::F) where {F}
     _foreach_part(pt -> copyto!(parent(_part_stage(pt, 1)), 1, _part_state(pt), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
     _parts_apply_bcs!(ex, parts, eq, 1, time)
-    _foreach_part(pt -> copyto!(_part_state(pt), 1, parent(_part_stage(pt, 1)), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
+    pt = only(parts)                                        # (a state split over devices has no free bodies)
+    advance_bodies!(eq, pt.pg, time, dt, out -> moments!(out, parent(_part_stage(pt, 1))))
     return nothing
 end
 

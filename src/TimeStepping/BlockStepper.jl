@@ -909,15 +909,15 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
     # moving pieces: the ghosts and the region at the step's time first (the sweep may change the particle set)
     has_moving_pieces(pg.geometry) &&
         _with_block_vectors(v -> _sync_boundaries!(pg, T(time), max_order; states = v), bs, pg)
-    # free bodies: the velocities of this step from the load of the fluid at its start (the moments of every particle
-    # over its blocks)
+    # the step of the one part that holds the whole state, without exchanges (with free bodies: their step from the load
+    # at its start, the moments of every particle over its blocks)
+    parts = (_OnePart(pg, ts, bs),)
     if has_free_bodies(pg.geometry)
-        _initial_ghosts!(_NoExchange(), (_OnePart(pg, ts, bs),), eq, time, dt)
-        advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N,
-                                                                  (out, parent(bs.data), _keq(ts, eq), pg.meta.N, nb)))
+        _step_parts!(_NoExchange(), parts, eq, time, dt,
+                     (out, Y) -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, _keq(ts, eq), pg.meta.N, nb)))
+    else
+        _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
-    # the step of the one part that holds the whole state, without exchanges
-    _step_parts!(_NoExchange(), (_OnePart(pg, ts, bs),), eq, time, dt)
     has_moving_pieces(pg.geometry) &&
         _with_block_vectors(v -> sweep_boundaries!(pg, time, time + dt, max_order; states = v), bs, pg)
     return nothing
