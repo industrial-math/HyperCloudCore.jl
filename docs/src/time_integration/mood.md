@@ -163,6 +163,7 @@ loop
     dirty ← C ⊕ order_reach(interp, strategy)       # hops
     recompute gradients of Y_{k-1} on C,
               K_E[k-1] on dirty
+    (conservative walls: dirty ← dirty ∪ layer particles whose wall emission changed)
     re-form Y_k
 end
 ```
@@ -170,7 +171,7 @@ end
 Some properties of this loop:
 
 - **Termination.** Every pass lowers at least one order, and orders are bounded below by 1.
-- **Exact locality.** Within a checkpoint the stage state $Y_{k-1}$ is fixed, so an order change can only alter the reconstruction of the dropped particle itself and the fluxes up to `order_reach` hops away (0 for Central, WENO and Upwind; 1 for MUSCL; 2 for MUSCL with `EPD2`). Outside that set $K_{E,k-1}$ is unchanged and the candidate would pass again, so only the dirty set is re-checked.
+- **Exact locality.** Within a checkpoint the stage state $Y_{k-1}$ is fixed, so an order change can only alter the reconstruction of the dropped particle itself and the fluxes up to `order_reach` hops away (0 for Central, WENO and Upwind; 1 for MUSCL; 2 for MUSCL with `EPD2`). Outside that set $K_{E,k-1}$ is unchanged and the candidate would pass again, so only the dirty set is re-checked. One exception: next to a [conservative wall](@ref "Wall Faces") the wall's emission into a layer particle depends on the residuals of the band around it (the factor $\mu$), which the recomputed fluxes change up to two stencils away; the closure adds the layer particles whose factor changed to the dirty set after the pass, so they are checked again too (before, their candidates were not: final states 8.4e-4 off a run with a wider check).
 - **No cascades.** Forcing reads a snapshot of the orders after the decrements, so a forced particle never forces its own neighbours in the same pass, and a particle is never lowered twice in one pass.
 - **Orders persist.** Lowered orders stay lowered for the remaining stages of the step.
 

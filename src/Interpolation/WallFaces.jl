@@ -853,7 +853,10 @@ end
 @inline _mark_unclosed(z::SVector{L, T}, m::T) where {L, T} = map(x -> ifelse(x > zero(x), x, m), z)
 @inline _hand_over(a::T, z::T, e::T) where {T} = z > zero(T) ? (a / z) * e : z < zero(T) ? a / -z : zero(T)
 # The factor of a layer particle; `mu` gets what the emission pass has to apply now (the factor minus what the
-# right-hand side holds already: all of it after a full pass and for a particle whose fluxes were recomputed)
+# right-hand side holds already: all of it after a full pass and for a particle whose fluxes were recomputed).
+# A partial pass (MOOD lowered orders) changes the residuals next to the particles it recomputes, and through the factors
+# the emission into layer particles up to two stencils away, beyond the dirty mask of the orders' reach: a particle whose
+# factor changed joins the mask (`dirty`), so that MOOD checks its candidate again (it read only its own entry here).
 @inline function _wall_mu_body!(p, mu, applied, r2, zz, role, indices, ranges, cap, dirty, full)
     @inbounds begin
         role[p] == 0x02 || return nothing
@@ -863,7 +866,13 @@ end
             role[q] == 0x02 && (μ += _safe_ratio.(r2[q], zz[q]))
         end
         μ = clamp.(μ, -one(cap), cap)                 # (a wall emits no less than nothing)
-        mu[p] = (full || dirty[p]) ? μ : μ - applied[p]
+        if full || dirty[p]
+            mu[p] = μ
+        else
+            Δ = μ - applied[p]
+            mu[p] = Δ
+            all(iszero, Δ) || (dirty[p] = true)
+        end
         applied[p] = μ
     end
     return nothing
