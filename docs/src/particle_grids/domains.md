@@ -49,7 +49,8 @@ A shape of your own subtypes `AbstractShape{D, T}` and implements [`signed_dista
 
 Place static obstacles within the periodic period. The shape has no automatic periodic images.
 `ParticleGrid` samples both faces of each periodic axis at half the nominal spacing and throws an
-`ArgumentError` when a static boundary makes one sample interior and its periodic counterpart exterior.
+`ArgumentError` when the signed distances at matching samples lie on opposite sides of the boundary
+and both exceed $10^{-6}$ times that axis's nominal spacing in magnitude.
 
 ### Wall geometry per particle
 

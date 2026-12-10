@@ -313,6 +313,7 @@ function _check_static_periodic_seams(geom::GeometricDomain{GEO, D, T}, dx) wher
     lo, hi = geom.mins, geom.maxs
     for d in 1:D
         geom.is_periodic[d] || continue
+        tol = T(1e-6) * dx[d]
         intervals = ntuple(k -> k == d ? 0 : ceil(Int, 2 * (hi[k] - lo[k]) / dx[k]), Val(D))
         for I in CartesianIndices(map(n -> 0:n, intervals))
             x = Space{D, T}(ntuple(Val(D)) do k
@@ -321,9 +322,10 @@ function _check_static_periodic_seams(geom::GeometricDomain{GEO, D, T}, dx) wher
                 return lo[k] + (hi[k] - lo[k]) * (I[k] / T(intervals[k]))
             end)
             y = Base.setindex(x, hi[d], d)
-            inside_x = _inside(shape, x)
-            inside_x == _inside(shape, y) && continue
-            outside = inside_x ? y : x
+            phi_x = signed_distance(shape, x)
+            phi_y = signed_distance(shape, y)
+            (phi_x < -tol && phi_y > tol || phi_y < -tol && phi_x > tol) || continue
+            outside = phi_x > tol ? x : y
             has_moving_pieces(geom) && _probe(shape, outside)[4] !== nothing && continue
             throw(ArgumentError("ParticleGrid: the shape disagrees across periodic axis $d at $x and $y. " *
                                 "Static obstacles must stay inside the periodic period, with matching interior on its two faces."))

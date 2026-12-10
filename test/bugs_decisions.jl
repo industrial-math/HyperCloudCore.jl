@@ -51,16 +51,29 @@ end
     @test 0.8 - dt - right_face ≈ 0.1 atol = 1e-14
 end
 
+struct DecisionsWavyWall{T} <: AbstractShape{2, T}
+    height::T
+    amplitude::T
+end
+HyperCloudCore.signed_distance(w::DecisionsWavyWall{T}, x::Space{2, T}) where {T} =
+    x[2] - (w.height + w.amplitude * sin(T(2π) * x[1]))
+HyperCloudCore.bounding_box(::DecisionsWavyWall{T}) where {T} = (Space{2, T}(-Inf, -Inf), Space{2, T}(Inf, Inf))
+
 @testset "Static obstacles at a periodic seam" begin
     channel = Cuboid((0.0, 0.0), (1.0, 1.0); open = (true, false))
-    function grid(cx)
-        shape = channel - Tagged(Ball((cx, 0.37), 0.12), 5)
+    function grid(shape)
         geom = GeometricDomain(shape; is_periodic = (true, false), mins = (0.0, 0.0), maxs = (1.0, 1.0))
         return ParticleGrid(geom, (0.05, 0.05), ExponentialWeightFunction(1.0, 0.125), 1)
     end
-    @test_throws ArgumentError grid(0.0)
-    @test_throws ArgumentError grid(0.95)
-    @test domain_volume(grid(0.5)) ≈ 1 - π * 0.12^2 atol = 1e-4
+    obstacle(cx) = channel - Tagged(Ball((cx, 0.37), 0.12), 5)
+    @test_throws ArgumentError grid(obstacle(0.0))
+    @test_throws ArgumentError grid(obstacle(0.95))
+    @test domain_volume(grid(obstacle(0.5))) ≈ 1 - π * 0.12^2 atol = 1e-4
+
+    tilted = intersect(channel, Tagged(HalfSpace((0.0, 0.3), (0.2, -1.0)), 6))
+    @test_throws ArgumentError grid(tilted)
+    wavy = intersect(channel, Tagged(DecisionsWavyWall(0.25, 0.2), 5))
+    @test grid(wavy).meta.N > 0
 end
 
 HyperCloudCore.build_limiter(::Val{:decisions_limiter}, conf::Dict, ctx::Dict) = MinmodLimiter(conf[:custom_mode])
