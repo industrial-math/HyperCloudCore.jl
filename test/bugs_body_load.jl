@@ -48,3 +48,53 @@ end
     @test 0.97 < dt * sum(f -> f[1], F) / (P0 - gas()) < 1.01
     @test body_state(body, 0.1).center[1] == 0.5
 end
+
+# A fluid whose wall traction is its one moment times the wall normal: a uniform pressure
+struct _PressureProbe{T} <: HyperbolicPDE{2, 1, T} end
+HyperCloudCore.wall_traction(::_PressureProbe, m, wall) = m[1] * wall.normal
+
+@testset "Uniform pressure on a thin slab and an L-shaped body: no force, no torque (Float32, Float64)" begin
+    # The fit of the ghosts at a facet of a slab thinner than the spacing: its ghosts form one column, collinear, and in
+    # Float32 the normal matrix of the affine fit was not singular by round-off (x-force −0.50, torque 0.019 under a
+    # pressure of 5 on a body of perimeter 0.5; −2.68 at one facet)
+    for T in (Float32, Float64)
+        thin = Cuboid((T(0.42), T(0.40)), (T(0.46), T(0.61)))
+        ell  = union(Cuboid((T(0.34), T(0.35)), (T(0.60), T(0.46))), Cuboid((T(0.49), T(0.39)), (T(0.60), T(0.65))))
+        for shape in (thin, ell)
+            body = free_body(Tagged(shape, 7); mass = 1, center = (0.5, 0.5), rotate = false)
+            geom = GeometricDomain(Cuboid((zero(T), zero(T)), (one(T), one(T)); open = true) - body;
+                                   mins = (0, 0), maxs = (1, 1), is_periodic = true)
+            pg = ParticleGrid(geom, (T(0.05), T(0.05)), ExponentialWeightFunction(one(T), T(0.125)), 1)
+            N  = pg.meta.N
+            x, isb = pg.core.positions[1:N], pg.core.is_boundary[1:N]
+            F, τ = body_load(_PressureProbe{T}(), pg, body, fill(SVector(T(5)), N), x, isb, zero(T))
+            @test norm(F) <= 100 * eps(T) * 5 && norm(τ) <= 100 * eps(T) * 5
+            # a 2-D transport gas at rest, the same state at every particle (its stress: the pressure 2 on every wall)
+            eq = DiscreteTransport(Val(4), [(1, 0), (-1, 0), (0, 1), (0, -1)]; T = T)
+            m  = stress_moments(eq, State{4, T}(1, 1, 1, 1))
+            F, τ = body_load(eq, pg, body, fill(m, N), x, isb, zero(T))
+            @test norm(F) <= 100 * eps(T) * 2 && norm(τ) <= 100 * eps(T) * 2
+        end
+    end
+end
+
+@testset "The fit at a facet changes continuously as a particle crosses the reach" begin
+    # (a ghost that left the reach changed the load of a facet from 8 to 0 in a displacement of 2e-5)
+    r   = 0.2
+    pos = [SVector(0.05, 0.02), SVector(0.1, -0.08), SVector(-0.07, 0.03), SVector(0.0, 0.0)]
+    val = [SVector(1.0), SVector(2.0), SVector(1.5), SVector(9.0)]
+    fit(p) = begin
+        pos[end] = p
+        bins = HyperCloudCore._bin_points(pos, falses(4), 4, SVector(-1.0, -1.0), SVector(1.0, 1.0), r, SVector(0.0, 0.0), SVector(0.0, 0.0))
+        first(HyperCloudCore._fit_at(bins, pos, val, SVector(0.0, 0.0), r, 1))
+    end
+    @test abs(fit(SVector(0.0, r - 1e-6))[1] - fit(SVector(0.0, r + 1e-6))[1]) < 1e-4
+    # three collinear particles span one direction: the fit there is linear along it, the mean across it (in Float32
+    # too, where round-off made the normal matrix of the old fit look regular)
+    for T in (Float32, Float64)
+        p = [SVector{2, T}(0.1, y) for y in (-0.1, 0.0, 0.1)]
+        v = [SVector(T(1) + 3y) for (_, y) in p]
+        bins = HyperCloudCore._bin_points(p, falses(3), 3, SVector{2, T}(-1, -1), SVector{2, T}(1, 1), T(0.3), SVector{2, T}(0, 0), SVector{2, T}(0, 0))
+        @test first(HyperCloudCore._fit_at(bins, p, v, SVector{2, T}(0, 0.05), T(0.3), 1))[1] ≈ T(1.15) rtol = 10eps(T)
+    end
+end
