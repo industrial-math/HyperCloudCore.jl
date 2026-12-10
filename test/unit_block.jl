@@ -681,6 +681,14 @@ using HyperCloudCore: kernel_ir_findings
         @test block_vs_full(bs, view(pg_f.rhos, 1:pg_f.meta.N)) < 1e-13
         @test all(i -> pg_b.core.is_boundary[i] || pg_b.core.positions[i][1] < 1.0 - 0.5t + h, 1:pg_b.meta.N)
         @test all(i -> all(isfinite, block_view(bs, 1)[i]), 1:pg_b.meta.N)
+        # the wall passes next to a moving piece: the static walls of one condition stay one group, the piece's tag runs alone
+        wall = MirrorBC(ReflectOp())
+        obstacle = Cuboid((0.0,), (1.5,)) - Moving(Tagged(Cuboid((0.6,), (0.8,)), 3), translating((0.25,)))
+        go = GeometricDomain(obstacle; mins = (0.0,), maxs = (1.5,), bc_map = Dict{Int, AbstractBoundaryCondition}(1 => wall, 2 => wall, 3 => wall))
+        pg_o = ParticleGrid(go, (h,), ExponentialWeightFunction(1.0, 2.5h), 2)
+        @test HyperCloudCore._wall_group(pg_o.geometry, 1, wall) == HyperCloudCore._wall_group(pg_o.geometry, 2, wall) == (1, 2)
+        @test HyperCloudCore._wall_group(pg_o.geometry, 3, wall) == (3,)
+        @test HyperCloudCore._wall_group(gb, 1, gb.bc_map[1]) == (1,) && HyperCloudCore._wall_group(gb, 2, gb.bc_map[2]) == (2,)
     end
 
     @testset "A free piston: the load of the gas on a body, the same in both pipelines" begin
