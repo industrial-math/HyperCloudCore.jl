@@ -911,9 +911,11 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
         _with_block_vectors(v -> _sync_boundaries!(pg, T(time), max_order; states = v), bs, pg)
     # free bodies: the velocities of this step from the load of the fluid at its start (the moments of every particle
     # over its blocks)
-    has_free_bodies(pg.geometry) &&
+    if has_free_bodies(pg.geometry)
+        _initial_ghosts!(_NoExchange(), (_OnePart(pg, ts, bs),), eq, time, dt)
         advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N,
                                                                   (out, parent(bs.data), _keq(ts, eq), pg.meta.N, nb)))
+    end
     # the step of the one part that holds the whole state, without exchanges
     _step_parts!(_NoExchange(), (_OnePart(pg, ts, bs),), eq, time, dt)
     has_moving_pieces(pg.geometry) &&

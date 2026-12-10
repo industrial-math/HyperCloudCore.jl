@@ -976,11 +976,26 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), max_order)
     # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step
     # are then a function of time, like those of the pieces with a prescribed motion)
-    has_free_bodies(pg.geometry) &&
+    if has_free_bodies(pg.geometry)
+        _initial_ghosts!(_NoExchange(), (_StandardPart(pg, ts),), eq, time, dt)
         advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, pg.rhos, eq)))
+    end
     # the step of the one part, the stepper's grid and state
     _step_parts!(_NoExchange(), (_StandardPart(pg, ts),), eq, time, dt)
     has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
+    return nothing
+end
+
+# The ghosts of the state from the boundary conditions at `time`, before the first step of the free bodies: their load
+# is the traction of the ghosts' states (`body_load`), which every later step finds set by the boundary conditions of
+# the previous step's end, but the first finds as the initial state has them (an initial condition evaluated there: the
+# gas without what the wall emits). The conditions run on the first stage's buffer, which gives the ghosts back.
+function _initial_ghosts!(ex, parts, eq, time, dt)
+    any(b -> length(b.times) == 1, free_bodies(first(parts).pg)) || return nothing      # (one knot: no step taken yet)
+    _foreach_part(pt -> _part_begin!(pt, eq, time, dt), parts)                          # (the sizes of the buffers)
+    _foreach_part(pt -> copyto!(parent(_part_stage(pt, 1)), 1, _part_state(pt), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
+    _parts_apply_bcs!(ex, parts, eq, 1, time)
+    _foreach_part(pt -> copyto!(_part_state(pt), 1, parent(_part_stage(pt, 1)), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
     return nothing
 end
 

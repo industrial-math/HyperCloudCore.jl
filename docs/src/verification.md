@@ -108,6 +108,29 @@ load exactly (``\sum v^2 f = 15``) and the first step's velocity ``\Delta t F / 
 give the same trajectory to round-off over 80 steps, the KernelAbstractions backend to ``10^{-11}``; a plate with an
 initial velocity in a fluid without a load moves like the plate with the prescribed motion (positions to ``10^{-12}``).
 
+The load is the traction of the body's ghosts, the states the wall's condition gives. A slab held in a drifting
+transport gas (periodic tube, a wall that emits what it receives, ``h = 1/40``): the first load is that of the uniform
+gas against the wall exactly (11.875), and the load's impulse up to ``t = 0.1`` is 0.98 of the momentum the gas loses.
+Fitted from the interior particles the load started at 0 (a uniform gas has the same momentum flux on every side of a
+closed surface; the wall's emission makes the force) and grew as the gas next to the wall took the emission up: 1.78 at
+the second step, an impulse of 0.76 of what the gas lost.
+
+With HyperCloud's BGK model (2-D, 8² velocities, a disc of radius 0.15 in the periodic unit square, the gas drifting with
+(0.3, 0.2), a diffuse wall at the temperature of the gas, block pipeline, ARS222, MUSCL with a limiter, jittered cloud,
+``t = 0.1``), the impulse of the load over the momentum the gas loses, and the first load against the exact one of the
+uniform gas on the velocity grid, (0.258, 0.172):
+
+| ``N`` across | 12 | 24 | 48 |
+|:--|:--|:--|:--|
+| body held at rest: ghosts (interior fit) | 1.03 (0.28) | 0.91 (0.61) | 0.95 (0.82) |
+| free body: ghosts (interior fit) | 1.09 (0.31) | 0.89 (0.64) | 0.92 (0.83) |
+| first load, ``x`` component: ghosts (interior fit) | 0.320 (0) | 0.258 (0) | 0.257 (0) |
+
+The load of the body at rest is the same at 24 and 48 (mean 0.266 and 0.267 in ``x``); what remains is the gas's side:
+the ghost-state wall of a piece at rest loses 0.294 and 0.281, that of a static wall in the same place 0.254 and 0.263
+(0.31 and 0.15 at ``N = 12``, where the stencil radius exceeds the disc's). With `conservative = true` the gas of the
+moving piece loses more still (0.40, 0.37, 0.33), the load is the same (0.31, 0.25, 0.25).
+
 ## Wall faces: mass budgets
 
 With HyperCloud's BGK models and `diffuse_wall(…; conservative = true)`; MLS volumes. See [Wall Faces](@ref) for the

@@ -69,7 +69,7 @@ interior_indices(pg) = findall(i -> !pg.core.is_boundary[i], 1:pg.meta.N)
 # first four, 2.5-3 min for the last three), so that fewer processes than groups (4 on the CI runners) end together.
 const TEST_GROUPS = [
     "schemes"    => ["unit_schemes.jl"],
-    "blocks"     => ["unit_block.jl", "unit_checkpoint.jl", "bugs_stepper.jl"],
+    "blocks"     => ["unit_block.jl", "unit_checkpoint.jl", "bugs_stepper.jl", "bugs_body_load.jl"],
     "backends-a" => ["unit_backends.jl"],
     "backends-b" => ["unit_backends.jl"],
     "core"       => ["unit_core.jl", "bugs_grid.jl", "bugs_mood.jl", "bugs_moving.jl", "bugs_infra.jl", "bugs_followup.jl"],

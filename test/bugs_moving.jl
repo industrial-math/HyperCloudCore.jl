@@ -81,7 +81,8 @@ HyperCloudCore.wall_traction(::_PeriodicPressureFluid, moments, wall) = moments[
         x, isb = pg.core.positions[1:N], pg.core.is_boundary[1:N]
         moments = fill(SVector(5.0), N)
         force, _ = body_load(_PeriodicPressureFluid(), pg, body, moments, x, isb, 0.0)
-        @test abs(only(force)) <= 16eps(Float64)
+        # (round-off: the one-sided fit of the ghosts, 20 eps at the worst position; a missed periodic image is O(1))
+        @test abs(only(force)) <= 32eps(Float64)
     end
 end
 
