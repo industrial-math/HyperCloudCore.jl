@@ -10,6 +10,18 @@
     @test dense == [1, 1, 2]
 end
 
+@testset "Static obstacles at a periodic seam" begin
+    channel = Cuboid((0.0, 0.0), (1.0, 1.0); open = (true, false))
+    function grid(cx)
+        shape = channel - Tagged(Ball((cx, 0.37), 0.12), 5)
+        geom = GeometricDomain(shape; is_periodic = (true, false), mins = (0.0, 0.0), maxs = (1.0, 1.0))
+        return ParticleGrid(geom, (0.05, 0.05), ExponentialWeightFunction(1.0, 0.125), 1)
+    end
+    @test_throws ArgumentError grid(0.0)
+    @test_throws ArgumentError grid(0.95)
+    @test domain_volume(grid(0.5)) ≈ 1 - π * 0.12^2 atol = 1e-4
+end
+
 HyperCloudCore.build_limiter(::Val{:decisions_limiter}, conf::Dict, ctx::Dict) = MinmodLimiter(conf[:custom_mode])
 HyperCloudCore.build_mover(::Val{:decisions_mover}, conf::Dict, ctx::Dict) = ScaledLagrangianMover(conf[:mover_factor])
 HyperCloudCore.build_domain(::Val{:decisions_domain}, conf::Dict, ctx::Dict) = conf[:custom_range]
