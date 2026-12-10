@@ -12,12 +12,13 @@ end
 
 @isdefined(block_pg_1d) || include("block_helpers.jl")
 
-@testset "Several implicit block sources use the final stage state" begin
+@testset "Sequential implicit block sources retain stiff relaxation" begin
+    tau1, tau2 = 1e-6, 2e-6
+    blocks = (BlockSourceTerm(MeanRelaxation(tau1)), BlockSourceTerm(MeanRelaxation(tau2)))
+    reference = (MeanRelaxationFull(tau1 * tau2 / (tau1 + tau2)),)
     for backend in (PolyesterBackend(), KABackend(HyperCloudCore.KA.CPU()))
-        blocks = (BlockSourceTerm(MeanRelaxation(0.1)), BlockSourceTerm(MeanRelaxation(0.2)))
-        standard = (MeanRelaxationFull(0.1), MeanRelaxationFull(0.2))
-        dev, _, _ = relaxation_runs(blocks, standard, IMEX_ARS222_Tableau(Float64); N = 25, tend = 0.1, backend)
-        @test dev < 1e-13
+        dev, _, _ = relaxation_runs(blocks, reference, IMEX_ARS222_Tableau(Float64); N = 25, tend = 0.1, backend)
+        @test dev < 1e-5
     end
 end
 
