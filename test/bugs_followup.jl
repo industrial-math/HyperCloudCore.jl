@@ -109,3 +109,26 @@ end
         @test abs(u_w[1] - T(0.9)) < 100 * eps(T) && abs(u_t[1] - 1) < 100 * eps(T)
     end
 end
+
+# A stiff decay: a finite implicit solve, an infinite explicit rate
+struct _StiffDecay{T} <: AbstractImplicitSourceTerm
+    tau::T
+end
+HyperCloudCore.evaluate_source(s::_StiffDecay, U, p::Int, pg, t::Real) = -U / s.tau
+HyperCloudCore.implicit_solve(s::_StiffDecay, U, dt_coeff::Real, p::Int, pg, t::Real) = U / (1 + dt_coeff / s.tau)
+
+@testset "A step of length zero advances nothing, also with a stiff source" begin
+    # The hunt's fix evaluated the implicit sources explicitly at Δt = 0: with a stiff source the rate is infinite and the
+    # state became 0 · Inf = NaN (finite at Δt = 0.001). The driver now skips the stages of a zero-length step.
+    for T in (Float32, Float64)
+        pg = ParticleGrid(get_rectangular_domain(T, (-one(T),), (one(T),); is_periodic = true), (T(0.25),), ExponentialWeightFunction(one(T), T(0.6)), 1)
+        fill!(pg.rhos, State{1, T}(1))
+        ts = GeneralRKTimeStepper(LinearAdvection(((zero(T),),), T), CentralDivergence(T, 1, 1, 2), MOOD(NoMOOD()),
+                                  (_StiffDecay(floatmin(T) / 16),), IMEX_ARS222_Tableau(T))
+        eqT = LinearAdvection(((zero(T),),), T)
+        ts(eqT, pg, 0.0, zero(T))
+        @test all(i -> pg.rhos[i] == State{1, T}(1), 1:pg.meta.N)
+        ts(eqT, pg, 0.0, T(0.001))
+        @test all(i -> all(isfinite, pg.rhos[i]), 1:pg.meta.N)
+    end
+end
