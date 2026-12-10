@@ -731,8 +731,10 @@ end
     C, ok  = _cholesky_moment(N_s)
     ok || return false, _sink_fallback(sink, j)
     z  = C \ SVector{B + 1, T}(ntuple(r -> r == 1 ? one(T) : zero(T), Val(B + 1)))
-    (q == 0 || _reproduces_linear(z, Val(q), s, j, x_t, rg, indices, pos, isb, L, Li, wf)) || return false, _sink_fallback(sink, j)
     zw = _wants_wall(sink) ? C \ _target_basis(Val(q), (x_w - x_t) * s) : z
+    (q == 0 || _clearly_regular(C, N_s) ||
+     _reproduces_linear(z, zw, _wants_wall(sink) ? (x_w - x_t) * s : nothing, Val(q), s, j, x_t, rg, indices, pos, isb, L, Li, wf)) ||
+        return false, _sink_fallback(sink, j)
     @inbounds begin
         r = _min_image(pos[j] - x_t, L, Li)
         p = _target_basis(Val(q), r * s)
@@ -753,30 +755,59 @@ end
 end
 
 # Whether the weights `w_t (z ⋅ p_t)` of a fit of degree `q ≥ 1` reproduce constant and linear data at the target (sum 1,
-# first moments 0) to `√eps` of their absolute sum, as every such fit does in exact arithmetic. A one-sided stencil can
-# carry the support count of a degree but not the degree itself: a 3-D lattice with R = 2.5Δx gives a wall donor only
-# three planes of data, which cannot determine a cubic along the normal. Its moment matrix is singular; it passed the
-# pivot test with pivots of 1e-15..1e-10 or was regularised, and the ghost values of linear data came out off by up to
-# 3.7 (data of size 2; 1e-2 regularised). Such a degree is dropped like one whose matrix does not factorise. Out of line:
+# first moments 0) and, with the wall weights `zw`, at the wall point (sum 1, first moments the scaled offset `d_w` of the
+# wall point; `nothing`: no wall value wanted) to `√eps` of their absolute sums, as every such fit does in exact arithmetic. A one-sided stencil can carry
+# the support count of a degree but not the degree itself: a 3-D lattice with R = 2.5Δx gives a wall donor only three
+# planes of data, which cannot determine a cubic along the normal. Its moment matrix is singular; it passed the pivot
+# test with pivots of 1e-15..1e-10 or was regularised, and the ghost values of linear data came out off by up to 3.7
+# (data of size 2; 1e-2 regularised). The undetermined part of such a fit can vanish at the target and not at the wall
+# point (two planes of data, degree 2, the target on one of them: the target exact, the wall value of linear data 0.9095
+# for 0.9), so both points are checked. Such a degree is dropped like one whose matrix does not factorise. Out of line:
 # inlined, it changed the compiled fit itself (the ghost states of healthy fits moved by round-off, and in Float32 with
 # the thread count).
-@noinline function _reproduces_linear(z, ::Val{q}, s, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf) where {q, D, T}
+@noinline function _reproduces_linear(z, zw, d_w, ::Val{q}, s, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf) where {q, D, T}
     @inbounds begin
         r  = _min_image(pos[j] - x_t, L, Li)
-        a  = wf(sum(abs2, r)) * dot(z, _target_basis(Val(q), r * s))
+        w  = wf(sum(abs2, r))
+        p  = _target_basis(Val(q), r * s)
+        a, b = w * dot(z, p), w * dot(zw, p)
         a0, a1, aa = a, a * (r * s), abs(a)
+        b0, b1, bb = b, b * (r * s), abs(b)
         for k in rg
             m = indices[k]
             isb[m] && continue
             r  = _min_image(pos[m] - x_t, L, Li)
-            a  = wf(sum(abs2, r)) * dot(z, _target_basis(Val(q), r * s))
-            a0 += a
-            a1 += a * (r * s)
-            aa += abs(a)
+            w  = wf(sum(abs2, r))
+            p  = _target_basis(Val(q), r * s)
+            a, b = w * dot(z, p), w * dot(zw, p)
+            a0 += a; a1 += a * (r * s); aa += abs(a)
+            b0 += b; b1 += b * (r * s); bb += abs(b)
         end
-        tol = sqrt(eps(T)) * aa
-        return abs(a0 - one(T)) <= tol && maximum(abs, a1) <= tol
+        tol, tolw = sqrt(eps(T)) * aa, sqrt(eps(T)) * bb
+        return abs(a0 - one(T)) <= tol && maximum(abs, a1) <= tol &&
+               (d_w === nothing || (abs(b0 - one(T)) <= tolw && maximum(abs, b1 - d_w) <= tolw))
     end
+end
+
+# Whether the factorisation of the moment matrix is clearly regular: the factor is that of `N_s` itself (not of the
+# regularised `N_s + δI` of `_cholesky_moment`: its diagonal reproduces that of `N_s` to round-off, where the regularised
+# one is `δ = √eps tr/B` off, at least `√eps` relative at the smallest diagonal entry) and every pivot is at least
+# `eps^(1/4)` of its diagonal entry (squared). Such a fit reproduces linear data to round-off, and the check of the
+# weights (`_reproduces_linear`, a second pass over the stencil, 15 % of the ghost fits of healthy degree-2 stencils) is
+# skipped. Out of line, as that check.
+@noinline function _clearly_regular(C, N_s::SMatrix{B, B, T}) where {B, T}
+    LinearAlgebra.issuccess(C) || return false
+    U = C.factors
+    tol, rt = sqrt(sqrt(eps(T))), 4 * (B + 1) * eps(T)
+    @inbounds for n in 1:B
+        U[n, n]^2 >= tol * N_s[n, n] || return false
+        d = zero(T)
+        for k in 1:n
+            d += U[k, n]^2
+        end
+        abs(d - N_s[n, n]) <= rt * N_s[n, n] || return false
+    end
+    return true
 end
 
 @inline _target_basis(::Val{0}, d::SVector{D, T}) where {D, T} = SVector{1, T}(one(T))

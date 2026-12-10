@@ -92,3 +92,20 @@ HyperCloudCore.max_eigenvalue(::_LegacyScalarBound, u::State, d::Int) = 1.0
     @test all(isapprox.(u_b, [pg_s.rhos[i][1] for i in 1:pg_s.meta.N]; atol = 1e-13))
     @test HyperCloudCore.block_max_eigenvalue(eq, State{1, Float64}(2.0), 1, 1) == 1.0
 end
+
+@testset "The ghost-fit degree check covers the wall point" begin
+    # Two planes of data, degree 2, the target on one of them: the undetermined part of the fit vanishes at the target,
+    # which passed the check of the weights there, and not at the wall point (linear data: wall value 0.9095 for 0.9).
+    # The degree is now dropped there as well.
+    for T in (Float32, Float64)
+        pos = [Space{2, T}(x, y) for x in (0, 0.1) for y in (-0.2, -0.1, 0, 0.1, 0.2)]
+        xt, xw = Space{2, T}(0, 0), Space{2, T}(-0.1, 0)
+        vals = [State{1, T}(1 + x[1]) for x in pos]
+        j = findfirst(==(xt), pos)
+        ix = filter(!=(j), eachindex(pos))
+        q, (u_t, u_w) = HyperCloudCore._fit_weights(Val(2), 2, HyperCloudCore._SumStates(vals, true), xw, j, xt, eachindex(ix), ix, pos,
+                                                    falses(length(pos)), zero(xt), zero(xt), ExponentialWeightFunction(one(T), T(0.5)), T(10))
+        @test q == 1
+        @test abs(u_w[1] - T(0.9)) < 100 * eps(T) && abs(u_t[1] - 1) < 100 * eps(T)
+    end
+end
