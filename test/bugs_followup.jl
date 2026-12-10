@@ -203,3 +203,27 @@ end
     seam = binned((-0.1, 0.4), (0.1, 0.6))                    # across the seam at x = 0: the particles on both sides
     @test any(i -> pos[i][1] > 0.85, seam) && any(i -> pos[i][1] < 0.15, seam) && length(seam) < N ÷ 10
 end
+
+@testset "Reservation in exact arithmetic: narrow ratios, tiny tolerances, an empty grid" begin
+    grid() = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (0.25,), ExponentialWeightFunction(1.0, 0.6), 1)
+    pg = grid()
+    n = 66_000
+    limit = memory_estimate(pg; particles = n, slots = n).bytes
+    # a Float16 ratio overflowed at 65 504 slots (65 519 particles reserved where 66 000 fit)
+    for s in (Float16(1), 1.0f0, 1.0, 1)
+        r = reserve!(grid(); limit, tolerance = 0, slots_per_particle = s)
+        @test r.particles == n && r.slots == n && r.bytes <= limit
+    end
+    # limit (1 − 2^-60) rounded up to the limit: 2 224 bytes reserved against an allowance of 2 223
+    limit = memory_estimate(pg).bytes
+    for tolerance in (2.0f0^-60, 2.0^-60, big(2)^-60)
+        @test_throws ArgumentError reserve!(grid(); limit, tolerance)
+        r = reserve!(grid(); limit = limit + 1, tolerance)
+        @test r.bytes <= limit
+    end
+    # an empty grid: the fixed buffers alone fit the limit exactly
+    geom = GeometricDomain(Val(:empty), SVector(-1.0), SVector(1.0), SVector(true), _ -> false, _ -> 1, Dict{Int, AbstractBoundaryCondition}())
+    pge = ParticleGrid(geom, (0.25,), ExponentialWeightFunction(1.0, 0.6), 1)
+    est = memory_estimate(pge)
+    @test reserve!(pge; limit = est.fixed, tolerance = 0) == (particles = 0, slots = 0, bytes = est.fixed, limit = est.fixed)
+end

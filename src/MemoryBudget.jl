@@ -192,24 +192,28 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
     slots_per_particle >= 0 || throw(ArgumentError("slots_per_particle must be non-negative, got $slots_per_particle"))
     foreach(o -> _prepare_budget!(o, pg), objs)
     est    = memory_estimate(pg, objs...; particles = 0, slots = 0)
-    # Float16 and Float32 cannot represent ordinary byte limits without overflow or rounding.
-    tolerance = tolerance isa Union{Float16, Float32} ? Float64(tolerance) : tolerance
-    budget = floor(Int, limit * (1 - tolerance)) - est.fixed
-    budget > 0 || throw(ArgumentError("a limit of $limit bytes does not even hold the fixed buffers ($(est.fixed) bytes)"))
+    N, needed = pg.meta.N, _slots_needed(pg)
+    # The usable bytes and the slot demand in exact arithmetic (a float tolerance or ratio as the exact rational it is):
+    # in floats, `limit (1 − 2^-60)` rounded up to `limit`, and a Float16 ratio overflowed at 65 504 slots
+    tol    = _exact(tolerance)
+    ratio  = _exact(slots_per_particle)
+    budget = Int(fld(limit * (1 - tol), 1)) - est.fixed
+    # (zero bytes beyond the fixed buffers are enough for an empty grid without neighbour slots)
+    (budget > 0 || (budget == 0 && N == 0 && needed == 0)) ||
+        throw(ArgumentError("a limit of $limit bytes does not even hold the fixed buffers ($(est.fixed) bytes)"))
     # A fractional slots-per-particle allowance rounds up to whole slots. Find the largest capacity
     # that fits with that rounding: n * slots_per_particle <= max_slots iff ceil(n * slots_per_particle) <= max_slots.
     particles, upper = 0, div(budget, est.per_particle)
     while particles < upper
         n = upper - (upper - particles) ÷ 2
         max_slots = div(budget - n * est.per_particle, est.per_slot)
-        if widen(n) * slots_per_particle <= max_slots
+        if n * ratio <= max_slots
             particles = n
         else
             upper = n - 1
         end
     end
-    slots = particles == 0 ? 0 : ceil(Int, widen(particles) * slots_per_particle)
-    N, needed = pg.meta.N, _slots_needed(pg)
+    slots = particles == 0 ? 0 : Int(cld(particles * ratio, 1))
     particles >= N || throw(ArgumentError(
         "a limit of $limit bytes holds $particles particles at $slots_per_particle slots each, the grid has $N " *
         "(the current layout needs $(memory_estimate(pg, objs...).bytes) bytes)"))
@@ -229,6 +233,13 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
     # Every buffer now has exactly the reserved length, so the estimate is what they occupy.
     return (; particles, slots, bytes = memory_estimate(pg, objs...; particles, slots).bytes, limit = Int(limit))
 end
+
+# A real number as the exact rational it is (a float too: every float is a dyadic rational), for the host-side arithmetic
+# of `reserve!`
+_exact(x::Integer) = Rational{BigInt}(x)
+_exact(x::Rational) = Rational{BigInt}(x)
+_exact(x::AbstractFloat) = (isfinite(x) || throw(ArgumentError("expected a finite number, got $x")); Rational{BigInt}(x))
+_exact(x::Real) = Rational{BigInt}(x)
 
 _reserve!(b::_Blocked, n::Int) = _reserve!(b.g, b.nb * n)
 # Exactly `n` elements (no headroom; a buffer that is larger, e.g. from the 25 % headroom of a growth or
