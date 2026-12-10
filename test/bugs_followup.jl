@@ -227,3 +227,29 @@ end
     est = memory_estimate(pge)
     @test reserve!(pge; limit = est.fixed, tolerance = 0) == (particles = 0, slots = 0, bytes = est.fixed, limit = est.fixed)
 end
+
+@testset "MOODu2 opposite curvature signs on both sides of the strict threshold" begin
+    # The sign test `lo hi > −δ²` (lo, hi: the extreme curvatures times h²) was rewritten without the product (it
+    # underflowed at small scales); with opposite signs the strict threshold must stay where it was, at every scale
+    for (T, small) in ((Float32, 1.0f-24), (Float32, 1.0f0), (Float64, 1e-170), (Float64, 1.0))
+        S = State{1, T}
+        pg = make_pg_1d(16; T)                                    # h = 1/8, h² = 1/64
+        p = findfirst(x -> iszero(x[1]), pg.core.positions)
+        far = findfirst(x -> abs(x[1] - T(0.25)) < T(1e-3), pg.core.positions)   # in the stencil, beyond the nearest neighbours
+        g = MUSCL(T, 1, 1, 3, NoLimiter(), RusanovFlux())
+        update_size!(g, pg.meta.N)
+        fill!(pg.core.particle_orders, 3)
+        U = [S(small * (1 + x[1]^2)) for x in pg.core.positions]
+        δ = T(0.001) * small
+        mood = MOOD(MOODu2(δ; plateau = 0))
+        flagged(a) = begin                                        # curvature 2δ/h² everywhere but at `far`: −a δ/h²
+            for j in 1:pg.meta.N
+                g.gradients[j] = SVector(S(2small * pg.core.positions[j][1]), S(j == far ? -a * 64δ : 128δ))
+            end
+            mood(g, p, U[p], pg.neighbor.ranges[p], S(T(1.25) * small), pg, U)
+        end
+        @test !flagged(T(0.5) * (1 - T(2)^-8))                     # lo hi just above −δ²: one sign, accepted
+        @test flagged(T(0.5))                                      # lo hi = −δ²: the strict test rejects
+        @test flagged(T(0.5) * (1 + T(2)^-8))                      # below: rejected
+    end
+end
