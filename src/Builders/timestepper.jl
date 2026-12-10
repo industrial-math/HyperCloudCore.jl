@@ -53,6 +53,8 @@ state split over devices (see [`BlockDevices`](@ref)).
 function build_block_timestepper(context::Dict, sources::Tuple{Vararg{BlockSourceTerm}}; time_conf::Dict = Dict{Symbol, Any}(),
                                  blocks_per_launch::Union{Int, Symbol} = :auto, blocks::Union{Nothing, UnitRange{Int}} = nothing)
     eq = context[:Equation]::HyperbolicPDE
+    pg = get(context, :Grid, nothing)
+    pg isa ParticleGrid && _check_block_mover(pg.mover)
     return BlockTimeStepper(eq, context[:Scheme], context[:MOOD], sources, context[:Tableau]::IMEXButcherTableau;
                             blocks_per_launch, blocks = something(blocks, 1:num_blocks(eq)), _stepper_options(context, time_conf)...)
 end

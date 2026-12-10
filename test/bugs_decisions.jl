@@ -10,6 +10,24 @@
     @test dense == [1, 1, 2]
 end
 
+struct DecisionsMover <: GridMover end
+HyperCloudCore.grid_velocity(::DecisionsMover, eq, U, p, pg, t) = SVector(0.1 * U[1])
+
+@testset "Block pipeline refuses custom grid movers" begin
+    pg = make_pg_1d(16; mover = DecisionsMover())
+    eq = Burgers()
+    scheme = MUSCL(Float64, 1, 1, 2, MinmodLimiter(:hard), RusanovFlux())
+    tableau = RK3_SSP_Tableau(Float64)
+    ts = BlockTimeStepper(eq, scheme, tableau)
+    bs = BlockState(eq, pg)
+    set_block_states!((x, b) -> State{1, Float64}(1.0), bs, pg)
+    @test_throws ArgumentError ts(eq, pg, bs, 0.0, 0.01)
+    @test_throws ArgumentError BlockDevices(eq, [BlockPart(pg, ts, bs)])
+
+    ctx = Dict{Symbol, Any}(:Grid => pg, :Equation => eq, :Scheme => scheme, :MOOD => MOOD(NoMOOD()), :Tableau => tableau)
+    @test_throws ArgumentError build_block_timestepper(ctx, ())
+end
+
 @testset "Free-body clearance uses the prescribed wall's end pose" begin
     wall = Moving(Tagged(HalfSpace((0.8,), (1.0,)), 3), translating((-1.0,)))
     body = free_body(Tagged(Cuboid((0.5,), (0.7,)), 4); mass = 1.0, center = (0.6,), clearance = 0.1)

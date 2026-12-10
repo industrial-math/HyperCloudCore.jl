@@ -106,6 +106,10 @@ split over devices), so its result does not depend on the block width.
 
 ## Moving grids on blocks
 
+The block pipeline accepts `NoGridMover`, `PrescribedMover`, `LagrangianMover` and
+`ScaledLagrangianMover`. For a custom velocity that depends only on position and time, wrap
+the callable `f(x, t)` in `PrescribedMover`.
+
 On a moving grid the frame velocity of every particle is reduced before each flux pass: a prescribed mover gives
 it as usual, the Lagrangian movers through [`block_fluid_velocity`](@ref) (the mean velocity of the summed moments of a
 discrete-velocity model, [`finalize_fluid_velocity`](@ref)). The flux pass then runs in the frozen-velocity ALE frame of the particle, `F − w_i U`
