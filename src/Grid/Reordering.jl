@@ -107,7 +107,7 @@ function (rd::ReorderData{D})(pg::ParticleGrid{D}; extra = ()) where {D}
         v = view(x, 1:N)
         v .= v[perm]
     end
-    pg.meta.geometry_version += 1   # the neighbour lists and every cache of the old order are stale
+    pg.meta.geometry_version = _next_geometry_version!()   # the neighbour lists and every cache of the old order are stale
 
     return nothing
 end

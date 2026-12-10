@@ -278,7 +278,7 @@ function (nd::NeighborData{D, T})(pg::ParticleGrid{D, M, T}; wrap::Bool = true) 
         (pos, bins.bin_of, bins.cell_start, bins.cell_particles, bins.bin_neighbors, L, L_inv, R_sq,
          nd.ranges, offsets, nd.indices, nd.weights, nd.distances, nd.weight_func))
 
-    pg.meta.geometry_version += 1   # neighbour lists, distances and weights changed
+    pg.meta.geometry_version = _next_geometry_version!()   # neighbour lists, distances and weights changed
     return nothing
 end
 
@@ -373,7 +373,7 @@ function _repair_neighbours!(pg::ParticleGrid{D, M, T}, new_index::Vector{Int}, 
         (list, pos, bins.bin_of, bins.cell_start, bins.cell_particles, bins.bin_neighbors, L, L_inv, R_sq,
          ranges, offsets, nd.indices, nd.weights, nd.distances, nd.weight_func))
     for i in list; pg.meta.max_nb = max(pg.meta.max_nb, counts[i]); end
-    pg.meta.geometry_version += 1
+    pg.meta.geometry_version = _next_geometry_version!()
     _adapt_lap!(:repair_write, t_lap)
     return true
 end

@@ -209,7 +209,8 @@ function _fill_event_grid!(hg::ParticleGrid, pg::ParticleGrid)
     h = hg.meta
     h.N, h.N_interior, h.N_ghost = N, m.N_interior, m.N_ghost
     h.R, h.max_dx, h.dx, h.interp_range_factor, h.max_nb = m.R, m.max_dx, m.dx, m.interp_range_factor, m.max_nb
-    h.geometry_version, h.boundary_time, h.sweep_time = m.geometry_version, m.boundary_time, m.sweep_time
+    # (a version of its own: the host copy starts without the lists of `pg`, so no cache of `pg` may count as current on it)
+    h.geometry_version, h.boundary_time, h.sweep_time = _next_geometry_version!(), m.boundary_time, m.sweep_time
     # no lists yet (an empty list is one to search, `_ensure_lists!`), the cell list of the positions as they are
     ranges = hg.neighbor.ranges
     fill!(view(ranges, 1:N), _empty_slots(RowMajorSlots))

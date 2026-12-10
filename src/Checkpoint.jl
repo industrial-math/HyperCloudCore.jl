@@ -207,7 +207,7 @@ function _restore_neighbours!(pg::ParticleGrid{D, M, T}, ck) where {D, M, T}
     copyto!(nd.distances, 1, Dd, 1, cap)
     copyto!(nd.counts, 1, counts, 1, N)
     pg.meta.max_nb = max_nb
-    pg.meta.geometry_version += 1
+    pg.meta.geometry_version = _next_geometry_version!()
     return nothing
 end
 

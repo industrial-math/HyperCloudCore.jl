@@ -216,7 +216,7 @@ function refresh_geometry!(pg::ParticleGrid{D, M, T}) where {D, M, T}
     foreach_particle(_refresh_slots!, get_backend(), pg.meta.N,
         (pg.core.positions, nb.ranges, nb.indices, nb.distances, nb.weights, pg.domain.L_wrap, pg.domain.invL_wrap,
          pg.meta.R^2, nb.weight_func, zero(T)))
-    pg.meta.geometry_version += 1
+    pg.meta.geometry_version = _next_geometry_version!()
     return nothing
 end
 
