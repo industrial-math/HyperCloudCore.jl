@@ -31,7 +31,7 @@
         HyperCloudCore.compute_explicit_rhs!(ts, eq2, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
         K = parent(ts.K_E_stages[1])[1:N]
         I = [i for i in 1:N if !pg.core.is_boundary[i]]
-        return K, sum(pg.core.volumes[i] * sum(K[i]) for i in I) / sum(pg.core.volumes[i] * sum(pg.rhos[i]) for i in I)
+        return K, sum(pg.core.volumes[i] * sum(K[i]) for i in I) / sum(pg.core.volumes[i] * sum(pg.rhos[i]) for i in I), m.flux
     end
 
     @testset "I-1: a wall that slides along itself is the wall at rest (the pairs carry only its normal motion)" begin
@@ -44,6 +44,46 @@
         @test all(wl -> abs(Ks[wl][2]) < 1e-14, keys(Ks))                              # (base: 5.6e-2 for ±0.5)
         Kp = Dict(wl => lid_rhs(lid_grid(wl), pulse) for wl in (0.0, 0.5))
         @test Kp[0.5][1] == Kp[0.0][1]
+    end
+
+    @testset "Moving walls: a pair is closed in the frame of its own ghost (a corner, two faces of a body)" begin
+        # The nearest ghost of a layer particle (across all walls) gave the frame of all its pairs: at a corner of two moving
+        # walls a pair with a ghost of one wall was closed in the frame of the other, at a rotating bar in that of the
+        # other face (a pair's own-frame flux 0.099 at the corner and 0.037 at the bar, against round-off for one flat
+        # wall). Every closed pair against the pair closed by hand (`_wall_pair_ghost`) in the frame (w ⋅ ν) ν of its
+        # ghost, w the velocity of the ghost's piece at the ghost, ν the ghost's normal (the pair's distance as the face
+        # vector: any face vector shows the frame).
+        function frame_miss(shape, vel)
+            bcm = Dict{Int, AbstractBoundaryCondition}(t => MirrorBC(EmitWall(true)) for t in 1:8)
+            pg = ParticleGrid(GeometricDomain(shape; bc_map = bcm, mins = (0.0, 0.0), maxs = (1.0, 1.5)), (1 / 16, 1 / 16),
+                              ExponentialWeightFunction(1.0, 2.5 / 16), 8; volume_estimator = MLSVolumes(2))
+            wf = lid_rhs(pg, pulse)[3]
+            d = HyperCloudCore.get_distances(pg)
+            miss = 0.0; corner = 0
+            for i in 1:pg.meta.N
+                wf.role[i] == 0x02 || continue
+                tags = Set{Int}()
+                for k in pg.neighbor.ranges[i]
+                    j = pg.neighbor.indices[k]; tag = pg.core.tags[j]
+                    (pg.core.is_boundary[j] && tag in (7, 8)) || continue
+                    push!(tags, tag)
+                    λ = only(HyperCloudCore._pair_closure(wf, pg, i, j, tag, d[k], d[k], eq2, pg.rhos)[1])
+                    λh = only(HyperCloudCore._wall_pair_ghost(RusanovFlux(), eq2, EmitFace(), pg.rhos[i], d[k], d[k], nothing,
+                                                              vel(tag, pg.core.positions[j]), pg.core.normals[j])[2])
+                    miss = max(miss, abs(λ - λh) / (1 + abs(λh)))
+                end
+                corner += length(tags) > 1
+            end
+            return miss, corner
+        end
+        container = Cuboid((0.0, 0.0), (1.0, 1.5))
+        lid, side = Tagged(Cuboid((-2.0, 1.0), (3.0, 3.0)), 7), Tagged(Cuboid((0.8, -1.0), (3.0, 3.0)), 8)
+        miss, corner = frame_miss((container - Moving(lid, translating((0.0, -0.3)))) - Moving(side, translating((-0.45, 0.0))),
+                                  (tag, x) -> tag == 7 ? SVector(0.0, -0.3) : SVector(-0.45, 0.0))
+        @test corner > 0 && miss < 1e-12                  # (before: the lid's pairs of the corner particles in the frame (−0.45, 0))
+        bar = Tagged(Cuboid((0.29, 0.57), (0.71, 0.73)), 7)
+        miss, _ = frame_miss(container - Moving(bar, rotating(2.0; center = (0.5, 0.65))), (tag, x) -> 2.0 * SVector(0.65 - x[2], x[1] - 0.5))
+        @test miss < 1e-12                                # (before: the nearest ghost's frame, of the other face at the corners)
     end
 
     @testset "S-1: a wall at rest whose faces are made per particle is the plain wall, bit for bit" begin
