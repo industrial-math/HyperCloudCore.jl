@@ -430,7 +430,7 @@ end
 end
 
 """
-    get_time_step(pg::ParticleGrid, eq::HyperbolicPDE, main_grad)
+    get_time_step(pg::ParticleGrid, eq::HyperbolicPDE, main_grad; cached_weights = true, U = pg.rhos)
 
 The CFL-restricted time step (CFL number 1) over the active particle grid:
 `Δt = min_i 1 / (D Σ_j Σ_d |c_ij,d| max(λ_d(U_i), λ_d(U_j)))`, with `λ_d` from `max_eigenvalue` and `c_ij` the
@@ -442,13 +442,15 @@ first-derivative weights of the divergence fit at particle `i` (degree `divergen
   are `|c_ij| λ_pair`, so this is the local-extremum-diminishing bound).
 - If the interpolator keeps the per-slot weights of its divergence fit (`_cfl_slot_weights`, a `MUSCL`), its
   geometry caches are refreshed (`prepare_geometry!`, a no-op when current) and those weights are used: no moment
-  matrix is factorised (50–100× cheaper), and they are the weights of the fit each particle uses, also where the
+  matrix is factorised (50–100× cheaper). These are the derivative weights of the divergence fit with a fitted
+  constant term, at the degree each particle uses, also where the
   neighbour-count safeguard lowers its degree (1-D MUSCL3 with `R = 2.5Δx`: degree 2, a 2.3× larger step than the
   degree-3 fit gave before). `cached_weights = false` always assembles and factorises the Taylor fit per particle
   (`_cfl_body!`), of degree `divergence_degree(main_grad)`, lowered per particle by `_cfl_degree_of(main_grad)`
-  (MUSCL: the neighbour-count safeguard) to the degree in use. The two differ where the fits differ (Taylor fit vs
-  the fit with intercept): for degree-5 (odd-order) divergence fits the weights in use sum to about 1.8× the Taylor
-  fit's, i.e. the cached estimate is that much smaller; for degrees ≤ 3 they agree.
+  (MUSCL: the neighbour-count safeguard) to the degree in use. The Taylor fit has no fitted constant term. At the
+  same effective degree, the two fits give the same first-derivative weights when the constant term is decoupled
+  from those derivatives, for example on a centrally symmetric stencil with solvable fits. On asymmetric
+  stencils, such as jittered clouds, the CFL estimates can differ substantially even at low degree.
 - A particle restricts the step only if `Σ_j Σ_d |c_ij,d| λ_pair > 0` (any positive value, no absolute cut-off):
   particles without neighbours or without a solvable fit, with zero wave speeds, and with non-finite (NaN) states
   or speeds do not. `Inf` (an empty grid, or no restricting particle) means that nothing limits the step: a driver
