@@ -82,9 +82,10 @@ then update one block from those parameters. The stepper runs the reduction once
 (with `dt_coeff = Δt a_ii` for an implicit solve, `0` for an explicit evaluation) and the per-block pass
 after it. Implicit terms need an IMEX tableau (a tableau without an implicit diagonal is refused, where the standard
 stepper applies its point sources explicitly with a warning, see [the feature table](@ref "One step driver for both pipelines")); at its stages
-without an implicit diagonal they are evaluated explicitly, as in the standard stepper, and the right-hand side of a solved stage is
-``(U_{out} - U_{in}) / (\Delta t\, a_{ii})``. Several implicit terms are applied one after another (their
-increments add up).
+without an implicit diagonal they are evaluated explicitly, as in the standard stepper. Several implicit terms
+are solved one after another. The right-hand side of a solved block stage is the sum of those increments divided
+by ``\Delta t\, a_{ii}``. With several implicit sources, the standard stepper evaluates their right-hand sides
+at the final solved stage state.
 
 ## MOOD on blocks
 
@@ -105,6 +106,10 @@ of the particle's whole distribution (one reduction over all blocks per check, e
 split over devices), so its result does not depend on the block width.
 
 ## Moving grids on blocks
+
+The block pipeline accepts `NoGridMover`, `PrescribedMover`, `LagrangianMover` and
+`ScaledLagrangianMover`. For a custom velocity that depends only on position and time, wrap
+the callable `f(x, t)` in `PrescribedMover`.
 
 On a moving grid the frame velocity of every particle is reduced before each flux pass: a prescribed mover gives
 it as usual, the Lagrangian movers through [`block_fluid_velocity`](@ref) (the mean velocity of the summed moments of a

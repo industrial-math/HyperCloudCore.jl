@@ -64,7 +64,17 @@ A particle is never its own neighbour. For moving grids, `refresh_geometry!` rec
 \Delta t = \min_i \frac{1}{D \sum_{j} \sum_d \lvert c^{(d)}_{ij} \rvert\, \max\big(\lambda_d(U_i), \lambda_d(U_j)\big) },
 ```
 
-where $\lambda_d$ is `max_eigenvalue(eq, U, d)` and $c^{(d)}_{ij}$ are the weights of the first-derivative operator of the MLS fit at particle $i$. Every neighbour enters with the pair speed, boundary particles included, so a fast inflow state limits the step of its interior neighbours before it is inside; $\lvert c_{ij}\rvert \max(\lambda_i, \lambda_j)$ is the coefficient of neighbour $j$ in the first-order update, which makes this the local-extremum-diminishing bound. A `MUSCL` scheme supplies the per-slot weights of its cached divergence fit (`get_time_step` refreshes the cache if the geometry changed) and no moment matrix is factorised; these are the weights of the fit each particle uses, also where the neighbour-count safeguard lowers its degree. Otherwise (other schemes, or `cached_weights = false`) the fit is assembled per particle. The degree of the assembled fit is `divergence_degree(interp)`: the consistency order for Central/WENO/Upwind, and for MUSCL the degree of its divergence fit (order − 1 for even and order for odd orders, see [MUSCL Reconstruction and Limiting](@ref)). Degrees above 4 (3 in 3-D) are clamped. Multiply the result by your CFL number.
+where $\lambda_d$ is `max_eigenvalue(eq, U, d)` and $c^{(d)}_{ij}$ are the weights of the first-derivative operator of the MLS fit at particle $i$. Every neighbour enters with the pair speed, boundary particles included, so a fast inflow state limits the step of its interior neighbours before it is inside; $\lvert c_{ij}\rvert \max(\lambda_i, \lambda_j)$ is the coefficient of neighbour $j$ in the first-order update, which makes this the local-extremum-diminishing bound.
+
+A `MUSCL` scheme supplies the per-slot weights of its cached divergence fit, which includes a fitted constant
+term, at the degree each particle uses. `get_time_step` refreshes the cache if the geometry changed. For schemes
+without cached slot weights, or with `cached_weights = false`, the CFL estimate assembles a Taylor fit per
+particle with no fitted constant term. Its degree is `divergence_degree(interp)`, with the MUSCL neighbour-count
+safeguard applied per particle and degrees above 4 (3 in 3-D) clamped. The two fits agree when both use the same
+effective degree on a uniform periodic 1-D lattice. A cached degree-5 fit can give a smaller time step even
+on that lattice. For MUSCL6 the Taylor step is about 1.57 times the cached step at $R = 3.5\,\Delta x$ and
+1.70 times at $R = 4.5\,\Delta x$. On asymmetric stencils such as jittered clouds the estimates can differ
+substantially even at low degree. Multiply the result by your CFL number.
 
 ### What the CFL number means on a point cloud
 

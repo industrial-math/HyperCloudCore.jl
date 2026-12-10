@@ -23,7 +23,9 @@ axes, or shapes cut from half spaces) `mins`/`maxs` must be given; on bounded ax
 lattice is anchored at it), but a box that would crop the shape is an error (intersect the shape with a
 [`Cuboid`](@ref) instead; the bounding boxes of rotated and combined shapes are conservative). A shape used on a
 periodic axis must be open along it (its ends are no boundary; `Cuboid(...; open = ...)`): a shape whose bounding box
-is finite along a periodic axis is refused. Conversely, on a non-periodic axis the region must end inside the box (a
+is finite along a periodic axis is refused. Keep static obstacles inside the periodic period. The particle grid
+checks that the interior agrees at matching samples on the two seam faces. On a non-periodic axis the region must
+end inside the box (a
 box open along the axis, or a half space the box cuts, would continue into the ghost band): refused here where points
 just outside the box faces are interior, and when the particles are generated. The volume of the
 region (the shape within the box; [`domain_volume`](@ref)) is computed once here, analytically where the shape
@@ -303,6 +305,35 @@ function _wall_index(w::T, canvas_min::T, dx::T) where {T}
     return abs(r - k) <= min(T(0.25), tol) ? k : -1
 end
 
+# Cells wrap, shapes do not. At grid construction sample both faces at half the particle spacing,
+# including their edges. Moving pieces have a separate check when the boundary is swept.
+function _check_static_periodic_seams(geom::GeometricDomain{GEO, D, T}, dx) where {GEO, D, T}
+    shape = geom.shape
+    shape isa Union{Nothing, Cuboid} && return nothing
+    lo, hi = geom.mins, geom.maxs
+    for d in 1:D
+        geom.is_periodic[d] || continue
+        tol = T(1e-6) * dx[d]
+        intervals = ntuple(k -> k == d ? 0 : ceil(Int, 2 * (hi[k] - lo[k]) / dx[k]), Val(D))
+        for I in CartesianIndices(map(n -> 0:n, intervals))
+            x = Space{D, T}(ntuple(Val(D)) do k
+                intervals[k] == 0 && return lo[k]
+                I[k] == intervals[k] && return hi[k]
+                return lo[k] + (hi[k] - lo[k]) * (I[k] / T(intervals[k]))
+            end)
+            y = Base.setindex(x, hi[d], d)
+            phi_x = signed_distance(shape, x)
+            phi_y = signed_distance(shape, y)
+            (phi_x < -tol && phi_y > tol || phi_y < -tol && phi_x > tol) || continue
+            outside = phi_x > tol ? x : y
+            has_moving_pieces(geom) && _probe(shape, outside)[4] !== nothing && continue
+            throw(ArgumentError("ParticleGrid: the shape disagrees across periodic axis $d at $x and $y. " *
+                                "Static obstacles must stay inside the periodic period, with matching interior on its two faces."))
+        end
+    end
+    return nothing
+end
+
 """
     get_points(cd::ComputationalDomain, geom::GeometricDomain; nominal_dx, interp_range_factor, randomness, rng)
 
@@ -327,6 +358,7 @@ function get_points(
     
     dxs_f = Space{D, T}(nominal_dx...)
     rand_f = Space{D, T}(randomness...)
+    _check_static_periodic_seams(geom, dxs_f)
     
     # Points per axis. On a periodic axis the end point coincides with the start point after
     # wrapping, so it is not generated (otherwise the seam particle would exist twice).
