@@ -183,8 +183,9 @@ axes).
 - Tags every boundary point with the face it lies outside of: `2d - 1` for the lower and `2d` for the upper face
   of axis `d`, i.e. 1-D: 1 left, 2 right; 2-D: 1 left, 2 right, 3 bottom, 4 top; 3-D: 1/2 at `x = min/max`, 3/4 at
   `y`, 5/6 at `z`. Outside several faces (edges and corners of the ghost band) the one it is farthest outside of
-  wins, the lower tag on ties. The faces of a periodic axis are ignored, so a 2-D channel periodic in x has only the
-  tags 3 and 4. (Up to 0.7.9 the 2-D tag was that of the nearest face plane, also measured from inside, so ghosts
+  wins, with the lowest tag among distances tied to round-off (see [`Cuboid`](@ref)). The faces of a periodic
+  axis are ignored, so a 2-D channel periodic in x has only the tags 3 and 4. (Up to 0.7.9 the 2-D tag was that
+  of the nearest face plane, also measured from inside, so ghosts
   outside one wall but near another plane got the other wall's tag.)
 - Up to 0.7.9, 1-D and 3-D boxes tagged every boundary point 1 (both walls of an interval, all faces of a box);
   a map `Dict(1 => bc)` now covers only the lower wall (x-min face): give both, e.g. `Dict(1 => bc, 2 => bc)`.
