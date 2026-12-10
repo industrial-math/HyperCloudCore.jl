@@ -577,18 +577,24 @@ end
 # Stage `i` of the parts (the final combination for `i == s + 1`): the predictor, the implicit sources (a stage with an
 # implicit diagonal solves them, the others evaluate them explicitly; nothing without implicit sources), the boundary
 # conditions. Positions are not applied to the grid here (`_part_stage_geometry!`). Returns the stage time.
-function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
+# `masked`: a re-form of the MOOD fixed point, after the right-hand side of the previous stage was recomputed on the dirty
+# particles only (`work.dirty`): the candidate of every other interior particle is the one already formed (the same
+# inputs), so the predictor and the implicit sources (reduction and solve) run on the dirty interior particles only and
+# leave the others as they are; the ghosts are formed and the conditions applied as before. The same numbers as a full
+# re-form. (One part of a whole state; a state split over devices re-forms in full.)
+function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real; masked::Bool = false) where {T}
     p1       = first(parts)
     sb1      = _part_stages(p1)
     is_final = i > sb1.num_stages
     t_i      = is_final ? time + dt : time + sb1.tableau.c_t[i] * dt
-    _foreach_part(pt -> _part_predictor!(pt, i, dt), parts)
+    mask     = masked && ex isa _NoExchange ? parent(sb1.work.dirty) : nothing
+    _foreach_part(pt -> _part_predictor!(pt, i, dt, mask), parts)
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
         implicit = abs(a_ii) > T(1e-14)
         # (a stage without an implicit diagonal only evaluates the sources, into `K_I[i]`: not where nothing reads it)
         (implicit || _implicit_rhs_used(sb1, i)) &&
-            _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, implicit)                # (Δt > 0 here, see `_step_parts!`)
+            _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, implicit, mask)          # (Δt > 0 here, see `_step_parts!`)
     end
     _parts_apply_bcs!(ex, parts, eq, i, t_i)
     return t_i
@@ -609,7 +615,7 @@ function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
     cand_sub = _checks_substeps(sb1)
     full = true
     while true
-        _parts_form_candidate!(ex, parts, eq, i, dt, time)
+        _parts_form_candidate!(ex, parts, eq, i, dt, time; masked = !full)
         cand_sub && _foreach_part(pt -> _part_substep!(pt, i, dt), parts)
         if !_parts_detect_and_drop!(ex, parts, eq, i, full, dt)
             # Accepted. Flagged particles at order 1 were un-flagged by the decrement: count those still inadmissible
@@ -664,7 +670,7 @@ _exchange_or!(::_NoExchange, get::F, N::Int) where {F} = nothing
 # writes the stage buffers `K_I` (`_parts_form_candidate!`): their terms are left out. (Read as they were, an IMEX
 # tableau added whatever the buffers held, anything in pooled device memory, to every stage of the block pipeline; the
 # standard stepper used to write zeros into them in a pass of its own.)
-function _part_predictor!(pt::_StepPart, i::Int, dt)
+function _part_predictor!(pt::_StepPart, i::Int, dt, mask = nothing)
     sb, pg   = _part_stages(pt), pt.pg
     s        = sb.num_stages
     is_final = i > s
@@ -680,7 +686,7 @@ function _part_predictor!(pt::_StepPart, i::Int, dt)
         (per(_stage_array(sb, i)), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, _written_rhs(sb, Val(:E))),
          map(per, _written_rhs(sb, Val(:I), _has_implicit(pt.ts))),
          (sb.K_X_stages, sb.K_V_stages, sb.V_stages), per(sb.rho_n), pg.core.is_boundary, coef, dt, moving, _content_form(pt.ts, pg),
-         zero(dt), _zero_space(sb)))
+         zero(dt), _zero_space(sb), mask))
     return nothing
 end
 
@@ -699,7 +705,7 @@ function _stage_coefficients(bt::IMEXButcherTableau{T}, i::Int, n_prev::Int, is_
 end
 
 @inline function _stage_predictor!(p, target, xv_target, U_n, xv_n, K_E, K_I, K_XVV, rhos, is_boundary, coef, dt, moving, content,
-                                   zero_T, zero_space)
+                                   zero_T, zero_space, mask)
     x_target, v_target = xv_target          # positions and volumes move together (packed: 20 arguments at most)
     x_n, v_n = xv_n
     K_X, K_V, V_st = K_XVV
@@ -708,6 +714,7 @@ end
         moving && (x_target[p] = x_n[p]; v_target[p] = v_n[p])
         return nothing
     end
+    _masked_out(mask, p) && return nothing          # (a MOOD re-form: the particle's candidate is unchanged)
     X  = moving ? x_n[p] : zero_space
     V0 = moving ? v_n[p] : zero_T
     Y  = content ? V0 * U_n[p] : U_n[p]     # the content, or the point value
@@ -732,6 +739,9 @@ end
                       moving, content, zero_T)
 end
 @inline _tail(t::Tuple) = Base.tail(t)
+# Whether a MOOD re-form leaves particle `p` as it is (`mask`: the dirty particles of the re-form, `nothing`: a full form)
+@inline _masked_out(::Nothing, p) = false
+@inline _masked_out(mask, p) = !(@inbounds mask[p])
 @inline _tail(::Tuple{}) = ()
 # A stage volume below a tenth of the step's start is a collapsing pair (Δt div w < −0.9 is far beyond any resolved
 # compression under the CFL condition): floored, so that the content stays a finite point value (the point-value form's
@@ -940,7 +950,7 @@ end
 
 # The implicit point sources of stage `i` in one pass over the particles: with an implicit diagonal (`implicit`) the
 # solve and its right-hand side, else their explicit evaluation into `K_I[i]`
-function _parts_implicit!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, dt, a_ii, implicit::Bool)
+function _parts_implicit!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, dt, a_ii, implicit::Bool, mask = nothing)
     pt     = only(parts)
     ts, pg = pt.ts, pt.pg
     target = _part_stage(pt, i)
@@ -948,10 +958,10 @@ function _parts_implicit!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int
     if implicit
         # solve and its right-hand side in one pass: S(U_out) = (U_out - U_in) / (dt a_ii)
         foreach_particle(_stage_implicit_step!, get_backend(), pg.meta.N,
-            (target, ts.K_I_stages[i], pg.core.is_boundary, ts.implicit_sources, dt * a_ii, inv(dt * a_ii), pg, t_i, zs))
+            (target, ts.K_I_stages[i], pg.core.is_boundary, ts.implicit_sources, dt * a_ii, inv(dt * a_ii), pg, t_i, zs, mask))
     else
         foreach_particle(_stage_implicit_rhs!, get_backend(), pg.meta.N,
-            (ts.K_I_stages[i], target, pg.core.is_boundary, ts.implicit_sources, pg, t_i, zs))
+            (ts.K_I_stages[i], target, pg.core.is_boundary, ts.implicit_sources, pg, t_i, zs, mask))
     end
     return nothing
 end
@@ -960,11 +970,12 @@ end
 # S(U_out) = (U_out - U_in) / (dt a_ii), which spares the second evaluation of the source (for the BGK
 # model that is a second discrete Maxwellian per stage). With several implicit sources, which are applied
 # one after another, the RHS is still evaluated at U_out, as before.
-@inline function _stage_implicit_step!(p, target, K_I_i, is_boundary, sources, dt_ii, inv_dt_ii, pg, t_i, zero_state)
+@inline function _stage_implicit_step!(p, target, K_I_i, is_boundary, sources, dt_ii, inv_dt_ii, pg, t_i, zero_state, mask)
     if is_boundary[p]
         K_I_i[p] = zero_state
         return nothing
     end
+    _masked_out(mask, p) && return nothing
     U_in  = target[p]
     U_out = implicit_solve(sources, U_in, dt_ii, p, pg, t_i)
     target[p] = U_out
@@ -974,7 +985,8 @@ end
 @inline _implicit_rhs(::Tuple{AbstractImplicitSourceTerm}, U_out, U_in, inv_dt_ii, p, pg, t) = (U_out - U_in) * inv_dt_ii
 @inline _implicit_rhs(sources::Tuple, U_out, U_in, inv_dt_ii, p, pg, t) = evaluate_sources(sources, U_out, p, pg, t)
 
-@inline function _stage_implicit_rhs!(p, K_I_i, target, is_boundary, sources, pg, t_i, zero_state)
+@inline function _stage_implicit_rhs!(p, K_I_i, target, is_boundary, sources, pg, t_i, zero_state, mask)
+    (!is_boundary[p] && _masked_out(mask, p)) && return nothing
     K_I_i[p] = is_boundary[p] ? zero_state : evaluate_sources(sources, target[p], p, pg, t_i)
     return nothing
 end

@@ -313,7 +313,7 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 
 # The reduction of source `n` (explicit or implicit) at the stage array of index `i`: the partials over every part's
 # blocks, the sum, the parameters on every part
-function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff)
+function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff, mask::Nothing = nothing)
     N  = first(parts).pg.meta.N
     P  = _contribution_type(block_partial, (_part_source(first(parts), which, n).term, eq), eq)
     _foreach_part(parts) do pt

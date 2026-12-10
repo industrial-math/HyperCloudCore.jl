@@ -385,13 +385,13 @@ _is_implicit(::BlockSourceTerm{<:AbstractImplicitBlockSource}) = true
 _is_implicit(::BlockSourceTerm) = false
 
 # The reduction pass of a source over the full stage array (block-major, stride N)
-function reduce_blocks!(bst::BlockSourceTerm, eq, Y::AbstractVector, N::Int, nb::Int, pg, t, dt_coeff)
+function reduce_blocks!(bst::BlockSourceTerm, eq, Y::AbstractVector, N::Int, nb::Int, pg, t, dt_coeff, mask = nothing)
     ensure_capacity!(bst.params, N)
-    foreach_particle(_block_reduce_body!, get_backend(), N, (bst.params, bst.term, eq, Y, N, nb, pg, pg.core.is_boundary, t, dt_coeff))
+    foreach_particle(_block_reduce_body!, get_backend(), N, (bst.params, bst.term, eq, Y, N, nb, pg, pg.core.is_boundary, t, dt_coeff, mask))
     return nothing
 end
-@inline function _block_reduce_body!(p, params, st, eq, Y, N, nb, pg, is_boundary, t, dt_coeff)
-    is_boundary[p] && return nothing
+@inline function _block_reduce_body!(p, params, st, eq, Y, N, nb, pg, is_boundary, t, dt_coeff, mask)
+    (is_boundary[p] || _masked_out(mask, p)) && return nothing
     params[p] = block_reduce(st, eq, Y, N, nb, dt_coeff, p, pg, t)
     return nothing
 end
@@ -431,11 +431,12 @@ end
 end
 @inline _cross_admissible(::Val{true}, eq, Y, N, nb, p) = block_admissible(eq, Y, N, nb, p)
 @inline _cross_admissible(::Val{false}, eq, Y, N, nb, p) = true
-@inline function _block_implicit_step!(p, Y, K_I, params, st, b, is_boundary, dt_ii, inv_dt_ii, pg, t, first)
+@inline function _block_implicit_step!(p, Y, K_I, params, st, b, is_boundary, dt_ii, inv_dt_ii, pg, t, first, mask)
     if is_boundary[p]
         first && (K_I[p] = zero(Y[p]))
         return nothing
     end
+    _masked_out(mask, p) && return nothing
     U_in  = Y[p]
     U_out = block_implicit_solve(st, U_in, b, params[p], dt_ii, p, pg, t)
     Y[p]  = U_out
@@ -443,7 +444,8 @@ end
     K_I[p] = first ? inc : K_I[p] + inc
     return nothing
 end
-@inline function _block_implicit_rhs!(p, K_I, Y, params, st, b, is_boundary, pg, t, first)
+@inline function _block_implicit_rhs!(p, K_I, Y, params, st, b, is_boundary, pg, t, first, mask)
+    (!is_boundary[p] && _masked_out(mask, p)) && return nothing
     val = is_boundary[p] ? zero(Y[p]) : block_source(st, Y[p], b, params[p], p, pg, t)
     K_I[p] = first ? val : K_I[p] + val
     return nothing
@@ -1005,15 +1007,17 @@ _is_block_wall(bc, eq) = bc isa MirrorBC && bc.op !== nothing && wall_reduction_
 
 # The implicit stage solve and its right-hand side, and the explicit evaluation of an implicit source, from the
 # source's reduced parameters (`src.params`), over the (particle, block) pairs
-function _launch_implicit_step!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, dt_ii, t_i, first::Bool)
+function _launch_implicit_step!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, dt_ii, t_i, first::Bool,
+                               mask = nothing)
     foreach_block(_block_implicit_step!, get_backend(), N, 1:nb,
-        (PerBlock(stage), PerBlock(K_I), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, dt_ii, inv(dt_ii), pg, t_i, first);
+        (PerBlock(stage), PerBlock(K_I), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, dt_ii, inv(dt_ii), pg, t_i, first, mask);
         block_offset = _block_offset(ts))
     return nothing
 end
-function _launch_implicit_rhs!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, t_i, first::Bool)
+function _launch_implicit_rhs!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, t_i, first::Bool,
+                               mask = nothing)
     foreach_block(_block_implicit_rhs!, get_backend(), N, 1:nb,
-        (PerBlock(K_I), PerBlock(stage), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, pg, t_i, first);
+        (PerBlock(K_I), PerBlock(stage), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, pg, t_i, first, mask);
         block_offset = _block_offset(ts))
     return nothing
 end
@@ -1216,16 +1220,16 @@ _part_begin!(pt::_BlockStepPart, eq, time, dt) = _block_step_begin!(pt.ts, eq, p
 # The implicit block sources of stage `i` of the parts: per source the reduction over all blocks of every particle (with
 # `dt_coeff = Δt a_ii` at a stage with an implicit diagonal, `implicit`), then the solve per block, or else the explicit
 # evaluation; several implicit sources one after another, their right-hand sides summed into `K_I[i]`
-function _parts_implicit!(ex, parts, eq, i::Int, t_i, dt::T, a_ii, implicit::Bool) where {T}
+function _parts_implicit!(ex, parts, eq, i::Int, t_i, dt::T, a_ii, implicit::Bool, mask = nothing) where {T}
     p1 = first(parts)
     N  = p1.pg.meta.N
     for n in eachindex(p1.ts.implicit_sources)
-        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, implicit ? dt * a_ii : zero(T))
+        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, implicit ? dt * a_ii : zero(T), mask)
         _foreach_part(parts) do pt
             src = pt.ts.implicit_sources[n]
             K_I = pt.ts.stages.K_I_stages[i]
-            implicit ? _launch_implicit_step!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), dt * a_ii, t_i, n == 1) :
-                       _launch_implicit_rhs!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), t_i, n == 1)
+            implicit ? _launch_implicit_step!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), dt * a_ii, t_i, n == 1, mask) :
+                       _launch_implicit_rhs!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), t_i, n == 1, mask)
         end
     end
     return nothing
@@ -1245,10 +1249,10 @@ end
 @inline _part_source(pt, ::Val{:explicit}, n::Int) = pt.ts.explicit_sources[n]
 # The reduction of source `n` at the stage array `i` over all blocks of every particle: one kernel over the blocks
 # (`block_reduce`, the stepper of a whole state)
-function _reduce_source!(::_NoExchange, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff)
+function _reduce_source!(::_NoExchange, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff, mask = nothing)
     pt = only(parts)
     N  = pt.pg.meta.N
-    reduce_blocks!(_part_source(pt, which, n), _keq(pt.ts, eq), parent(_part_stage(pt, i)), N, _num_local(pt.ts), pt.pg, t_i, dt_coeff)
+    reduce_blocks!(_part_source(pt, which, n), _keq(pt.ts, eq), parent(_part_stage(pt, i)), N, _num_local(pt.ts), pt.pg, t_i, dt_coeff, mask)
     return nothing
 end
 
