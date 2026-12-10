@@ -10,6 +10,17 @@
     @test dense == [1, 1, 2]
 end
 
+@testset "Free-body clearance uses the prescribed wall's end pose" begin
+    wall = Moving(Tagged(HalfSpace((0.8,), (1.0,)), 3), translating((-1.0,)))
+    body = free_body(Tagged(Cuboid((0.5,), (0.7,)), 4); mass = 1.0, center = (0.6,), clearance = 0.1)
+    geom = GeometricDomain(intersect(Cuboid((0.0,), (1.0,)), wall) - body; mins = (0.0,), maxs = (1.0,))
+    pg = ParticleGrid(geom, (0.05,), ExponentialWeightFunction(1.0, 0.125), 1)
+    dt = 0.01
+    advance_bodies!(make_advection_1d(), pg, 0.0, dt, _ -> error("unexpected stress load"))
+    right_face = body_state(body.motion, dt).center[1] + 0.1
+    @test 0.8 - dt - right_face ≈ 0.1 atol = 1e-14
+end
+
 @testset "Static obstacles at a periodic seam" begin
     channel = Cuboid((0.0, 0.0), (1.0, 1.0); open = (true, false))
     function grid(cx)
