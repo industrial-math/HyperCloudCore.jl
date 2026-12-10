@@ -19,10 +19,32 @@ changelog.
   and in the buffered block flux: 0.3 kB of local memory per work item instead of 2.2–2.8 kB. CPU code and
   results are unchanged. (#88)
 
+Decided findings of the bug hunt (inputs that were silently wrong now raise an error or a warning):
+
+- A static obstacle that cuts a periodic seam without its periodic image is refused when the grid is built (the
+  volume and the interior set were wrong: a ball of radius 0.2 at x = 0 left 19 particles inside its image). The two
+  faces are compared up to a tolerance of 1e-6 spacings, so walls that are periodic up to round-off build.
+- The builders check the values of the built-in limiter modes, grid movers and their options, and spherical bounds:
+  `:haard`, `:moveer`, a mover option that belongs to no built-in mover, or two coordinates per bound of a 1-D sphere
+  raise an `ArgumentError` naming the key and what is accepted. Options of a built-in mover that is not the active
+  one stay accepted (sweeps over methods with shared keys).
+- A domain object found under a legacy `Grid_*` key, or several of them, gives a warning that names the key used
+  (once per set of keys).
+- The block pipeline refuses grid movers other than the four built-in ones before the first step (they failed
+  inside a kernel); wrap a state-independent `f(x, t)` in `PrescribedMover`.
+- MOODu3 scales the tolerance of an explicit or IMEX stage by the stage's explicit abscissa (the time from the step
+  start to the candidate) instead of the full step: RK4 stages 2 and 3, ARS222 stage 2, ARS233 stages 2 and 3,
+  PRSSP3 stage 3, SSP2332 stage 2, and the SSP tableaus without substep checks. The final combination and the Euler
+  substeps are unchanged; none of the 57 comparison configurations changes.
+
 ### Fixed
 
 Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
 
+- A ghost equally far beyond two or three faces of a box (the edges and corners of the ghost band on a lattice)
+  gets the same face tag in Float32 and Float64: distances within 8 eps of the largest tie, and the lowest tag (the
+  first piece of a union or intersection) wins. Round-off decided before: 180 of 4066 ghosts of a 12³ lattice box
+  differed between the precisions, and the moments next to a moving lid by 8e-3 after five steps.
 - A time stepper or scheme reused on another grid used the previous grid's cached weights (wrong results, or an
   out-of-bounds read with another particle count): geometry versions now come from one process-wide counter.
 - MOOD checks again the particles next to a conservative wall whose wall emission a lowered order changed: a
@@ -54,6 +76,15 @@ Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
   capacity on restore).
 - The upwind builder refuses algorithms outside their dimension when the scheme is built; `kernel_ir_findings`
   handles launches that wrap closures with captured values.
+
+Decided findings of the bug hunt, each with a regression test:
+
+- The clearance of a free body against a prescribed moving piece uses the piece's pose at the end of the step
+  (a requested gap of 0.10 was 0.09).
+- Copying a `Growable` into a `PermutedDimsArray` was ambiguous; copies into host views and reshapes keep the bulk
+  path with device storage.
+- Docs: `memory_estimate` prepares lazily allocated buffers; the cached and the Taylor CFL estimates agree up to
+  effective degree 4 and differ by 1.6–1.7 for degree-5 fits on a lattice.
 
 ## [0.10.1] - 2026-12-08
 
