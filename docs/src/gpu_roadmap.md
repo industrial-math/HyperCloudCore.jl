@@ -93,9 +93,10 @@ ts(eq, dg, t, dt)
 A `Growable` that runs out of capacity is reallocated, and for a moment the old and the new array exist at
 the same time: on a device that is short of memory this is where a run dies, typically in the neighbour
 search, whose slot arrays are by far the largest buffers. `reserve!` removes the surprise. Every growable
-buffer of a run is either per particle or per neighbour slot (the cell list of the bins is the only fixed
-cost), so `memory_estimate` prices a run from the element types of the buffers alone, and `reserve!` sizes
-them once, to the largest particle capacity that fits a byte limit, and freezes them:
+buffer of a run is either per particle or per neighbour slot, or has a size that depends on neither (the cell
+list of the bins, the slot ranges, the block stepper's per-block scratch: the fixed cost), so `memory_estimate`
+prices a run from the element types of the buffers alone, and `reserve!` sizes them once, to the largest particle
+capacity that fits a byte limit after the fixed cost, and freezes them:
 
 ```julia
 dg     = device_grid(ROCArray, pg)
@@ -263,7 +264,7 @@ with the Polyester path to round-off (the OpenCL compiler contracts floating-poi
 | data residency | the grid (`device_grid`), the stepper and MUSCL (`storage`) live on the device; static and moving grids step entirely there, neighbour search, MOOD, boundary conditions and the reductions included (the `bc_map` loop itself is on the host, its conditions are kernels); the builders follow `context[:Storage]` | |
 | growing a device grid | every per-particle and per-slot array of the grid is a `Growable`, so `ensure_capacity!` works on the device (adaptivity relies on it) | |
 | free bodies (`free_body`): the load on a body (the fit of the stress moments at its surface points, the sum over the facets), the contact model, the clearance, the step of the body | host, once per step: the moments of all particles (a kernel) and the positions are copied out (`N` values each) | the fits at the surface points as a kernel over the facets, if a body ever has enough of them to matter |
-| checkpoints (`checkpoint_state`, `restore_checkpoint!`) | host: one copy per per-particle array of the first `N` particles (and of the block state) out of the device and back; the restore's neighbour search runs on the device | stays there (once per checkpoint, not per step) |
+| checkpoints (`checkpoint_state`, `restore_checkpoint!`) | host: one copy per per-particle array of the first `N` particles (and of the block state) out of the device and back; the restore writes the saved neighbour lists (no search) and builds the cell list on the device | stays there (once per checkpoint, not per step) |
 | MLS volumes | host (point queries on the cell list) | `ShepardVolumes` is on the device; `update_volumes!` with `MLSVolumes` on a device grid runs on a host copy of the grid and copies the volumes back (correct, but a full grid transfer per call: a moving device grid with MLS volumes pays it every step) |
 
 Measured step times on CPUs and GPUs, and the history of the block kernels on NVIDIA GPUs, are on the

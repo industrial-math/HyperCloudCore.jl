@@ -24,10 +24,11 @@ holds:
 | `bodies`: the trajectories of the free bodies ([`free_body`](@ref)) in the order of the domain's pieces (the times, poses, velocities, loads and accelerations at their knots) | the poses of the bodies and of their ghosts in the following steps depend on them; a checkpoint with another number of free bodies than the run is refused |
 | the neighbour lists: counts, indices, weights, distances (per particle in slot order, whatever the slot layout) | derived, but not reproducible across devices: a run's grid is built and searched on the host and then stepped on a GPU, an adaptivity event searches a host copy, and a GPU's `exp` rounds differently from the host's (a restore that searched again on the GPU was 1e-13 off the run that went through) |
 
-Rebuilt on restore: the cell list (a search over the restored positions, without wrapping them into the periodic
-box again, whose lists are then replaced by the saved ones in the grid's slot layout), and through
-`geometry_version` every cache derived from the lists (the MLS moment matrices, the slot weights, the ghost
-geometry of the block pipeline). The stepper's stage buffers and
+Rebuilt on restore: the cell list of the bins (from the restored positions, without wrapping them into the periodic
+box again and without a neighbour search: the saved lists are written directly into the grid's slot layout, so a
+reserved grid needs no more slots than the saved lists occupy), and through a new `geometry_version` (one no other
+grid has) every cache derived from the lists (the MLS moment matrices, the slot weights, the ghost geometry of the
+block pipeline). The stepper's stage buffers and
 MOOD masks are set at the start of every step and are not part of the state. The checkpoint also records `D`,
 `M`, the float type, the support radius and the spacing: a checkpoint of another kind of run is refused.
 

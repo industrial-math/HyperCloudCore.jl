@@ -231,7 +231,7 @@ _mood_aux(c::MOODCriterion, U, pg::ParticleGrid, dt) = _global_range(c, U, pg.me
 "Global range `max − min` per component of `U[1:N]` for the plateau test of `MOODu2` (a reduction; `nothing` if off)."
 _global_range(::MOODCriterion, U, N) = nothing
 function _global_range(c::MOODu2, U::AbstractVector{State{M, T}}, N::Int) where {M, T}
-    c.plateau > zero(c.plateau) || return nothing
+    (N > 0 && c.plateau > zero(c.plateau)) || return nothing
     V = view(U, 1:N)
     lo = mapreduce(identity, (a, b) -> min.(a, b), V)
     hi = mapreduce(identity, (a, b) -> max.(a, b), V)
@@ -291,7 +291,13 @@ end
         for mm in 1:M
             violating[mm] || continue                       # only the components that violate the DMP
             max(abs(mini[mm]), abs(maxi[mm])) * h2 < δ && continue   # negligible curvature: variation below δ per spacing
-            same_sign  = (mini[mm] * h2) * (maxi[mm] * h2) > -δ^2
+            lo, hi = mini[mm] * h2, maxi[mm] * h2
+            # Compare lo * hi > -δ² without squaring state-scale quantities.
+            same_sign = if lo < zero(T) < hi
+                -lo / abs(δ) < abs(δ) / hi
+            else
+                lo > zero(T) || hi < zero(T) || (!iszero(δ) && (iszero(lo) || iszero(hi)))
+            end
             comparable = c.ratio <= zero(T) || minAbs[mm] >= c.ratio * maxAbs[mm]
             (same_sign && comparable) && continue
             ev = _note(ev, mm, MOOD_DMP | MOOD_NO_TOLERANCE | (same_sign ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN),
@@ -460,9 +466,10 @@ end
 # stencil and comparable magnitudes among the nearest neighbours; a negative `ratio` switches the test off), and the
 # reason bits of a component that is none
 @inline _smooth_extrema(ratio::T, Lmin, Lmax, minAbs, maxAbs) where {T} =
-    (ratio >= zero(T)) .& ((Lmin .* Lmax) .> zero(T)) .& (minAbs .>= ratio .* maxAbs)
+    (ratio >= zero(T)) .& ((Lmin .> zero(T)) .| (Lmax .< zero(T))) .& (minAbs .>= ratio .* maxAbs)
 @inline _extremum_bits(ratio, Lmin_m, Lmax_m) =
-    ratio < zero(ratio) ? MOOD_EXTREMUM_OFF : Lmin_m * Lmax_m > zero(Lmin_m) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN
+    ratio < zero(ratio) ? MOOD_EXTREMUM_OFF :
+    (Lmin_m > zero(Lmin_m) || Lmax_m < zero(Lmax_m)) ? MOOD_EXTREMUM_RATIO : MOOD_EXTREMUM_SIGN
 # The violation of every component of the candidate `newRho` against the extrema of the stencil, `max(U* − max, min − U*, 0)`
 @inline _violations(newRho::State{M, T}, minU, maxU) where {M, T} =
     ntuple(mm -> max(newRho[mm] - maxU[mm], minU[mm] - newRho[mm], zero(T)), Val(M))
@@ -680,7 +687,7 @@ end
         # 2. a smooth extremum
         extremum[mm] && continue
         bits = MOOD_DMP | (rough[mm] ? MOOD_ROUGH : MOOD_SMOOTH) | (τ <= zero(T) ? MOOD_NO_TOLERANCE : 0x0000) |
-               (at_wall ? MOOD_AT_BOUNDARY : 0x0000) | _extremum_bits(c.ratio, Lmin[mm], Lmax[mm])
+               ((rough[mm] && at_wall) ? MOOD_AT_BOUNDARY : 0x0000) | _extremum_bits(c.ratio, Lmin[mm], Lmax[mm])
         ev = _note(ev, mm, bits, v[mm], minU[mm], maxU[mm], S, τ, thr)
         ev === nothing && return true, nothing
         flagged = true
@@ -751,7 +758,7 @@ const _U2_RATIO_RADIUS = 1.5
     end
     flagged, ev = _criterion_check(mood, interp, p, rho_prev[p], nb_slices[p], cand, pg, rho_prev, range, eq, ev)
     flagged && (triggered[p] = true)
-    _record!(rec, p, ev, cand)
+    _record!(rec, p, ev, cand, mood.criterion, eq)
     return nothing
 end
 
@@ -874,6 +881,7 @@ end
 function _mood_flag_pass!(mood::MOOD, work::MOODWork, interp::DivergenceInterpolator, pg::ParticleGrid,
                           rho_prev::AbstractVector, rho_cand::AbstractVector, full::Bool, eq, dt = nothing; parts = nothing)
     N = pg.meta.N
+    eq === nothing && _check_criterion_without_equation(mood.criterion)
     range = _check_aux(mood.criterion, work, rho_prev, pg, dt, parts)
     foreach_particle(_mood_flag!, get_backend(), N,
         (mood, interp, pg, rho_prev, rho_cand, pg.neighbor.ranges, pg.core.is_boundary, parent(work.dirty), parent(work.triggered),

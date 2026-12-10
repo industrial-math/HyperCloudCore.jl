@@ -6,8 +6,8 @@
 # adaptivity and the sweep of moving pieces change during a run, and the neighbour lists with their weights and
 # distances: they are derived, but not reproducibly anywhere (a run's grid is built on the host and searched on the
 # device afterwards, an adaptivity event searches a host copy, and a GPU's `exp` rounds differently from the host's).
-# Everything else is rebuilt: the cell list (a search over the restored positions, whose lists are then replaced by the
-# saved ones), the geometry caches of the schemes (stale after the restore, `geometry_version`), the stepper's stage
+# Everything else is rebuilt: the cell list from the restored positions, the geometry caches of the schemes
+# (stale after the restore, `geometry_version`), the stepper's stage
 # buffers and MOOD masks (set at the start of every step). A run rebuilt from its configuration and given the checkpoint
 # continues bit for bit as the run that wrote it would have (same backend and device model; a GPU of another model may
 # round differently).
@@ -90,10 +90,10 @@ end
 
 Puts the state of a [`checkpoint_state`](@ref) back into a run built from the same configuration (the same equation,
 grid parameters, scheme and stepper; the initial conditions may be set or not, they are overwritten): the particle set
-and the states are copied (the grid grows if the checkpoint holds more particles), the cell list is rebuilt by a search
-over the restored positions without wrapping them again (`pg.neighbor(pg; wrap = false)`), and the neighbour lists are
-then replaced by the saved ones, in the grid's slot layout; every geometry cache is stale afterwards. The next step then continues the run that wrote the checkpoint bit for bit (same backend and
-device model).
+and the states are copied (the grid grows if the checkpoint holds more particles), the cell list is rebuilt from the
+restored positions as they are, and the saved neighbour lists are installed in the grid's slot layout. Every geometry
+cache is stale afterwards. The next step then continues the run that wrote the checkpoint bit for bit (same backend
+and device model).
 
 A split block state takes a checkpoint of any split or of a single block state (the blocks are distributed by the
 parts' block ranges) and vice versa. Throws an `ArgumentError` if the checkpoint belongs to another kind of run: another
@@ -160,8 +160,8 @@ function _check_blocks(ck, nb::Int)
     return nothing
 end
 
-# The particle set and its geometry, the cell list by a search over the restored positions (no second wrap), then the saved
-# neighbour lists in the grid's slot layout
+# The particle set and its geometry, the cell list from the restored positions, then the saved neighbour lists in
+# the grid's slot layout.
 function _restore_grid!(pg::ParticleGrid, ck)
     N = ck.N
     ensure_capacity!(pg, N)
@@ -180,7 +180,7 @@ function _restore_grid!(pg::ParticleGrid, ck)
     length(recs) == length(bodies) ||
         throw(ArgumentError("restore_checkpoint!: the checkpoint holds the records of $(length(recs)) free bodies, the run has $(length(bodies))"))
     foreach(_restore_body!, bodies, recs)
-    pg.neighbor(pg; wrap = false)
+    build_global_bins!(pg)
     _restore_neighbours!(pg, ck)
     return nothing
 end
@@ -207,7 +207,7 @@ function _restore_neighbours!(pg::ParticleGrid{D, M, T}, ck) where {D, M, T}
     copyto!(nd.distances, 1, Dd, 1, cap)
     copyto!(nd.counts, 1, counts, 1, N)
     pg.meta.max_nb = max_nb
-    pg.meta.geometry_version += 1
+    pg.meta.geometry_version = _next_geometry_version!()
     return nothing
 end
 

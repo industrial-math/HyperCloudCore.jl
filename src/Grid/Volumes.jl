@@ -180,13 +180,17 @@ function _collect_near!(pg::ParticleGrid{D, M, T}, y::Space{D, T}, R_sq::T,
     all(isfinite, y) || return 0                      # (a blown-up position has no neighbours; its bin range would throw)
 
     ranges = ntuple(Val(D)) do d
-        lo = floor(Int, (y[d] - r - bins.mins[d]) / bins.coarse_size[d]) + 1
-        hi = floor(Int, (y[d] + r - bins.mins[d]) / bins.coarse_size[d]) + 1
         if is_per[d]
+            lo = floor(Int, (y[d] - r - bins.mins[d]) / bins.coarse_size[d]) + 1
+            hi = floor(Int, (y[d] + r - bins.mins[d]) / bins.coarse_size[d]) + 1
             span = min(hi - lo + 1, dims[d])          # never visit a bin twice
             lo:(lo + span - 1)
         else
-            max(lo, 1):min(hi, dims[d])
+            # The bins of the ends, clamped as the cell list clamps the particles (`_bin_coordinate`): a particle
+            # beyond the canvas sits in the edge bin, and a query point beyond it (by more than `r`) clamped the range
+            # to nothing and found no particle at all
+            h = bins.coarse_size[d]
+            _bin_coordinate(y[d] - r, bins.mins[d], h, dims[d]):_bin_coordinate(y[d] + r, bins.mins[d], h, dims[d])
         end
     end
     li = LinearIndices(dims)

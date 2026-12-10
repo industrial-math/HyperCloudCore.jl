@@ -32,14 +32,21 @@ mutable struct GridMetadata{D, T}
     
     interp_range_factor::T
     max_nb::Int
-    # Incremented whenever neighbour lists, distances or weights change (neighbour search,
-    # `refresh_geometry!`), so caches derived from the geometry can detect that they are stale.
+    # A new value whenever neighbour lists, distances or weights change (neighbour search,
+    # `refresh_geometry!`), so caches derived from the geometry can detect that they are stale. The values come from
+    # one process-wide counter (`_next_geometry_version!`): two grids never share one, so a scheme or stepper reused
+    # on another grid never takes its caches for current. Only compared for equality.
     geometry_version::Int
     # The time the boundary particles' positions and normals belong to (moving pieces; see `place_ghosts!`), and
     # the time of the region the volumes near the moving pieces belong to (`sweep_boundaries!`)
     boundary_time::T
     sweep_time::T
 end
+
+# The source of every `geometry_version`: a cache keyed on a version stays valid only for the grid that set it (a
+# per-grid counter let a stepper reused on a second grid with the same count reuse the first grid's weights)
+const _GEOMETRY_VERSION = Threads.Atomic{Int}(0)
+_next_geometry_version!() = Threads.atomic_add!(_GEOMETRY_VERSION, 1) + 1
 
 """
     GridMetadataView{D, T}
@@ -313,7 +320,7 @@ function ParticleGrid(
     N_interior = count(!, is_boundary)
     N_ghost = N - N_interior
     
-    meta = GridMetadata{D, T}(N, N_interior, N_ghost, R, max_dx, dxs_f, interp_range_factor, 0, 0, zero(T), zero(T))
+    meta = GridMetadata{D, T}(N, N_interior, N_ghost, R, max_dx, dxs_f, interp_range_factor, 0, _next_geometry_version!(), zero(T), zero(T))
     
     # Every per-particle array is a `Growable`, so a grid can grow on a device as well (adaptivity copies
     # its result back into the device grid in place). The reordering state stays a host object.

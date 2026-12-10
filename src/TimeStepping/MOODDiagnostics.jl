@@ -84,29 +84,33 @@ struct MOODEvent{M, T}
     rejected::NTuple{M, Bool}
     los::NTuple{M, T}                # the bounds of every rejected component (zero for the others)
     his::NTuple{M, T}
+    thresholds::NTuple{M, T}
 end
 @inline _new_event(::Nothing, ::State) = nothing
 @inline _new_event(rec, ::State{M, T}) where {M, T} =
-    MOODEvent{M, T}(0x0000, Int32(0), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), ntuple(_ -> false, Val(M)),
-                    ntuple(_ -> zero(T), Val(M)), ntuple(_ -> zero(T), Val(M)))
+    MOODEvent{M, T}(0x0000, Int32(0), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), ntuple(@inline(_ -> false), Val(M)),
+                    ntuple(@inline(_ -> zero(T)), Val(M)), ntuple(@inline(_ -> zero(T)), Val(M)), ntuple(@inline(_ -> zero(T)), Val(M)))
 
 # Component `m` is rejected for the reasons `bits`. The worst one is kept: the largest v / (hi − lo), compared without
 # the division (a range of zero is the largest).
 @inline _note(::Nothing, m, bits, v, lo, hi, scale, tol, thr) = nothing
 @inline function _note(ev::MOODEvent{M, T}, m::Int, bits::UInt16, v::T, lo::T, hi::T, scale::T, tol::T, thr::T) where {M, T}
-    old, olo, ohi = ev.rejected, ev.los, ev.his
-    rejected = ntuple(j -> (j == m) | old[j], Val(M))
-    los = ntuple(j -> j == m ? lo : olo[j], Val(M))
-    his = ntuple(j -> j == m ? hi : ohi[j], Val(M))
+    old, olo, ohi, othr = ev.rejected, ev.los, ev.his, ev.thresholds
+    rejected = ntuple(@inline(j -> (j == m) | old[j]), Val(M))
+    los = ntuple(@inline(j -> j == m ? lo : olo[j]), Val(M))
+    his = ntuple(@inline(j -> j == m ? hi : ohi[j]), Val(M))
+    thresholds = ntuple(@inline(j -> j == m ? thr : othr[j]), Val(M))
     if ev.component == 0 || v * (ev.hi - ev.lo) > ev.violation * (hi - lo)
-        return MOODEvent{M, T}(ev.reasons | bits, Int32(m), v, lo, hi, scale, tol, thr, rejected, los, his)
+        return MOODEvent{M, T}(ev.reasons | bits, Int32(m), v, lo, hi, scale, tol, thr, rejected, los, his, thresholds)
     end
-    return MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, rejected, los, his)
+    return MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance,
+                          ev.threshold, rejected, los, his, thresholds)
 end
 # A reason that belongs to no component
 @inline _note_reason(::Nothing, bits) = nothing
 @inline _note_reason(ev::MOODEvent{M, T}, bits::UInt16) where {M, T} =
-    MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance, ev.threshold, ev.rejected, ev.los, ev.his)
+    MOODEvent{M, T}(ev.reasons | bits, ev.component, ev.violation, ev.lo, ev.hi, ev.scale, ev.tolerance,
+                    ev.threshold, ev.rejected, ev.los, ev.his, ev.thresholds)
 
 """
     MOODDiagnostics{T}
@@ -256,30 +260,37 @@ end
     _block_part(r.range, b, N), _block_part(r.scale, b, N), _block_part(r.tolerance, b, N), _block_part(r.transport, b, N),
     _block_part(r.components, b, N * r.W), _block_part(r.implicit, b, N), r.coefficient, r.N, r.W)
 
-# The violation of component `m` of the candidate without its implicit terms (NaN: it has none)
-@inline _transport_violation(::Nothing, coefficients, p, m, cand::State{M, T}, lo, hi) where {M, T} = T(NaN)
-@inline function _transport_violation(Ks::Tuple, coefficients, p, m, cand::State{M, T}, lo, hi) where {M, T}
-    x = @inbounds cand[m] - _implicit_sum(zero(cand), p, Ks, coefficients)[m]
+# Evaluate the transport-only state in the variables used to obtain the event's stencil bounds.
+@inline _diagnostic_variables(::MOODCriterion, eq, U) = U
+@inline _diagnostic_available(::MOODCriterion, eq, U) = true
+@inline function _transport_violation(U::State{M, T}, m, lo, hi) where {M, T}
+    x = @inbounds U[m]
     return max(x - hi, lo - x, zero(T))
 end
 
 # Kernel side of the record: the event of the check of particle `p` (of the block the record was cut for)
-@inline _record!(::Nothing, p, ev, cand) = nothing
-@inline function _record!(rec::MOODRecord, p::Int, ev::MOODEvent{M, T}, cand::State{M, T}) where {M, T}
+@inline _record!(::Nothing, p, ev, cand, criterion, eq) = nothing
+@inline function _record!(rec::MOODRecord, p::Int, ev::MOODEvent{M, T}, cand::State{M, T}, criterion, eq) where {M, T}
     ev.reasons == 0x0000 && return nothing
     bits = ev.reasons
     @inbounds begin
         rec.rejections[p] += Int32(1)
         if ev.component != 0
             m  = Int(ev.component)
-            tr = _transport_violation(rec.implicit, rec.coefficient, p, m, cand, ev.lo, ev.hi)
+            tr = T(NaN)
             # (the two bits for every rejected component, so that the mask of a particle does not depend on how its
             # state is cut into blocks: the worst component of a block is not the worst of the whole state)
-            if !isnan(tr)
+            # (no transport value where the transport-only state has no checked variables: primitive NAD of an
+            # inadmissible one, whose conversion would throw; `NaN` and no transport or relaxation bit, as without implicit terms)
+            U = rec.implicit === nothing ? cand : cand - _implicit_sum(zero(cand), p, rec.implicit, rec.coefficient)
+            if rec.implicit !== nothing && _diagnostic_available(criterion, eq, U)
+                transport = _diagnostic_variables(criterion, eq, U)
+                tr = _transport_violation(transport, m, ev.lo, ev.hi)
                 for j in 1:M
                     ev.rejected[j] || continue
-                    tj = _transport_violation(rec.implicit, rec.coefficient, p, j, cand, ev.los[j], ev.his[j])
-                    bits |= tj > ev.threshold ? MOOD_TRANSPORT : MOOD_RELAXATION
+                    tj = _transport_violation(transport, j, ev.los[j], ev.his[j])
+                    isnan(tj) && continue
+                    bits |= tj > ev.thresholds[j] ? MOOD_TRANSPORT : MOOD_RELAXATION
                 end
             end
             rng = ev.hi - ev.lo

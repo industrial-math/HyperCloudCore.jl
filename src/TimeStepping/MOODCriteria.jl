@@ -62,6 +62,13 @@ _reports_components(::MOODNAD) = true
 
 # The extrema of the checked variables over the stencil, and the candidate in them
 @inline _nad_variables(c::MOODNAD, eq, U::State) = c.primitive ? cons2prim(eq, U) : U
+@inline _nad_variables(::MOODNAD, ::Nothing, U::State) = U
+@inline _diagnostic_variables(c::MOODNAD, eq, U::State) = _nad_variables(c, eq, U)
+# Whether the transport-only state has the checked variables: the primitive ones need an admissible state (`cons2prim`
+# of a negative density throws, e.g. `log`)
+@inline _diagnostic_available(c::MOODNAD, eq, U::State) = !c.primitive || _admissible(eq, U)
+@inline _nad_extrema(::MOODNAD, ::Nothing, rho_i::State, nb_slice, neighbour_fs) =
+    findLocalExtrema(rho_i, nb_slice, neighbour_fs)
 @inline function _nad_extrema(c::MOODNAD, eq, rho_i::State, nb_slice, neighbour_fs)
     c.primitive || return findLocalExtrema(rho_i, nb_slice, neighbour_fs)
     lo = cons2prim(eq, rho_i); hi = lo
@@ -187,6 +194,12 @@ ShockOnly(criterion::MOODCriterion; sigma_v::Real = 5, sigma_p::Real = 5) =
 
 # The traits of the wrappers follow the criterion they wrap
 const _Wrapper = Union{OnComponents, BeforeImplicit, ShockOnly}
+_check_criterion_without_equation(::MOODCriterion) = nothing
+_check_criterion_without_equation(c::_Wrapper) = _check_criterion_without_equation(c.criterion)
+function _check_criterion_without_equation(c::MOODNAD)
+    c.primitive && throw(ArgumentError("MOODNAD with `primitive = true` needs the equation"))
+    return nothing
+end
 _needs_scale(c::_Wrapper) = _needs_scale(c.criterion)
 _needs_implicit_parts(c::Union{OnComponents, ShockOnly}) = _needs_implicit_parts(c.criterion)
 _needs_implicit_parts(::BeforeImplicit) = true           # (the criterion inside sees the transport part: no implicit term left)
@@ -195,12 +208,16 @@ _reads_gradients(::ShockOnly) = true
 _needs_whole_state(c::Union{OnComponents, BeforeImplicit}) = _needs_whole_state(c.criterion)
 _needs_whole_state(::ShockOnly) = true
 _reports_components(c::_Wrapper) = _reports_components(c.criterion)
+@inline _diagnostic_variables(c::_Wrapper, eq, U) = _diagnostic_variables(c.criterion, eq, U)
+@inline _diagnostic_available(c::_Wrapper, eq, U) = _diagnostic_available(c.criterion, eq, U)
 @inline _inner_mood(mood::MOOD) = MOOD(mood.strategy, mood.criterion.criterion, mood.diagnostics)
 
 # --- OnComponents
-(m::MOOD{<:MOODStrategy, <:OnComponents})(g::DivergenceInterpolator, p_idx::Int, rho_i::State, nb_slice::OrdinalRange{Int, Int},
-                                          newRho::State, pg::ParticleGrid, U_prev::AbstractVector) =
-    first(_criterion_check(m, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing, nothing, nothing))
+function (m::MOOD{<:MOODStrategy, <:OnComponents})(g::DivergenceInterpolator, p_idx::Int, rho_i::State, nb_slice::OrdinalRange{Int, Int},
+                                                 newRho::State, pg::ParticleGrid, U_prev::AbstractVector)
+    _check_criterion_without_equation(m.criterion)
+    return first(_criterion_check(m, g, p_idx, rho_i, nb_slice, newRho, pg, U_prev, nothing, nothing, nothing))
+end
 @inline function _criterion_check(mood::MOOD{<:MOODStrategy, <:OnComponents}, interp, p, rho_i, nb_slice, cand::State{M}, pg, U_prev, aux, eq, ev) where {M}
     probe = ev === nothing ? _new_event(true, cand) : ev          # (the criterion says which components it rejects in its event)
     flagged, seen = _criterion_check(_inner_mood(mood), interp, p, rho_i, nb_slice, cand, pg, U_prev, aux, eq, probe)

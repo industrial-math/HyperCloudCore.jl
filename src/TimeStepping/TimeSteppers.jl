@@ -511,6 +511,13 @@ function _step_parts!(ex, parts, eq, time::Real, dt::T) where {T}
     bt        = sb1.tableau
     moving    = _is_moving(p1.pg)
     max_order = scheme_order(sb1.divergence_interpolator)
+    # A step of length zero advances nothing: the state and the grid stay, and the step is recorded as one without MOOD
+    # activity (the orders at the maximum, the diagnostics' step count). Its stages evaluated the right-hand sides and the
+    # implicit solves at Δt = 0, where a stiff source (a finite solve, an infinite rate) made the state 0 · Inf = NaN.
+    if iszero(dt)
+        _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
+        return nothing
+    end
     for i in 1:s
         if i == 1
             _parts_form_candidate!(ex, parts, eq, 1, dt, time)      # X_1 == x_n, the grid is already there
@@ -537,7 +544,7 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real) where 
     _foreach_part(pt -> _part_predictor!(pt, i, dt), parts)
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
-        _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, abs(a_ii) > T(1e-14))
+        _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, abs(a_ii) > T(1e-14))   # (Δt > 0 here, see `_step_parts!`)
     end
     _parts_apply_bcs!(ex, parts, eq, i, t_i)
     return t_i

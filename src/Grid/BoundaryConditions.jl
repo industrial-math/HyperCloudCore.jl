@@ -251,8 +251,9 @@ donor copy) kinks it; degree 0 is the weighted average of the data.
 The degree is lowered where it is not supported: to the order of the donor particle minus one (MOOD lowered it),
 to what the data count carries (1.5× the unknowns, counting the constant term; a donor at a corner with too few
 interior neighbours is replaced by its best-supported interior neighbour nearest to the target first), and
-whenever the one-sided moment matrix is not positive definite even after the conditional regularisation. A
-boundary particle without any interior particle within two hops keeps its state. The condition needs no wall
+whenever the one-sided moment matrix is not positive definite even after the conditional regularisation, or the
+fit does not reproduce linear data to `√eps` (a degree the data count carries but the geometry of the data does not
+determine, e.g. a cubic from three lattice planes: 3-D, `R = 2.5Δx`). A boundary particle without any interior particle within two hops keeps its state. The condition needs no wall
 normals, so it works on every domain.
 
 In Float32, degrees ≥ 3 lose accuracy at the ghosts farthest from the data (a cubic evaluated up to `R + 4Δx` beyond
@@ -317,14 +318,22 @@ end
 MirrorBC(op = nothing; degree::Int = 1, bounded::Bool = true) = MirrorBC{degree, typeof(op), bounded}(op)
 requires_shape(::MirrorBC) = true
 
-function (::ExtrapolationBC{Q})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos) where {Q}
-    _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), nothing, Val(false), Val(false))
+function (bc::ExtrapolationBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos)
+    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(bc, pg, rhos_buffer, tag, eq, t))
     return nothing
 end
-function (bc::MirrorBC{Q, F, B})(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos) where {Q, F, B}
-    _launch_ghost_fit!(pg, rhos_buffer, tag, eq, t, Val(Q), _WallOp(_kernel_op(_storage_type(rhos_buffer), bc.op)), Val(true), Val(B))
+function (bc::MirrorBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos)
+    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(bc, pg, rhos_buffer, tag, eq, t))
     return nothing
 end
+# The arguments of the ghost-fit launch of a condition (separate from the launch, so that the tests can check that
+# building them and the launch on a concrete backend allocate nothing: the call on the abstract `get_backend()` is
+# inferred only while `foreach_particle` has at most three methods, and boxes the arguments once a test defines
+# another backend)
+_ghost_fit_args(::ExtrapolationBC{Q}, pg, buf, tag, eq, t) where {Q} =
+    _ghost_fit_args(pg, buf, tag, eq, t, Val(Q), nothing, Val(false), Val(false))
+_ghost_fit_args(bc::MirrorBC{Q, F, B}, pg, buf, tag, eq, t) where {Q, F, B} =
+    _ghost_fit_args(pg, buf, tag, eq, t, Val(Q), _WallOp(_kernel_op(_storage_type(buf), bc.op)), Val(true), Val(B))
 
 # In 3-D the degree is capped at 3 (20 unknowns, the limit of the package's other 3-D fits): degrees 4-5 (35/56
 # unknowns) would take StaticArrays' allocating, host-only Cholesky inside the kernel
@@ -332,16 +341,18 @@ _ghost_degree(::Val{Q}, ::Val{D}) where {Q, D} = Val(D == 3 ? min(Q, 3) : Q)
 
 # The ghost states of `tag` in `buf`, fitted from the interior states of `buf` (the block pipeline has its own form,
 # `_launch_ghost_fit_blocks!`)
-function _launch_ghost_fit!(pg::ParticleGrid{D, M, T}, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val) where {D, M, T}
+function _launch_ghost_fit!(pg::ParticleGrid, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val)
+    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(pg, buf, tag, eq, t, valQ, op, mirror, bounded))
+    return nothing
+end
+function _ghost_fit_args(pg::ParticleGrid{D, M, T}, buf, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val) where {D, M, T}
     valQ = _ghost_degree(valQ, Val(D))
     nb   = pg.neighbor
     invL = one(T) / minimum(pg.meta.dx)
     gm   = _wall_motion(pg, tag, t)
-    foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N,
-        (buf, pg.core.positions, pg.core.is_boundary, pg.core.tags, pg.core.normals, pg.core.wall_distances,
-         pg.core.wall_curvatures, pg.core.particle_orders, nb.ranges, nb.indices, nb.weight_func,
-         (pg.domain.L_wrap, pg.domain.invL_wrap, invL), gm, tag, valQ, op, eq, mirror, bounded, Val(D)))   # (≤ 20 arguments)
-    return nothing
+    return (buf, pg.core.positions, pg.core.is_boundary, pg.core.tags, pg.core.normals, pg.core.wall_distances,
+            pg.core.wall_curvatures, pg.core.particle_orders, nb.ranges, nb.indices, nb.weight_func,
+            (pg.domain.L_wrap, pg.domain.invL_wrap, invL), gm, tag, valQ, op, eq, mirror, bounded, Val(D))   # (≤ 20 arguments)
 end
 
 # The operator enters the kernel inside a struct: a plain `Function` argument makes the Polyester loop allocate
@@ -712,7 +723,8 @@ end
 # the interior scheme.
 # The fit is linear in the data: with the moment matrix `C` and `b = Σ_t w_t p_t U_tᵀ`, its value at the target is the
 # constant coefficient `e₁ᵀ C⁻¹ b` and at the wall point `p_wᵀ C⁻¹ b`, so the weight of `U_t` is `w_t (z ⋅ p_t)` with
-# `z = C⁻¹ e₁` (resp. `C⁻¹ p_w`). Returns `(false, fallback)` if the moment matrix does not factorise.
+# `z = C⁻¹ e₁` (resp. `C⁻¹ p_w`). Returns `(false, fallback)` if the moment matrix does not factorise, or if the fit
+# does not reproduce linear data (`_reproduces_linear`).
 @inline function _weights_degree_b(::Val{B}, ::Val{q}, sink, x_w, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf,
                                    invL) where {B, q, D, T}
     N_s, s = _ghost_moment_matrix(Val(B), Val(q), j, x_t, rg, indices, pos, isb, L, Li, wf, invL)
@@ -720,6 +732,9 @@ end
     ok || return false, _sink_fallback(sink, j)
     z  = C \ SVector{B + 1, T}(ntuple(r -> r == 1 ? one(T) : zero(T), Val(B + 1)))
     zw = _wants_wall(sink) ? C \ _target_basis(Val(q), (x_w - x_t) * s) : z
+    (q == 0 || _clearly_regular(C, N_s) ||
+     _reproduces_linear(z, zw, _wants_wall(sink) ? (x_w - x_t) * s : nothing, Val(q), s, j, x_t, rg, indices, pos, isb, L, Li, wf)) ||
+        return false, _sink_fallback(sink, j)
     @inbounds begin
         r = _min_image(pos[j] - x_t, L, Li)
         p = _target_basis(Val(q), r * s)
@@ -737,6 +752,62 @@ end
         end
         return true, acc
     end
+end
+
+# Whether the weights `w_t (z ⋅ p_t)` of a fit of degree `q ≥ 1` reproduce constant and linear data at the target (sum 1,
+# first moments 0) and, with the wall weights `zw`, at the wall point (sum 1, first moments the scaled offset `d_w` of the
+# wall point; `nothing`: no wall value wanted) to `√eps` of their absolute sums, as every such fit does in exact arithmetic. A one-sided stencil can carry
+# the support count of a degree but not the degree itself: a 3-D lattice with R = 2.5Δx gives a wall donor only three
+# planes of data, which cannot determine a cubic along the normal. Its moment matrix is singular; it passed the pivot
+# test with pivots of 1e-15..1e-10 or was regularised, and the ghost values of linear data came out off by up to 3.7
+# (data of size 2; 1e-2 regularised). The undetermined part of such a fit can vanish at the target and not at the wall
+# point (two planes of data, degree 2, the target on one of them: the target exact, the wall value of linear data 0.9095
+# for 0.9), so both points are checked. Such a degree is dropped like one whose matrix does not factorise. Out of line:
+# inlined, it changed the compiled fit itself (the ghost states of healthy fits moved by round-off, and in Float32 with
+# the thread count).
+@noinline function _reproduces_linear(z, zw, d_w, ::Val{q}, s, j, x_t::Space{D, T}, rg, indices, pos, isb, L, Li, wf) where {q, D, T}
+    @inbounds begin
+        r  = _min_image(pos[j] - x_t, L, Li)
+        w  = wf(sum(abs2, r))
+        p  = _target_basis(Val(q), r * s)
+        a, b = w * dot(z, p), w * dot(zw, p)
+        a0, a1, aa = a, a * (r * s), abs(a)
+        b0, b1, bb = b, b * (r * s), abs(b)
+        for k in rg
+            m = indices[k]
+            isb[m] && continue
+            r  = _min_image(pos[m] - x_t, L, Li)
+            w  = wf(sum(abs2, r))
+            p  = _target_basis(Val(q), r * s)
+            a, b = w * dot(z, p), w * dot(zw, p)
+            a0 += a; a1 += a * (r * s); aa += abs(a)
+            b0 += b; b1 += b * (r * s); bb += abs(b)
+        end
+        tol, tolw = sqrt(eps(T)) * aa, sqrt(eps(T)) * bb
+        return abs(a0 - one(T)) <= tol && maximum(abs, a1) <= tol &&
+               (d_w === nothing || (abs(b0 - one(T)) <= tolw && maximum(abs, b1 - d_w) <= tolw))
+    end
+end
+
+# Whether the factorisation of the moment matrix is clearly regular: the factor is that of `N_s` itself (not of the
+# regularised `N_s + δI` of `_cholesky_moment`: its diagonal reproduces that of `N_s` to round-off, where the regularised
+# one is `δ = √eps tr/B` off, at least `√eps` relative at the smallest diagonal entry) and every pivot is at least
+# `eps^(1/4)` of its diagonal entry (squared). Such a fit reproduces linear data to round-off, and the check of the
+# weights (`_reproduces_linear`, a second pass over the stencil, 15 % of the ghost fits of healthy degree-2 stencils) is
+# skipped. Out of line, as that check.
+@noinline function _clearly_regular(C, N_s::SMatrix{B, B, T}) where {B, T}
+    LinearAlgebra.issuccess(C) || return false
+    U = C.factors
+    tol, rt = sqrt(sqrt(eps(T))), 4 * (B + 1) * eps(T)
+    @inbounds for n in 1:B
+        U[n, n]^2 >= tol * N_s[n, n] || return false
+        d = zero(T)
+        for k in 1:n
+            d += U[k, n]^2
+        end
+        abs(d - N_s[n, n]) <= rt * N_s[n, n] || return false
+    end
+    return true
 end
 
 @inline _target_basis(::Val{0}, d::SVector{D, T}) where {D, T} = SVector{1, T}(one(T))

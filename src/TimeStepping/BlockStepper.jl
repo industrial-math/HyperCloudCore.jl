@@ -60,7 +60,11 @@ refused when the stepper is built.
 """
 @inline block_max_eigenvalue(eq::HyperbolicPDE{D, W, T}, U::State, d::Int, b::Int) where {D, W, T} =
     block_max_eigenvalue(eq, U, d, b, zero(T))
-@inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int, shift::Real) = max_eigenvalue(eq, U, d, shift)
+# (at `shift = 0` the three-argument bound, as the standard pipeline on a grid at rest calls it: a scalar equation that
+# still implements only that form, the deprecated route, has no signed speed for the shifted default and threw for a
+# missing `wave_speed` on the block pipeline; the value is the same for every other equation)
+@inline block_max_eigenvalue(eq::HyperbolicPDE, U::State, d::Int, b::Int, shift::Real) =
+    iszero(shift) ? max_eigenvalue(eq, U, d) : max_eigenvalue(eq, U, d, shift)
 
 """
     block_transport_speeds(eq::HyperbolicPDE{D, W, T}, d::Int, b::Int) -> State{W, T} or nothing
@@ -793,6 +797,9 @@ function _block_table(eq::HyperbolicPDE{D, W, T}, ::Type{AT}) where {D, W, T, AT
     end
     return adapt(AT, data)
 end
+# The table of the equation of a call: the stepper's own for its equation, made for another one (the stepper's table
+# holds the speeds of its own equation: a call with another equation ran its flux pass with the stepper's speeds)
+_call_table(ts::BlockTimeStepper, eq) = eq === ts.pde ? ts.block_table : _block_table(eq, typeof(parent(ts.ghost_scratch)).name.wrapper)
 
 # The blocks per launch from the keyword: `:auto` covers about 256 components per launch
 function _blocks_per_launch(n::Symbol, W::Int)
@@ -1021,6 +1028,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
     stride  = _slot_stride(stages, pg)
     off     = _block_offset(ts)
     keq     = _keq(ts, eq)                                  # (the form of the equation with its tables, for the kernels)
+    table   = _call_table(ts, eq)                           # (the transport speeds of every block of `eq`)
     prepare_geometry!(interp, pg)                           # (refreshes the geometry caches only if the grid changed)
     # The flux pass over the interior particles only (a boundary particle's work-item returns at once, and a warp of
     # interior particles with ghosts among them idled those lanes: a quarter of the particles of the 2-D orifice are
@@ -1034,7 +1042,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
     # walls that close their pairs (`WallFaces`): the half fluxes of the particles next to them before the pass, the
     # residuals of the blocks after every launch, the closure at the end
     walls = _scheme_flux(interp)
-    walls isa WallFaces && _wall_before_flux!(walls, keq, ts.block_table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
+    walls isa WallFaces && _wall_before_flux!(walls, keq, table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
     for blocks in _launch_chunks(ts, nb)
         args = (PerBlock(stages.Y_stages[i]), isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
                 stages.work.changed, true)
@@ -1042,7 +1050,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
         sf = _SLOTS_GATHER[] && stride == 0
         split ? _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = off, slots_fastest = sf) :
                 foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = off, slots_fastest = sf)
-        args = (PerBlockEq(keq, ts.block_table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), stages.K_X_stages[i], stages.K_V_stages[i],
+        args = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), stages.K_X_stages[i], stages.K_V_stages[i],
                 stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), stages.mood.strategy,
                 mover, pg, (), stages.work.dirty, full, moving, t_i, zero(State{W, T}), zero(Space{D, T}))
         if walls isa WallFaces
@@ -1053,7 +1061,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
             near  = _replace_at(args, Val(10), PerSlot((_with_flux(interp, _BandFaces(walls)), ts.grad_scratch), N))
             _flux_listed!(backend, N, blocks, plain, off, lists.plain_interior, split)
             _flux_listed!(backend, N, blocks, near, off, lists.near, split)
-            pair = (PerBlockEq(keq, ts.block_table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), PerSlot(walls, N), interp, pg,
+            pair = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), PerSlot(walls, N), interp, pg,
                     stages.work.dirty, full, Val(:all), zero(State{W, T}))
             _wall_block_paths(_wall_pair_body!, backend, interp, N, blocks, pair, Val(9), off, lists.layer)
         else
@@ -1066,7 +1074,7 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
     if walls isa WallFaces
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
         # (the emission pass over the layer and all blocks in one launch: it has no scratch per launch slot)
-        args = (PerBlockEq(keq, ts.block_table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
+        args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
         _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
     end
     return nothing

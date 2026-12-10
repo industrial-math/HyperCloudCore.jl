@@ -209,7 +209,8 @@ function _fill_event_grid!(hg::ParticleGrid, pg::ParticleGrid)
     h = hg.meta
     h.N, h.N_interior, h.N_ghost = N, m.N_interior, m.N_ghost
     h.R, h.max_dx, h.dx, h.interp_range_factor, h.max_nb = m.R, m.max_dx, m.dx, m.interp_range_factor, m.max_nb
-    h.geometry_version, h.boundary_time, h.sweep_time = m.geometry_version, m.boundary_time, m.sweep_time
+    # (a version of its own: the host copy starts without the lists of `pg`, so no cache of `pg` may count as current on it)
+    h.geometry_version, h.boundary_time, h.sweep_time = _next_geometry_version!(), m.boundary_time, m.sweep_time
     # no lists yet (an empty list is one to search, `_ensure_lists!`), the cell list of the positions as they are
     ranges = hg.neighbor.ranges
     fill!(view(ranges, 1:N), _empty_slots(RowMajorSlots))
@@ -249,7 +250,7 @@ function _ensure_lists!(hg::ParticleGrid{D, M, T}, ids) where {D, M, T}
     unique!(sort!(list))
     backend = _launch_backend(hg)
     pos, bins = hg.core.positions, hg.bins
-    R_sq = hg.meta.R^2
+    R_sq = _cutoff_sq(hg.meta.R)
     L, L_inv = hg.domain.L_wrap, hg.domain.invL_wrap
     counts = nd.counts
     foreach_particle(_count_listed!, backend, length(list),
@@ -385,6 +386,15 @@ function _adapt_events!(pg::ParticleGrid{D, M, T}, hg::ParticleGrid{D, M, T}, ad
     end
     dropped = length(escaped) - held
     mass0   = mass_before - lost
+    # The pre-check saw the old cloud: a particle that leaves in round one may have blocked a midpoint.
+    # Its neighbours must be reconsidered on the host even if the kernel did not flag them.
+    if !isempty(gone)
+        for i in gone, k in hg.neighbor.ranges[i]
+            push!(cand, hg.neighbor.indices[k])
+        end
+        sort!(unique!(cand))
+        on_host || (@_adapt_time :host_lists hg _ensure_lists!(hg, cand))
+    end
     # The seeds in the gaps next to the boundary, added with the first round as well
     seed_pos, seed_pairs = @_adapt_time :seeds hg _seed_candidates(hg, ad, max_order, cand, gone)
     n_seeds = length(seed_pos)
@@ -413,14 +423,19 @@ function _adapt_events!(pg::ParticleGrid{D, M, T}, hg::ParticleGrid{D, M, T}, ad
         n_seed_r   = pending ? length(seed_pos) : 0
         # Capacity first: the remaps below rewrite states and volumes in place, so a `CapacityError` (buffers frozen
         # by `reserve!`) thrown by `_apply_topology!` would leave the grid in a non-conservative intermediate state
-        N_new = N + sum(ev -> length(ev.added) - length(ev.removed), events; init = 0) + n_seed_r
+        # (the escaped particles leave with round 1 as well: counted once, also where an event removes one of them;
+        # counted before only the seeds, so an exact reservation was asked for one particle per escape too many)
+        ev_removed = Set{Int}(r for ev in events for r in ev.removed)
+        gone_r     = pending ? [i for i in gone if !(i in ev_removed)] : Int[]
+        N_new = N + sum(ev -> length(ev.added) - length(ev.removed), events; init = 0) + n_seed_r - length(gone_r)
         @_adapt_time :capacity pg begin
             if N_new > N
                 ensure_capacity!(hg, N_new)
                 on_host || ensure_capacity!(pg, N_new)
             end
             # ... and the neighbour slots the search after the topology change will need (in the layout of `pg`)
-            counted = pending ? vcat(events, [_AdaptEvent{D, T}(x, Int[], [x]) for x in seed_pos]) : events
+            counted = pending ? vcat(events, [_AdaptEvent{D, T}(x, Int[], [x]) for x in seed_pos],
+                                     isempty(gone_r) ? _AdaptEvent{D, T}[] : [_AdaptEvent{D, T}(zero(Space{D, T}), gone_r, Space{D, T}[])]) : events
             total_nb, max_nb = _slots_after_events(hg, counted)
             ensure_capacity!(pg.neighbor, _slot_capacity(eltype(pg.neighbor.ranges), total_nb, max_nb, N_new))
         end
@@ -653,7 +668,7 @@ an upper bound (round-off at exactly `R`).
 """
 function _slots_after_events(pg::ParticleGrid{D, M, T}, events) where {D, M, T}
     N, nb = pg.meta.N, pg.neighbor
-    R_sq  = pg.meta.R^2 * (1 + 16 * eps(T))
+    R_sq  = _mark_sq(pg.meta.R)                                   # (the cutoff of the lists and a margin: an upper bound)
     L, Li = pg.domain.L_wrap, pg.domain.invL_wrap
     removed = Set{Int}(r for ev in events for r in ev.removed)
     added   = [x for ev in events for x in ev.added]
@@ -1065,7 +1080,7 @@ function _detect_events(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ma
                 half_d = nb.distances[k] / 2
                 empty  = true
                 for k2 in nb.ranges[i]                    # (as the pre-check: from the stored distance vectors)
-                    if sum(abs2, nb.distances[k2] - half_d) < clear_sq
+                    if sum(abs2, nb.distances[k2] - half_d) < clear_sq && !(nb.indices[k2] in dead)
                         empty = false; break
                     end
                 end
