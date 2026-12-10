@@ -71,8 +71,9 @@ term, at the degree each particle uses. `get_time_step` refreshes the cache if t
 without cached slot weights, or with `cached_weights = false`, the CFL estimate assembles a Taylor fit per
 particle with no fitted constant term. Its degree is `divergence_degree(interp)`, with the MUSCL neighbour-count
 safeguard applied per particle and degrees above 4 (3 in 3-D) clamped. The two fits agree when both use the same
-effective degree and the constant term is decoupled from the first derivatives, for example on a centrally
-symmetric stencil with solvable fits. On asymmetric stencils such as jittered clouds the estimates can differ
+effective degree on a uniform periodic 1-D lattice. A cached degree-5 fit can give a smaller time step even
+on that lattice. For MUSCL6 the Taylor step is about 1.57 times the cached step at $R = 3.5\,\Delta x$ and
+1.70 times at $R = 4.5\,\Delta x$. On asymmetric stencils such as jittered clouds the estimates can differ
 substantially even at low degree. Multiply the result by your CFL number.
 
 ### What the CFL number means on a point cloud

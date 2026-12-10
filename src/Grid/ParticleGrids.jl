@@ -446,11 +446,12 @@ first-derivative weights of the divergence fit at particle `i` (degree `divergen
   constant term, at the degree each particle uses, also where the
   neighbour-count safeguard lowers its degree (1-D MUSCL3 with `R = 2.5Δx`: degree 2, a 2.3× larger step than the
   degree-3 fit gave before). `cached_weights = false` always assembles and factorises the Taylor fit per particle
-  (`_cfl_body!`), of degree `divergence_degree(main_grad)`, lowered per particle by `_cfl_degree_of(main_grad)`
-  (MUSCL: the neighbour-count safeguard) to the degree in use. The Taylor fit has no fitted constant term. At the
-  same effective degree, the two fits give the same first-derivative weights when the constant term is decoupled
-  from those derivatives, for example on a centrally symmetric stencil with solvable fits. On asymmetric
-  stencils, such as jittered clouds, the CFL estimates can differ substantially even at low degree.
+  (`_cfl_body!`), with no fitted constant term. Its degree starts at `divergence_degree(main_grad)`, follows
+  MUSCL's per-particle neighbour-count safeguard, and is capped at 4 (3 in 3-D). The estimates agree on a
+  uniform periodic 1-D lattice when both fits use the same effective degree. When the cached fit uses degree 5,
+  even on this lattice its larger derivative-weight sum can reduce the step. With MUSCL6 the Taylor step is
+  about 1.57 times the cached step at `R = 3.5Δx` and 1.70 times at `R = 4.5Δx`. On asymmetric stencils,
+  such as jittered clouds, the CFL estimates can differ substantially even at low degree.
 - A particle restricts the step only if `Σ_j Σ_d |c_ij,d| λ_pair > 0` (any positive value, no absolute cut-off):
   particles without neighbours or without a solvable fit, with zero wave speeds, and with non-finite (NaN) states
   or speeds do not. `Inf` (an empty grid, or no restricting particle) means that nothing limits the step: a driver
