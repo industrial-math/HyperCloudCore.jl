@@ -254,6 +254,8 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 @inline _block_flux(a::SVector{D}, w::BlockOf{D, W, T}, U::State{W, T}) where {D, W, T} =
     Flux{D, W, T}(ntuple(@inline(d -> (@inbounds a[d]) .* U), Val(D)))
 @inline transport_speeds(w::BlockOf, d::Int) = _block_speeds(w.speeds, w, d)
+# (the flux loop of linear transport, `_transport_loop` in MUSCL.jl, reads the speeds from the table's row)
+@inline _tabulated_transport(::BlockOf{D, W, T, EQ, C}) where {D, W, T, EQ, C} = C <: SVector
 @inline _block_speeds(::Nothing, w::BlockOf, d::Int) = block_transport_speeds(w.eq, d, w.b)
 @inline _block_speeds(a::SVector, w::BlockOf, d::Int) = @inbounds a[d]
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int, shift::Real) = block_max_eigenvalue(w.eq, U, d, w.b, shift)

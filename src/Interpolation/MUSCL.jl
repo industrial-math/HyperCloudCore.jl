@@ -577,6 +577,9 @@ end
 # flux differences are buffered) plus the moment correction of a first-order scheme.
 @inline function _flux_loop(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER}, eq, i, f_i::State{M, T}, nb_slice, pg, U, ib, strategy,
                             eff_order_i, how) where {D, M, T, B_LEN, MAX_ORDER}
+    # (linear transport with the per-component upwind flux, the cached weights: the upwind value per axis, see below)
+    _transport_loop_on() && how isa CachedWeights && _upwind_transport(muscl, eq) &&
+        return _transport_loop(muscl, eq, i, f_i, nb_slice, pg, U, strategy, eff_order_i)
     grad_i     = muscl.gradients[i]
     F_i        = flux(eq, f_i)
     dist_all   = get_distances(pg)
@@ -659,6 +662,56 @@ end
     _wall_store!(muscl.flux, eq, i, wall_acc)
     return acc
 end
+
+# THE FLUX LOOP OF LINEAR TRANSPORT. For a block with tabulated transport speeds `a_d` (`BlockOf` with its row of the
+# stepper's table: a discrete-velocity model) the per-component Rusanov flux (`RusanovFlux`, `UpwindFlux`,
+# `AlignedRusanovFlux`) is the exact upwind flux, `½ (a f_L + a f_R − |a| (f_R − f_L)) = a f_up` with `f_up = f_L` for
+# `a > 0` and `f_R` for `a < 0`, and `F_i = a f_i`: the flux difference of a slot along axis `d` is `a_d (f_up,d − f_i)`,
+# `f_up,d` the particle's own interface value where `a_d` and the sorting direction (`dir`, the distance or the weight
+# signs of the aligned flux, see `sort_flux`) have the same sign, the neighbour's otherwise. Per slot and component that is
+# the two reconstructions, a select, a subtraction and a product per axis, instead of the two physical fluxes, the sorted
+# states and fluxes and the Rusanov combination (24 against 10 operations per slot and component in 2-D). The same
+# numbers up to round-off. Static grids (no frame), streamed with the cached weights, no moment correction, no walls
+# that close their pairs (their fluxes are other types).
+# (a switch for tests and benchmarks, read in the kernels: `@eval HyperCloudCore _transport_loop_on() = false` recompiles them)
+@inline _transport_loop_on() = true
+@inline _upwind_transport(muscl::MUSCL, eq) = _upwind_kind(muscl.flux) && !_moment_active(muscl) && _tabulated_transport(eq)
+@inline _upwind_kind(::Union{RusanovFlux, UpwindFlux, AlignedRusanovFlux}) = true
+@inline _upwind_kind(::Any) = false
+@inline _tabulated_transport(::Any) = false        # (a `BlockOf` with its table's row: `true`, BlockStepper.jl)
+
+@inline function _transport_loop(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER}, eq, i, f_i::State{M, T}, nb_slice, pg, U, strategy,
+                                 eff_order_i) where {D, M, T, B_LEN, MAX_ORDER}
+    grad_i     = muscl.gradients[i]
+    dist_all   = get_distances(pg)
+    nb_indices = pg.neighbor.indices
+    orders     = pg.core.particle_orders
+    degree     = Val(max(1, MAX_ORDER - 1))
+    a          = eq.speeds
+    acc        = zero(State{M, T})
+    @inbounds for global_idx in nb_slice
+        dist_k = dist_all[global_idx]
+        j_idx  = nb_indices[global_idx]
+        f_j    = U[j_idx]
+        grad_j = muscl.gradients[j_idx]
+        interface_order_i, interface_order_j = _get_interface_orders(strategy, pg, i, j_idx)
+        p_interface_i = mask_basis(build_basis(degree,  T(0.5) * dist_k), interface_order_i, Val(D))
+        p_interface_j = mask_basis(build_basis(degree, -T(0.5) * dist_k), interface_order_j, Val(D))
+        fij = f_i + sum(grad_i .* p_interface_i)
+        fji = f_j + sum(grad_j .* p_interface_j)
+        w_k   = muscl.dweights[global_idx]
+        below = MAX_ORDER == 1 || eff_order_i < MAX_ORDER || orders[j_idx] < MAX_ORDER
+        dir   = _dissipation_direction(muscl.flux, w_k, dist_k, below)
+        acc  += _axes_fold(@inline(d -> (@inbounds w_k[d]) * _upwind_difference(a[d], dir[d] > zero(T), fij, fji, f_i)),
+                           zero(State{M, T}), Val(D))
+    end
+    return acc
+end
+# `a (f_up − f_i)` per component: the own value `fij` where the speed and the sorting direction have the same sign (for
+# `a = 0` either value, times zero)
+@inline _upwind_difference(a::State{M, T}, pos::Bool, fij::State{M, T}, fji::State{M, T}, f_i::State{M, T}) where {M, T} =
+    State{M, T}(ntuple(@inline(m -> (@inbounds a[m]) * (ifelse(((@inbounds a[m]) > zero(T)) == pos, (@inbounds fij[m]), (@inbounds fji[m])) -
+                                                       (@inbounds f_i[m]))), Val(M)))
 
 # Streamed divergence of a particle whose fit is not the cached full-order one (a reduced order with another divergence degree, or no
 # factorisation in the cache), for streamed schemes and the aligned flux: the moment matrix of its degree is
