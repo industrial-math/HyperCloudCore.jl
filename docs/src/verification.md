@@ -108,28 +108,37 @@ load exactly (``\sum v^2 f = 15``) and the first step's velocity ``\Delta t F / 
 give the same trajectory to round-off over 80 steps, the KernelAbstractions backend to ``10^{-11}``; a plate with an
 initial velocity in a fluid without a load moves like the plate with the prescribed motion (positions to ``10^{-12}``).
 
-The load is the traction of the body's ghosts, the states the wall's condition gives. A slab held in a drifting
-transport gas (periodic tube, a wall that emits what it receives, ``h = 1/40``): the first load is that of the uniform
-gas against the wall exactly (11.875), and the load's impulse up to ``t = 0.1`` is 0.98 of the momentum the gas loses.
-Fitted from the interior particles the load started at 0 (a uniform gas has the same momentum flux on every side of a
-closed surface; the wall's emission makes the force) and grew as the gas next to the wall took the emission up: 1.78 at
-the second step, an impulse of 0.76 of what the gas lost.
+The load is the traction of the body's ghosts, the states the wall's condition gives at the step's start. A slab held
+in a drifting transport gas (periodic tube, a wall that emits what it receives, ``h = 1/40``): the first load is that of
+the uniform gas against the wall exactly (11.875), and the load's impulse up to ``t = 0.1`` is between 0.97 and 1.01 of
+the momentum the gas loses. Fitted from the interior particles the load started at 0 (a uniform gas has the same
+momentum flux on every side of a closed surface; the wall's emission makes the force) and grew as the gas next to the
+wall took the emission up: 1.78 at the second step, an impulse of 0.76 of what the gas lost. Under a uniform pressure a
+slab thinner than the spacing and an L-shaped body have force and torque at round-off in Float32 and Float64 (the
+ghosts of the thin slab form one collinear column: the fit is the mean across it); a step of length zero leaves every
+particle unchanged, and every step's load is that of the conditions applied afresh to the state, also after a sweep and
+with MOOD (`test/bugs_body_load.jl`).
 
 With HyperCloud's BGK model (2-D, 8² velocities, a disc of radius 0.15 in the periodic unit square, the gas drifting with
 (0.3, 0.2), a diffuse wall at the temperature of the gas, block pipeline, ARS222, MUSCL with a limiter, jittered cloud,
-``t = 0.1``), the impulse of the load over the momentum the gas loses, and the first load against the exact one of the
-uniform gas on the velocity grid, (0.258, 0.172):
+fixed step, ``t = 0.1``), the impulse of the load over the momentum the gas loses, and the first load against the exact
+one of the uniform gas on the velocity grid, (0.258, 0.172):
 
 | ``N`` across | 12 | 24 | 48 |
 |:--|:--|:--|:--|
-| body held at rest: ghosts (interior fit) | 1.03 (0.28) | 0.91 (0.61) | 0.95 (0.82) |
-| free body: ghosts (interior fit) | 1.09 (0.31) | 0.89 (0.64) | 0.92 (0.83) |
-| first load, ``x`` component: ghosts (interior fit) | 0.320 (0) | 0.258 (0) | 0.257 (0) |
+| body held at rest: ghosts (interior fit) | 0.86 (0.28) | 0.91 (0.61) | 0.95 (0.82) |
+| free body: ghosts (interior fit) | 0.93 (0.31) | 0.89 (0.64) | 0.92 (0.83) |
+| first load, ``x`` component: ghosts (interior fit) | 0.268 (0) | 0.257 (0) | 0.257 (0) |
 
-The load of the body at rest is the same at 24 and 48 (mean 0.266 and 0.267 in ``x``); what remains is the gas's side:
-the ghost-state wall of a piece at rest loses 0.294 and 0.281, that of a static wall in the same place 0.254 and 0.263
-(0.31 and 0.15 at ``N = 12``, where the stencil radius exceeds the disc's). With `conservative = true` the gas of the
-moving piece loses more still (0.40, 0.37, 0.33), the load is the same (0.31, 0.25, 0.25).
+These are ratios of impulses over the whole run. The load of the body at rest converges (mean 0.271, 0.264, 0.267 in
+``x``); the gas's mean loss rate at the ghost-state wall of a piece held at rest is 0.308, 0.294, 0.281, at a static wall
+in the same place 0.155, 0.254, 0.263: the two differ through their initial clouds (at 12, with the cloud of the moving piece
+the static wall loses exactly as much), and the load lies between them at 24 and 48. That the remaining 5–14 % are on
+the gas's side is established only in 1-D: the slab above, held at rest in the transport gas, loses 0.982, 0.990,
+0.995, 0.997 of the exact load at ``h = 1/40`` to ``1/320`` (first order), while its load is the exact one to round-off.
+With `conservative = true` the gas of the moving piece loses more (0.404, 0.366 at 12 and 24), the load is about the
+same (0.261, 0.251): the ghosts' load does not balance the wall-pair fluxes (see the limits on
+[Moving boundaries](@ref "Limits")).
 
 ## Wall faces: mass budgets
 
