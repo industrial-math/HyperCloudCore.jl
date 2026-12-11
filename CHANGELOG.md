@@ -15,6 +15,17 @@ changelog.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.
+- Several devices (`BlockDevices`): the ghost rows of a split state are copied device to device. They went through
+  pageable host buffers, one part after the other, twice per wall application (1.6–3.2 GB per step for a mixture
+  with 3600 components), which made two devices slower than one: now 1.07–1.40 times one device (orifice 330×220 on
+  two B200: 0.92 → 0.58 s per step). Results are bit for bit unchanged.
+- With a moving piece or a free body, the static walls of one condition stay one group of wall passes; every tag
+  ran alone before (wall reduce 20 → 12 launches per step in a lid cavity with a body, 32 launches fewer; the step
+  on a V100 0.108 → 0.073 s for one gas and 0.230 → 0.170 s for a mixture). Bit for bit unchanged.
+- `free_body`: the lattice loop of the body's surface and mass moments is inferred (2.7 s → 0.02 s for the default
+  two million samples; the same values bit for bit).
+- Docs: `memory_estimate` prices reserved buffers; buffers that grow on demand carry 25 % headroom on top
+  (`reserve!` / `set_memory_limit!` make the estimate exact).
 - GPU: MUSCL's rare path (the particles without a cached fit) inlines its order dispatchers in the gather pass
   and in the buffered block flux: 0.3 kB of local memory per work item instead of 2.2–2.8 kB. CPU code and
   results are unchanged. (#88)
