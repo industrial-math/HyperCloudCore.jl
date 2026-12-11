@@ -42,7 +42,8 @@ _sync_device(::ExecutionBackend) = nothing
 function _foreach_part(f::F, parts) where {F}
     if length(parts) > 1 && Threads.nthreads() > 1 && all(pt -> pt.activate !== nothing, parts)
         @sync for pt in parts
-            Threads.@spawn (_activate(pt); f(pt); _sync_device(get_backend()); nothing)
+            # (the task's launches do not wait one by one, see `_sync_launch`)
+            Threads.@spawn (_activate(pt); Base.ScopedValues.with(() -> f(pt), _DEFERRED_SYNC => true); _sync_device(get_backend()); nothing)
         end
     else
         for pt in parts
@@ -279,25 +280,31 @@ function _ghost_list!(devs::BlockDevices, tag, N::Int)
     devs.ghosts[tag] = (list, v)
     return list
 end
-# One scratch (`get(pt)`) gathered into the rows of all blocks of every part (`slot` of `pt.rows[tag]`): every part
-# gathers its blocks' rows into its own array (concurrently on several devices), then copies the other parts' rows from
-# theirs, device to device (`nb × ghosts` states per part; through host buffers these were a download and `nb × ghosts`
-# uploads per part, the largest host cost of a split step)
-function _gather_ghost_rows!(devs::BlockDevices, tag, N::Int, slot::Int, get::F) where {F}
+# Scratches gathered into the rows of all blocks of every part (`slots`: pairs of the place in `pt.rows[tag]` and the
+# scratch `get(pt)`): every part gathers its blocks' rows into its own arrays (concurrently on several devices), then
+# copies the other parts' rows from theirs, device to device (`nb × ghosts` states per part and scratch; through host
+# buffers these were a download and `nb × ghosts` uploads per part, the largest host cost of a split step). Both
+# scratches of a wall go in the same two phases.
+function _gather_ghost_rows!(devs::BlockDevices, tag, N::Int, slots::Tuple)
     list = _ghost_list!(devs, tag, N)
     ng   = length(list)
     nb   = num_blocks(devs.pde)
     ng == 0 && return nothing
     _foreach_part(devs.parts) do pt
-        idx, rows = pt.rows[tag][2], pt.rows[tag][slot]
-        ensure_capacity!(rows, nb * ng)
-        foreach_particle(_gather_rows_body!, get_backend(), pt.bs.nb * ng, (rows, get(pt), idx, N, ng, (first(pt.bs.blocks) - 1) * ng))
+        idx = pt.rows[tag][2]
+        for (slot, get) in slots
+            rows = pt.rows[tag][slot]
+            ensure_capacity!(rows, nb * ng)
+            foreach_particle(_gather_rows_body!, get_backend(), pt.bs.nb * ng, (rows, get(pt), idx, N, ng, (first(pt.bs.blocks) - 1) * ng))
+        end
     end
     for pt in devs.parts, src in devs.parts
         src === pt && continue
         _activate(pt)
         off = (first(src.bs.blocks) - 1) * ng
-        copyto!(parent(pt.rows[tag][slot]), off + 1, parent(src.rows[tag][slot]), off + 1, src.bs.nb * ng)
+        for (slot, _) in slots
+            copyto!(parent(pt.rows[tag][slot]), off + 1, parent(src.rows[tag][slot]), off + 1, src.bs.nb * ng)
+        end
     end
     # (a copy between devices may run on the source's or the destination's stream: every device finished before the
     # rows are read)
@@ -340,8 +347,8 @@ end
 # A kinetic wall on a split state: the mirrored ghost rows of all blocks of the tag (or group of tags), gathered from
 # the parts and given to every part
 function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
-    _gather_ghost_rows!(devs, tag, N, 1, pt -> parent(pt.ts.ghost_scratch))
-    wall_state && _gather_ghost_rows!(devs, tag, N, 4, pt -> parent(pt.ts.ghost_scratch_w))
+    rows = (1, pt -> parent(pt.ts.ghost_scratch))
+    _gather_ghost_rows!(devs, tag, N, wall_state ? (rows, (4, pt -> parent(pt.ts.ghost_scratch_w))) : (rows,))
     return nothing
 end
 function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)
