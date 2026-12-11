@@ -667,7 +667,7 @@ end
 # THE FLUX LOOP OF LINEAR TRANSPORT. For a block with tabulated transport speeds `a_d` (`BlockOf` with its row of the
 # stepper's table: a discrete-velocity model) the per-component Rusanov flux (`RusanovFlux`, `UpwindFlux`,
 # `AlignedRusanovFlux`) is the exact upwind flux, `½ (a f_L + a f_R − |a| (f_R − f_L)) = a f_up` with `f_up = f_L` for
-# `a > 0` and `f_R` for `a < 0`, and `F_i = a f_i`: the flux difference of a slot along axis `d` is `a_d (f_up,d − f_i)`,
+# `a > 0` and `f_R` for `a < 0`, and `F_i = a f_i`: the flux difference of a slot along axis `d` is `a_d f_up,d − a_d f_i`,
 # `f_up,d` the particle's own interface value where `a_d` and the sorting direction (`dir`, the distance or the weight
 # signs of the aligned flux, see `sort_flux`) have the same sign, the neighbour's otherwise. Per slot and component that is
 # the two reconstructions, a select, a subtraction and a product per axis, instead of the two physical fluxes, the sorted
@@ -709,11 +709,13 @@ end
     end
     return acc
 end
-# `a (f_up − f_i)` per component: the own value `fij` where the speed and the sorting direction have the same sign (for
-# `a = 0` either value, times zero)
+# `a f_up − a f_i` per component: the own value `fij` where the speed and the sorting direction have the same sign (for
+# `a = 0` either value, times zero). The products are formed per term, as in the flux difference `F_num − F_i` of the
+# general loop: the difference of two states of opposite sign near `floatmax` overflows where the fluxes do not (Float32,
+# a slow speed and extreme states: `a (f_up − f_i)` was `Inf` where the general loop is finite).
 @inline _upwind_difference(a::State{M, T}, pos::Bool, fij::State{M, T}, fji::State{M, T}, f_i::State{M, T}) where {M, T} =
-    State{M, T}(ntuple(@inline(m -> (@inbounds a[m]) * (ifelse(((@inbounds a[m]) > zero(T)) == pos, (@inbounds fij[m]), (@inbounds fji[m])) -
-                                                       (@inbounds f_i[m]))), Val(M)))
+    State{M, T}(ntuple(@inline(m -> (@inbounds a[m]) * ifelse(((@inbounds a[m]) > zero(T)) == pos, (@inbounds fij[m]), (@inbounds fji[m])) -
+                                    (@inbounds a[m]) * (@inbounds f_i[m])), Val(M)))
 
 # Streamed divergence of a particle whose fit is not the cached full-order one (a reduced order with another divergence degree, or no
 # factorisation in the cache), for streamed schemes and the aligned flux: the moment matrix of its degree is

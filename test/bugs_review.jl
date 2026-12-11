@@ -5,6 +5,18 @@
 
 @isdefined(block_pg_1d) || include("block_helpers.jl")
 
+# A very slow scalar transport (a tabulated speed: the block pipeline's upwind loop) and a weight function with small
+# weights, for states near `floatmax(Float32)`
+struct _RvSlowLinear <: HyperbolicPDE{1, 1, Float32} end
+HyperCloudCore.transport_speeds(::_RvSlowLinear, ::Int) = State{1, Float32}(-1.0f-28)
+HyperCloudCore.max_eigenvalue(::_RvSlowLinear, ::State, d::Int, shift::Real) = abs(-1.0f-28 - Float32(shift))
+HyperCloudCore.flux(::_RvSlowLinear, u::State) = Flux{1, 1, Float32}((-1.0f-28 * u,))
+struct _RvLowWeight <: HyperCloudCore.MLSWeightFunction
+    base::ExponentialWeightFunction{Float32}
+end
+HyperCloudCore.get_cutoff(w::_RvLowWeight) = HyperCloudCore.get_cutoff(w.base)
+(w::_RvLowWeight)(r2::Real) = 0.05f0 * w.base(r2)
+
 @testset "Review of the performance branch" begin
     @testset "A stage evaluation nothing reads still caps the orders of a moving grid (both pipelines)" begin
         # ARS222 never reads the explicit right-hand side of its third stage, and the step skipped that pass, with it the
@@ -74,5 +86,36 @@
             update_content!(g, i, ts.stages.Y_stages[3][i], pg.neighbor.ranges[i], pg, ts.stages.Y_stages[3], ts.int_buffer)
         end
         @test view(cached_gradients(g), 1:n) == G
+    end
+
+    @testset "The upwind flux loop keeps the range of the general flux loop (Float32)" begin
+        # The loop formed `a (f_up − f_i)`: at states of opposite sign near `floatmax` the difference overflowed where the
+        # products of the general loop's `F_num − F_i` are finite (main: 5.65e9 at the particle, the loop: Inf)
+        T, N, dx, p = Float32, 20, 8.0f0, 10
+        pg = ParticleGrid(get_rectangular_domain(T, (0.0f0,), (N * dx,); is_periodic = true), (dx,),
+                          _RvLowWeight(ExponentialWeightFunction(0.01f0, 1.05f0 * dx)), 1)
+        for i in 1:N
+            pg.core.positions[i] = SVector(4.0f0 * (i - 1))
+        end
+        pg.neighbor(pg)
+        eq = _RvSlowLinear()
+        bs = BlockState(eq, pg)
+        ts = BlockTimeStepper(eq, MUSCL(T, 1, 1, 2, NoLimiter(), RusanovFlux(); streamed = true, div_order = 1), RK1_Euler_Tableau(T))
+        vals = fill(-0.64f0, N)
+        vals[[p - 3, p - 1, p + 1, p + 2]] .= 0.34f0
+        vals[p - 2] = 0.0f0
+        vals[p + 4] = -0.54f0
+        for (scale, expected) in ((0.9f0, 5.081083f9), (1.0f0, 5.645648f9))
+            for i in 1:N
+                bs.data[i] = State{1, T}(floatmax(T) * scale * vals[i])
+            end
+            pt, ex = HyperCloudCore._OnePart(pg, ts, bs), HyperCloudCore._NoExchange()
+            HyperCloudCore._part_begin!(pt, eq, 0.0f0, 1.0f0)
+            HyperCloudCore._parts_form_candidate!(ex, (pt,), eq, 1, 1.0f0, 0.0f0)
+            HyperCloudCore._parts_rhs!(ex, (pt,), eq, 1, 0.0f0, true)
+            rhs = only.(ts.stages.K_E_stages[1][1:N])
+            @test all(isfinite, rhs)
+            @test rhs[p] ≈ expected rtol = 1.0f-5
+        end
     end
 end
