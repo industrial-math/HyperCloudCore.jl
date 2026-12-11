@@ -84,6 +84,12 @@
         bar = Tagged(Cuboid((0.29, 0.57), (0.71, 0.73)), 7)
         miss, _ = frame_miss(container - Moving(bar, rotating(2.0; center = (0.5, 0.65))), (tag, x) -> 2.0 * SVector(0.65 - x[2], x[1] - 0.5))
         @test miss < 1e-12                                # (before: the nearest ghost's frame, of the other face at the corners)
+        # The L body of the lid cavity (Example 6 of Tiwari, Klar and Russo), turning about its centre: a concave corner, whose
+        # ghosts in the junction of the two arms carry the normals of the arms' inner faces (every pair takes the frame its
+        # ghost gives, in the launch over the layer's slots)
+        L = Tagged(union(Cuboid((0.4, 0.35), (0.6, 0.45)), Cuboid((0.5, 0.45), (0.6, 0.65))), 7)
+        miss, _ = frame_miss(container - Moving(L, rotating(0.5; center = (0.525, 0.475))), (tag, x) -> 0.5 * SVector(0.475 - x[2], x[1] - 0.525))
+        @test miss < 1e-12
     end
 
     @testset "S-1: a wall at rest whose faces are made per particle is the plain wall, bit for bit" begin

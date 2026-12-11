@@ -403,6 +403,7 @@ function _wall_prepare_layer!(w::WallFaces, eq, pg, U)
     w.host.blocks && throw(ArgumentError("wall faces built for the block pipeline (`blocks = true`) in a standard stepper"))
     layer = _wall_layer_list!(w, pg)
     foreach_listed(_wall_pre_body!, get_backend(), layer..., (w, pg, eq, U))
+    _wall_slot_halves!(w, pg, eq, U, get_backend(), layer)
     return nothing
 end
 @inline function _wall_pre_body!(p, w::WallFaces{F, EMIT, LOC, P, L}, pg, eq, U) where {F, EMIT, LOC, P, L}
@@ -418,26 +419,50 @@ end
     loc, h = _ghost_halves(w, pg, eq, Ui, p, g, tag)
     @inbounds w.loc[p] = loc
     @inbounds w.lhalf[p] = h
-    _wall_slot_halves!(w, pg, eq, Ui, p)
     return nothing
 end
-# With moving walls: the half fluxes and the local face of every pair of layer particle `p` whose ghost has another frame
+# With moving walls: the half fluxes and the local face of every pair of a layer particle whose ghost has another frame
 # than the stored one (`_same_frame`), per neighbour slot, once per pass (the passes of the wall pairs and of the emission
 # read them, `_pair_closure`; the block pipeline's work-items of every block would otherwise take them anew, each summing
-# over all blocks). `ctx` the particle's state, or the stage state of the block pipeline (`_ghost_halves`).
-@inline function _wall_slot_halves!(w::WallFaces, pg, eq, ctx, p::Int)
-    length(w.ghalf) == 0 && return nothing                     # (no moving wall: every pair has the stored frame)
-    idx = pg.neighbor.indices
-    @inbounds for k in pg.neighbor.ranges[p]
-        j   = idx[k]
+# over all blocks). A launch of its own over the (layer particle, slot) pairs after the pass of the layer particles: a
+# rotating or curved wall gives every pair its own frame, and in one work-item per particle the pairs ran one after the
+# other (on a V100 the pass of the L body of the lid cavity, 400 velocities, took ten times as long as with one pair per
+# particle). `ctx` the stage state: the states of the standard form, or `(Y, table, N, nb)` of the block pipeline
+# (`_ghost_halves`); `max_nb` bounds the slots of a particle (a particle with more takes the rest in its last work-item).
+function _wall_slot_halves!(w::WallFaces, pg, eq, ctx, backend, layer)
+    _wall_has_slot_halves(w) || return nothing                 # (no moving wall: every pair has the stored frame)
+    idx, n = layer
+    nc = max(pg.meta.max_nb, 1)
+    foreach_pairs(_wall_slot_body!, backend, n, nc, (idx, w, pg, eq, ctx, nc))
+    return nothing
+end
+@inline function _wall_slot_body!(q, c, idx, w, pg, eq, ctx, nc)
+    @inbounds begin
+        p = idx[q]
+        w.wghost[p] == 0 && return nothing                     # (no wall with local faces in the stencil)
+        r = pg.neighbor.ranges[p]
+        c <= length(r) || return nothing
+        # (the last work-item takes the slots beyond `max_nb` as well, which a searched grid does not have; one call site,
+        # so that the device compiler inlines the half fluxes once)
+        for m in c:(c == nc ? length(r) : c)
+            _wall_slot_halves_at!(w, pg, eq, ctx, p, r[m])
+        end
+    end
+    return nothing
+end
+@inline function _wall_slot_halves_at!(w::WallFaces, pg, eq, ctx, p::Int, k::Int)
+    @inbounds begin
+        j   = pg.neighbor.indices[k]
         tag = _closing_tag(w, pg, j)
-        (tag != 0 && w.loctag[tag] && !_same_frame(w, pg, p, j, tag)) || continue
-        loc, h = _ghost_halves(w, pg, eq, ctx, p, j, tag)
+        (tag != 0 && w.loctag[tag] && !_same_frame(w, pg, p, j, tag)) || return nothing
+        loc, h = _ghost_halves(w, pg, eq, _slot_ctx(ctx, p), p, j, tag)
         w.gloc[k] = loc
         w.ghalf[k] = h
     end
     return nothing
 end
+@inline _slot_ctx(U::AbstractVector, p::Int) = @inbounds U[p]
+@inline _slot_ctx(ctx::Tuple, p::Int) = ctx
 # (host side: the faces have a moving wall, so a pair can have another frame than its particle's nearest ghost)
 _wall_has_slot_halves(w::WallFaces{F, EMIT, LOC}) where {F, EMIT, LOC} = LOC && !isempty(w.host.moving)
 # The local face of the pair of layer particle `p` with the ghost `j` of `tag` (a wall with local faces), with the wall's
@@ -552,8 +577,17 @@ end
     (g != 0 && Int(@inbounds pg.core.tags[g]) == tag) || return false
     pos = pg.core.positions
     @inbounds xi = pos[i]
-    @inbounds same_v = _wall_velocity(w, tag, T(0.5) * (pos[j] + xi)) == _wall_velocity(w, tag, T(0.5) * (pos[g] + xi))
-    return same_v && _normal_motion(w, pg, j, tag) == _normal_motion(w, pg, g, tag)
+    @inbounds same_v = _same_vec(_wall_velocity(w, tag, T(0.5) * (pos[j] + xi)), _wall_velocity(w, tag, T(0.5) * (pos[g] + xi)))
+    return same_v && _same_vec(_normal_motion(w, pg, j, tag), _normal_motion(w, pg, g, tag))
+end
+# `a == b` of two short vectors, unrolled (`==` of static vectors leaves a loop with a run-time index, which a device kernel
+# keeps in local memory)
+@generated function _same_vec(a::Space{D, T}, b::Space{D, T}) where {D, T}
+    ex = :(true)
+    for d in 1:D
+        ex = :($ex & ((@inbounds a[$d]) == (@inbounds b[$d])))
+    end
+    return Expr(:block, Expr(:meta, :inline), ex)
 end
 # (`hp`, `he` the half fluxes the pair is closed with, `hl` those of the emission with the run's flux: the wall returns
 # −λ b_l, what the emission pass adds per unit of the factor; `a` itself where the two agree, at a wall at rest)
@@ -1160,8 +1194,11 @@ end
     return nothing
 end
 _wall_local_blocks!(w::WallFaces{F, EMIT, false}, pg, eq, table, Y, N, nb, backend, layer) where {F, EMIT} = nothing
-_wall_local_blocks!(w::WallFaces{F, EMIT, true}, pg, eq, table, Y, N, nb, backend, layer) where {F, EMIT} =
+function _wall_local_blocks!(w::WallFaces{F, EMIT, true}, pg, eq, table, Y, N, nb, backend, layer) where {F, EMIT}
     foreach_listed(_wall_local_block_body!, backend, layer..., (w, pg, eq, table, Y, N, nb))
+    _wall_slot_halves!(w, pg, eq, (Y, table, N, nb), backend, layer)
+    return nothing
+end
 @inline function _wall_local_block_body!(p, w::WallFaces{F, EMIT, true, P, L}, pg, eq, table, Y, N, nb) where {F, EMIT, P, L}
     @inbounds w.wghost[p] == 0 && return nothing               # (no wall with local faces in the stencil, `_wall_tag_layer_body!`)
     tag, x, gh = _local_wall_point(w, pg, p)
@@ -1169,7 +1206,6 @@ _wall_local_blocks!(w::WallFaces{F, EMIT, true}, pg, eq, table, Y, N, nb, backen
     loc, h = _ghost_halves(w, pg, eq, (Y, table, N, nb), p, gh, tag)
     @inbounds w.loc[p] = loc
     @inbounds w.lhalf[p] = h
-    _wall_slot_halves!(w, pg, eq, (Y, table, N, nb), p)
     return nothing
 end
 # After the flux launch of the blocks `b0 … b0 + nslots − 1` (global block `b + off`): their residuals into the
