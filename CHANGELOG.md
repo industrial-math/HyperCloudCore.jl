@@ -19,6 +19,10 @@ changelog.
   pageable host buffers, one part after the other, twice per wall application (1.6–3.2 GB per step for a mixture
   with 3600 components), which made two devices slower than one: now 1.07–1.40 times one device (orifice 330×220 on
   two B200: 0.92 → 0.58 s per step). Results are bit for bit unchanged.
+- Several devices: the launches of a part's task are synchronised once at the end of a phase instead of one by
+  one (with two devices every wait returned 0.3–1.6 ms after its kernel had ended), and both ghost-row buffers go in
+  one gather round: the orifice at 330×220 on two B200 takes 0.50 → 0.36 s per step, 1.46 times one device. Bit for
+  bit unchanged.
 - With a moving piece or a free body, the static walls of one condition stay one group of wall passes; every tag
   ran alone before (wall reduce 20 → 12 launches per step in a lid cavity with a body, 32 launches fewer; the step
   on a V100 0.108 → 0.073 s for one gas and 0.230 → 0.170 s for a mixture). Bit for bit unchanged.
