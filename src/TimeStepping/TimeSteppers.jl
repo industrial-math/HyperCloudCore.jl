@@ -12,8 +12,8 @@ The masks are `Growable` buffers with arrays of type `storage`. `inadmissible` c
 accepted while not admissible in the last step (see `mood_inadmissible`), `warned` whether that was reported.
 `diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them; `scale` the
 scale of every particle's state for a criterion that reads it ([`MOODk`](@ref)), `nothing` otherwise; `levels` the
-neighbourhood minimum of the orders of every particle for the interface orders of `EPD2` (`nothing` for the other
-strategies), refreshed before every flux pass.
+neighbourhood minimum of the orders of every particle for the interface orders of `EPD2` with MUSCL (`nothing` for the
+other strategies and schemes), refreshed before every flux pass.
 """
 struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}, GS <: Union{Nothing, Growable},
                 GL <: Union{Nothing, Growable{Int}}}
@@ -172,7 +172,7 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     _check_wall_scheme(div_interp)
     _check_max_eigenvalue(pde)
     work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing,
-                    levels = mood.strategy isa EPD2 ? Growable{Int}(AT) : nothing)
+                    levels = mood.strategy isa EPD2 && div_interp isa MUSCL ? Growable{Int}(AT) : nothing)
     ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
     return StageBuffers{D, M, T, G, typeof(mood), VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
         div_interp, mood, bt, full_search_per_stage, volume_estimator, ratio,

@@ -16,6 +16,17 @@ struct _RvLowWeight <: HyperCloudCore.MLSWeightFunction
 end
 HyperCloudCore.get_cutoff(w::_RvLowWeight) = HyperCloudCore.get_cutoff(w.base)
 (w::_RvLowWeight)(r2::Real) = 0.05f0 * w.base(r2)
+# A scheme defined outside the package that takes EPD2 at its public call and hands the work to MUSCL
+struct _RvEPD2Scheme{G} <: DivergenceInterpolator
+    muscl::G
+end
+HyperCloudCore.scheme_order(g::_RvEPD2Scheme) = scheme_order(g.muscl)
+HyperCloudCore.uses_slot_buffers(g::_RvEPD2Scheme) = HyperCloudCore.uses_slot_buffers(g.muscl)
+HyperCloudCore.update_size!(g::_RvEPD2Scheme, n::Int) = update_size!(g.muscl, n)
+HyperCloudCore.prepare_geometry!(g::_RvEPD2Scheme, pg::ParticleGrid) = HyperCloudCore.prepare_geometry!(g.muscl, pg)
+HyperCloudCore.order_reach(g::_RvEPD2Scheme, s::EPD2) = order_reach(g.muscl, s)
+HyperCloudCore.update_content!(g::_RvEPD2Scheme, i, u, nb, pg, U, ib) = update_content!(g.muscl, i, u, nb, pg, U, ib)
+@inline (g::_RvEPD2Scheme)(eq, i, u, nb, pg, U, ib, s::EPD2) = g.muscl(eq, i, u, nb, pg, U, ib, s)
 
 @testset "Review of the performance branch" begin
     @testset "A stage evaluation nothing reads still caps the orders of a moving grid (both pipelines)" begin
@@ -86,6 +97,23 @@ HyperCloudCore.get_cutoff(w::_RvLowWeight) = HyperCloudCore.get_cutoff(w.base)
             update_content!(g, i, ts.stages.Y_stages[3][i], pg.neighbor.ranges[i], pg, ts.stages.Y_stages[3], ts.int_buffer)
         end
         @test view(cached_gradients(g), 1:n) == G
+    end
+
+    @testset "A scheme defined outside the package gets EPD2 at its call" begin
+        # The flux pass handed every scheme the table of EPD2's levels in place of `EPD2`: a scheme that takes `EPD2` at
+        # its call (it ran on main) threw a MethodError. The table is MUSCL's alone; the extension gets MUSCL's results.
+        function run(g)
+            pg = ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true), (0.05,), ExponentialWeightFunction(1.0, 0.175), 1)
+            set_ic!(pg, x -> 2 + sinpi(2x))
+            eq = LinearAdvection(((1.0,),), Float64)
+            ts = GeneralRKTimeStepper(eq, g, MOOD(EPD2(), MOODu1(1e-3)), RK2_SSP_Tableau(Float64))
+            ts(eq, pg, 0.0, 0.01)
+            return pg.rhos[1:pg.meta.N], ts.work.levels
+        end
+        u_ext, levels_ext = run(_RvEPD2Scheme(MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux())))
+        u, levels = run(MUSCL(Float64, 1, 1, 3, NoLimiter(), RusanovFlux()))
+        @test u_ext == u
+        @test levels_ext === nothing && levels !== nothing
     end
 
     @testset "The upwind flux loop keeps the range of the general flux loop (Float32)" begin
