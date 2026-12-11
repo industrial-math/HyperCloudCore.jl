@@ -577,8 +577,8 @@ block_moments(eq::HyperbolicPDE, bs::BlockState, p::Int) =
 # The host routines that change the particle set (adaptivity, the sweep of moving pieces) work on state arrays that
 # can grow; the block-major array cannot (its layout depends on N). They get per-block copies and the blocks are put
 # back for the particle count the call leaves.
-function _block_vectors(bs::BlockState{W, T}) where {W, T}
-    return [Vector{State{W, T}}(Array(block_view(bs, b))) for b in 1:bs.nb]  # a device array is copied to the host
+function _block_vectors(bs::BlockState)
+    return [Array(block_view(bs, b)) for b in 1:bs.nb]  # a device array is copied to the host
 end
 function _set_block_vectors!(bs::BlockState{W, T}, vecs, N::Int) where {W, T}
     bs.N[] = N
@@ -650,6 +650,16 @@ end
 # =========================================================================
 # THE BLOCK TIME STEPPER
 # =========================================================================
+# Host buffers shared by the particle lists of one geometry version. A moving grid can
+# rebuild several lists for that version, from the same boundary flags and tags.
+mutable struct _GhostListHost
+    version::Int
+    boundary::Vector{Bool}
+    tags::Vector{Int}
+    indices::Vector{Int}
+end
+_GhostListHost() = _GhostListHost(-1, Bool[], Int[], Int[])
+
 """
     BlockTimeStepper(eq, div_interp, mood, sources::Tuple, tableau; storage = Array, kwargs...)
     BlockTimeStepper(eq, div_interp, sources::Tuple, tableau; kwargs...)
@@ -726,7 +736,8 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     grad_scratch::GG                # the scheme's gradient cache for the blocks of a launch (`nothing`: none)
     ghost_geom::GF                  # the per-ghost geometry of the ghost fits (sized once a tag has a fitted condition)
     blocks::UnitRange{Int}          # the blocks the stepper runs (all of the equation, or the range of a part)
-    ghost_lists::Dict{Any, Any}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
+    ghost_lists::Dict{Union{Int, Tuple}, Tuple{Int, GI, Int, Int}}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
+    ghost_list_host::_GhostListHost
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
     kernel_pde::KEQ                 # the equation as its kernels get it (`kernel_tables`: its tables on the stepper's storage)
 end
@@ -776,7 +787,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi),
                             typeof(gg), typeof(gf), typeof(bt), typeof(keq)}(
         eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, blocks,
-        Dict{Any, Any}(), bt, keq)
+        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), bt, keq)
 end
 
 # The equation the kernels of the stepper get: the form with its tables on the stepper's storage (`kernel_tables`, built
@@ -838,19 +849,50 @@ function _tag_list!(ts::BlockTimeStepper, pg::ParticleGrid, tag::Union{Int, Tupl
     v = pg.meta.geometry_version
     ent = get(ts.ghost_lists, tag, nothing)
     ent !== nothing && ent[1] == v && ent[4] == N && return (ent[2], ent[3])
-    isb = Array(view(parent(pg.core.is_boundary), 1:N))
-    tgs = Array(view(parent(pg.core.tags), 1:N))
+    host = ts.ghost_list_host
+    isb, tgs = _tag_list_inputs!(host, pg, v, N)
     # (tag 0: every interior particle, tag −1: every boundary particle, the flux pass (`_launch_flux!`); a tuple of tags:
     # the ghosts of all of them, a group of walls with the same condition (`_block_apply_bcs!`))
-    sel = tag isa Tuple ? (i -> isb[i] && tgs[i] in tag) : tag == 0 ? (i -> !isb[i]) : tag == -1 ? (i -> isb[i]) : (i -> isb[i] && tgs[i] == tag)
-    idx = Int[i for i in 1:N if sel(i)]
-    g = ent === nothing ? Growable{Int}(typeof(parent(ts.ghost_scratch)).name.wrapper) : ent[2]
-    n = length(idx)
+    sel = if tag isa Tuple
+        i -> isb[i] && tgs[i] in tag
+    elseif tag == 0
+        i -> !isb[i]
+    elseif tag == -1
+        i -> isb[i]
+    else
+        i -> isb[i] && tgs[i] == tag
+    end
+    idx = resize!(host.indices, N)
+    n = _tag_list_indices!(idx, sel, N)
+    g = ent === nothing ? Growable(similar(parent(ts.donors), 0)) : ent[2]
     ensure_capacity!(g, max(n, 1))
     n > 0 && copyto!(g, 1, idx, 1, n)
     ts.ghost_lists[tag] = (v, g, n, N)
     return (g, n)
 end
+
+function _tag_list_inputs!(host::_GhostListHost, pg, version::Int, N::Int)
+    isb, tags = parent(pg.core.is_boundary), parent(pg.core.tags)
+    isb isa Array && tags isa Array && return isb, tags
+    if host.version != version || length(host.tags) != N
+        copyto!(resize!(host.boundary, N), 1, isb, 1, N)
+        copyto!(resize!(host.tags, N), 1, tags, 1, N)
+        host.version = version
+    end
+    return host.boundary, host.tags
+end
+
+function _tag_list_indices!(idx, select::F, N::Int) where {F}
+    n = 0
+    @inbounds for i in 1:N
+        if select(i)
+            n += 1
+            idx[n] = i
+        end
+    end
+    return n
+end
+
 # The flux pass of a block launch over the listed particles (`list = (indices, n)`)
 function _flux_listed!(backend, N::Int, blocks, args::Tuple, off::Int, list, split::Bool)
     list[2] > 0 || return nothing
@@ -1032,18 +1074,25 @@ end
 
 # The pre-pass and the flux pass of `compute_explicit_rhs!` over the chunks of blocks (the frame velocities of a
 # moving grid in `ts.grid_w`)
-function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int) where {D, W, T}
-    stages  = ts.stages
+function _launch_flux!(ts::BlockTimeStepper, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int)
     backend = get_backend()
+    keq = _keq(ts, eq)
+    table = _call_table(ts, eq)
+    prepare_geometry!(ts.stages.divergence_interpolator, pg)
+    return _launch_flux!(backend, ts, keq, table, pg, i, t_i, full, N, nb)
+end
+
+# Specialize before assembling the arguments of every chunk and path. The current backend
+# and the choice of equation tables are resolved on the host once per stage.
+function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table::BT, pg,
+                       i::Int, t_i, full::Bool, N::Int, nb::Int) where {B <: ExecutionBackend, E, BT, D, W, T}
+    stages  = ts.stages
     moving  = _is_moving(pg)
     interp  = stages.divergence_interpolator
     isb     = pg.core.is_boundary
     mover   = _flux_mover(ts, pg)
     stride  = _slot_stride(stages, pg)
     off     = _block_offset(ts)
-    keq     = _keq(ts, eq)                                  # (the form of the equation with its tables, for the kernels)
-    table   = _call_table(ts, eq)                           # (the transport speeds of every block of `eq`)
-    prepare_geometry!(interp, pg)                           # (refreshes the geometry caches only if the grid changed)
     # The flux pass over the interior particles only (a boundary particle's work-item returns at once, and a warp of
     # interior particles with ghosts among them idled those lanes: a quarter of the particles of the 2-D orifice are
     # ghosts); the boundary rows of the right-hand side are zeroed over the boundary particles (a full pass)
