@@ -349,13 +349,15 @@ end
 # A kinetic wall on a split state: the mirrored ghost rows of all blocks of the tag (or group of tags), gathered from
 # the parts and given to every part
 function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
-    rows = (1, pt -> parent(pt.ts.ghost_scratch))
-    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> parent(pt.ts.ghost_scratch_w))) : (rows,))
+    # (the part's scratch holds the rows of its boundary particles, `_ghost_rows!`: read by the particle through the map)
+    scratch(pt, g) = ((gmap, ng) = _ghost_rows!(pt.ts, pt.pg); _GhostRows(parent(g), parent(gmap), N, ng))
+    rows = (1, pt -> scratch(pt, pt.ts.ghost_scratch))
+    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> scratch(pt, pt.ts.ghost_scratch_w))) : (rows,))
     return nothing
 end
 function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)
     ng = length(devs.ghosts[tag][1])
-    return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing)
+    return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing, N, nothing)
 end
 
 # The frame velocity of a Lagrangian mover from the exchanged moments (`block_moments`); the other movers do not read the

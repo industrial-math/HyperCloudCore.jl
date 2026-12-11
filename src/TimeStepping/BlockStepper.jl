@@ -484,14 +484,19 @@ end
 end
 
 # Kernel bodies of the block wall (see Backend.jl): the reduction over the mirrored blocks of a ghost and the application
-@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw)
+# The mirrored blocks `S` (and the wall-point blocks `Sw`) are block-major with the stride `N`, the ghost `g` at the row
+# `_row(rows, g)`: the ghost rows of the stepper's scratch (`rows` the map particle → row, `N` the ghost count) or the rows
+# of a split state (`rows = nothing`: indexed by the particle)
+@inline _row(::Nothing, g) = g
+@inline _row(rows, g) = @inbounds rows[g]
+@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw, rows)
     (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing      # (tag 0: a group of walls, every listed ghost)
-    params[g] = _wall_reduce(op, eq, S, N, nb, g, _ghost_wall_point(g, pos, normals, wdist, curvs, gm), Sw)
+    params[g] = _wall_reduce(op, eq, S, N, nb, _row(rows, g), _ghost_wall_point(g, pos, normals, wdist, curvs, gm), Sw)
     return nothing
 end
-@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag)
+@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, rows)
     (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing
-    Y_b[g] = block_wall_apply(op, eq, S_b[g], b, params[g], _ghost_wall_point(g, pos, normals, wdist, curvs, gm), S, N, nb, g)
+    Y_b[g] = block_wall_apply(op, eq, S_b[g], b, params[g], _ghost_wall_point(g, pos, normals, wdist, curvs, gm), S, N, nb, _row(rows, g))
     return nothing
 end
 
@@ -562,8 +567,10 @@ function BlockState(eq::HyperbolicPDE{D, W, T}, pg::ParticleGrid{D, W, T}; stora
     nb >= 1 || throw(ArgumentError("num_blocks($(nameof(typeof(eq)))) = $nb"))
     (first(blocks) >= 1 && last(blocks) <= nb) || throw(ArgumentError("BlockState: the blocks $blocks are not within 1:$nb"))
     data = Growable{State{W, T}}(AT)
-    ensure_capacity!(data, length(blocks) * pg.meta.N)
     cfl  = Growable{T}(AT)
+    # (a grid whose buffers are exact, a run that cannot grow, `_exact_sizes!`: the state too)
+    data.exact = cfl.exact = _exact_run(pg)
+    ensure_capacity!(data, length(blocks) * pg.meta.N)
     return BlockState{W, T, typeof(data), typeof(cfl)}(data, length(blocks), Ref(pg.meta.N), cfl, blocks)
 end
 
@@ -747,6 +754,8 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     blocks::UnitRange{Int}          # the blocks the stepper runs (all of the equation, or the range of a part)
     ghost_lists::Dict{Union{Int, Tuple}, Tuple{Int, GI, Int, Int}}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
     ghost_list_host::_GhostListHost
+    ghost_map::GI                   # the row of every boundary particle in the ghost scratch (`_ghost_rows!`, per particle)
+    ghost_rows::Base.RefValue{NTuple{4, Int}}   # (geometry version, N, ghost count, fit stencil `max_nb + 1`) the map was made for
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
     kernel_pde::KEQ                 # the equation as its kernels get it (`kernel_tables`: its tables on the stepper's storage)
 end
@@ -796,7 +805,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi),
                             typeof(gg), typeof(gf), typeof(bt), typeof(keq)}(
         eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, blocks,
-        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), bt, keq)
+        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), bt, keq)
 end
 
 # The equation the kernels of the stepper get: the form with its tables on the stepper's storage (`kernel_tables`, built
@@ -1022,28 +1031,51 @@ end
 
 # The mirrored fit of the blocks of the stepper into its scratch (block-major, the blocks of the range); for an operator
 # that takes the wall-point states, those into the second scratch
+# The scratches hold the rows of the boundary particles only (`nb × ghosts` states, not `nb × N`: a quarter of the
+# particles of a 64³ cube are ghosts), at the rows of `_ghost_rows!`
 function _launch_wall_fit!(ts::BlockTimeStepper, bc::MirrorBC{Q, F, B}, pg, stage::Growable, tag, eq, t, nb::Int) where {Q, F, B}
-    ensure_capacity!(ts.ghost_scratch, nb * pg.meta.N)
+    gmap, ng = _ghost_rows!(ts, pg)
+    ensure_capacity!(ts.ghost_scratch, max(nb * ng, 1))
     out_w = nothing
     if uses_wall_state(bc.op)
-        ensure_capacity!(ts.ghost_scratch_w, nb * pg.meta.N)
-        out_w = ts.ghost_scratch_w
+        ensure_capacity!(ts.ghost_scratch_w, max(nb * ng, 1))
+        out_w = PerBlockRows(ts.ghost_scratch_w, gmap, ng)
     end
-    _launch_ghost_fit_blocks!(pg, stage, ts.ghost_scratch, _body_tag(tag), _keq(ts, eq), t, Val(Q), _WallOp(nothing), Val(true), Val(B), 1:nb,
-                              ts.ghost_geom; block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
+    _launch_ghost_fit_blocks!(pg, stage, PerBlockRows(ts.ghost_scratch, gmap, ng), _body_tag(tag), _keq(ts, eq), t, Val(Q), _WallOp(nothing),
+                              Val(true), Val(B), 1:nb, ts.ghost_geom; block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
     return nothing
 end
 # The wall-point scratch an operator's reduction reads (`nothing` for one that does not take it)
 _wall_scratch_w(ts::BlockTimeStepper, bc::MirrorBC) = uses_wall_state(bc.op) ? parent(ts.ghost_scratch_w) : nothing
-# The application per (ghost, block) from the reduced parameters; `S_all` is what the operator reads the other blocks
-# of the ghost from (the scratch of a whole state, or the gathered ghost rows of a split one)
+# The row of every boundary particle in the ghost scratches (0 for an interior one) and the number of them, made from host
+# copies of the flags when the geometry changed (as the tag lists)
+function _ghost_rows!(ts::BlockTimeStepper, pg::ParticleGrid)
+    N, v = pg.meta.N, pg.meta.geometry_version
+    st = ts.ghost_rows[]
+    st[1] == v && st[2] == N && return (ts.ghost_map, st[3])
+    isb, _ = _tag_list_inputs!(ts.ghost_list_host, pg, v, N)
+    rows = zeros(Int, N)
+    ng = 0
+    @inbounds for i in 1:N
+        isb[i] && (ng += 1; rows[i] = ng)
+    end
+    ensure_capacity!(ts.ghost_map, max(N, 1))
+    N > 0 && copyto!(ts.ghost_map, 1, rows, 1, N)
+    ts.ghost_rows[] = (v, N, ng, pg.meta.max_nb + 1)
+    return (ts.ghost_map, ng)
+end
+# The application per (ghost, block) from the reduced parameters; `S_all = (S, stride, rows)` is what the operator reads
+# the other blocks of the ghost from (the ghost rows of the scratch of a whole state, or the gathered rows of a split one,
+# see `_wall_rows`)
 function _launch_wall_apply!(ts::BlockTimeStepper{D, W, T}, bc::MirrorBC, pg, stage::Growable, tag, eq, t, N::Int, nb::Int,
                              params::Growable, S_all) where {D, W, T}
     gm = _wall_motion(pg, _first_tag(tag), t)
     c  = pg.core
+    gmap, ng = _ghost_rows!(ts, pg)
+    S, NS, rows = S_all
     foreach_block(_block_wall_apply_body!, get_backend(), N, 1:nb,
-        (PerBlock(stage), PerBlock(ts.ghost_scratch), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S_all, N, num_blocks(ts.pde), c.positions,
-         c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag)); block_offset = _block_offset(ts),
+        (PerBlock(stage), PerBlockRows(ts.ghost_scratch, gmap, ng), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S, NS, num_blocks(ts.pde),
+         c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag), rows); block_offset = _block_offset(ts),
         list = _tag_list!(ts, pg, tag))
     return nothing
 end
@@ -1245,6 +1277,9 @@ function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockStat
     nb     = _num_local(ts)
     moving = _is_moving(pg)
     nc = _launch_width(ts, nb)
+    # (a run that cannot grow, `_exact_sizes!` on its grid: the buffers of the stepper and the scheme are sized exactly
+    # when they are first made)
+    _exact_run(pg) && !ts.donors.exact && _mark_exact!(pg, ts, bs, interp)
     update_size!(stages, N, nb, length(pg.neighbor.indices), moving, nc; implicit = _has_implicit(ts))
     update_size!(interp, N)
     _launch_scratch_size!(ts.grad_scratch, nc * N)         # (the gradient cache once per block of a launch)
@@ -1354,21 +1389,25 @@ function _parts_mirror!(ex, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
     _gather_ghost_rows!(ex, parts, tag, N, uses_wall_state(bc.op))
     nb = num_blocks(eq)
     _foreach_part(parts) do pt
-        rows, rows_w = _wall_rows(ex, pt, bc, tag, N)
+        S, S_w, NS, rows = _wall_rows(ex, pt, bc, tag, N)
         params = _wall_params!(pt.ts, bc, _first_tag(tag), eq)
         ensure_capacity!(params, N)
         gm = _wall_motion(pt.pg, _first_tag(tag), t)
         c  = pt.pg.core
         foreach_listed(_block_wall_reduce_body!, get_backend(), _tag_list!(pt.ts, pt.pg, tag)...,
-            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), rows, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
-             _body_tag(tag), rows_w))
-        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, rows)
+            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, NS, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
+             _body_tag(tag), S_w, rows))
+        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, (S, NS, rows))
     end
     return nothing
 end
 # The mirrored ghost rows of a whole state are the stepper's scratch: nothing to gather
 _gather_ghost_rows!(::_NoExchange, parts, tag, N::Int, wall_state::Bool) = nothing
-_wall_rows(::_NoExchange, pt, bc::MirrorBC, tag, N::Int) = (parent(pt.ts.ghost_scratch), _wall_scratch_w(pt.ts, bc))
+# (the ghost rows of the scratches: stride the ghost count, the row of a ghost from the map)
+function _wall_rows(::_NoExchange, pt, bc::MirrorBC, tag, N::Int)
+    gmap, ng = _ghost_rows!(pt.ts, pt.pg)
+    return (parent(pt.ts.ghost_scratch), _wall_scratch_w(pt.ts, bc), ng, parent(gmap))
+end
 
 # The right-hand side of stage `i` on every part: the frame velocity of a moving grid (also on a partial pass: the stage
 # may be an earlier one), the scheme's pre-pass and the flux pass (all interior particles, or the dirty ones of a MOOD

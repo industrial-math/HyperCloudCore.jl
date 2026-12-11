@@ -607,12 +607,16 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
     list === nothing ? foreach_particle(_ghost_geometry_body!, backend, N, geom_args) :
                        foreach_listed(_ghost_geometry_body!, backend, list..., geom_args)
     foreach_block(_ghost_apply_body!, backend, N, blocks,
-        ((PerBlock(buf), PerBlock(out), out_w === nothing ? nothing : PerBlock(out_w)), gs,
+        ((PerBlock(buf), _per_block(out), out_w === nothing ? nothing : _per_block(out_w)), gs,
          c.positions, c.is_boundary, c.tags, c.normals,
          c.wall_distances, c.wall_curvatures,
          nb.ranges, nb.indices, wrap, gm, tag, op, PerBlockEq(eq), mirror, bounded); block_offset, list)   # (17 arguments)
     return nothing
 end
+
+# (an output given as the ghost rows of a block-major scratch, `PerBlockRows`, or a block-major array of all particles)
+_per_block(x::PerBlockRows) = x
+_per_block(x) = PerBlock(x)
 
 # Kernel bodies (see Backend.jl): the geometry of ghost `i` (its donor, the degree whose moment matrix factorises, the
 # fit's weights at the target and at the wall point), and the fit of one block from it

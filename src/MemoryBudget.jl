@@ -78,6 +78,7 @@ function _prepare_budget!(ts::BlockTimeStepper, pg)
     _body_scratch!(ts.pde, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
     _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
+    _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)
     for (tag, bc) in pg.geometry.bc_map
         _is_block_wall(bc, ts.pde) && _wall_params!(ts, bc, tag, ts.pde)
         _ghost_budget!(ts, bc)
@@ -101,6 +102,21 @@ struct _Blocked{G <: Growable}
     g::G
     nb::Int
 end
+# The ghost scratches of the block stepper: `nb` rows per boundary particle (`_ghost_rows!`), the ghosts' share `ng / N` of
+# the particles of the grid the budget was prepared for (`_prepare_budget!`); per particle `nb` rows on a moving grid
+# (its sweeps change the ghosts: the budget is an upper bound there)
+struct _GhostShare{G <: Growable}
+    g::G
+    nb::Int
+    ng::Int
+    N::Int
+end
+function _ghost_rows_buffer(ts, g::Growable, nb::Int, moving::Bool)
+    _, N, ng, _ = ts.ghost_rows[]
+    return (moving || N <= 0) ? _Blocked(g, nb) : _GhostShare(g, nb, ng, N)
+end
+_element_bytes(b::_GhostShare) = cld(b.nb * b.ng * _element_bytes(b.g), b.N)
+_reserve!(b::_GhostShare, n::Int) = _reserve!(b.g, max(b.nb * cld(n * b.ng, b.N), 1))
 # The scratch of the scheme (the interaction buffer, the gradient cache) is replicated for the blocks of one launch
 function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     sb, nb = ts.stages, length(ts.blocks)
@@ -109,11 +125,15 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (moving ? (ts.grid_w,) : ())...,
             ts.donors,
             map(st -> st.params, (ts.explicit_sources..., ts.implicit_sources...))...,
-            (isempty(ts.wall_params) ? () : (_Blocked(ts.ghost_scratch, nb), values(ts.wall_params)...))...,
-            (length(parent(ts.ghost_scratch_w)) > 0 || ts.ghost_scratch_w.fixed ? (_Blocked(ts.ghost_scratch_w, nb),) : ())...,
+            (isempty(ts.wall_params) ? () : (_ghost_rows_buffer(ts, ts.ghost_scratch, nb, moving), values(ts.wall_params)...))...,
+            (length(parent(ts.ghost_scratch_w)) > 0 || ts.ghost_scratch_w.fixed ? (_ghost_rows_buffer(ts, ts.ghost_scratch_w, nb, moving),) : ())...,
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
             (_scheme_flux(sb.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(sb.divergence_interpolator).slot, nc),) : ())...,
             (_has_ghost_geom(ts) ? _scratch_buffers(ts.ghost_geom) : ())...,
+            # (the fits' weights, `max_nb + 1` per particle and array; not on a moving grid, whose stencils grow)
+            (_has_ghost_geom(ts) && !moving && ts.ghost_rows[][4] > 0 ? (_Blocked(ts.ghost_geom.wt, ts.ghost_rows[][4]),
+                                                                        _Blocked(ts.ghost_geom.wt_w, ts.ghost_rows[][4])) : ())...,
+            (length(parent(ts.ghost_map)) > 0 || ts.ghost_map.fixed ? (ts.ghost_map,) : ())...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
 slot_buffers(ts::BlockTimeStepper) = map(g -> _Blocked(g, _launch_width(ts, length(ts.blocks))), slot_buffers(ts.stages))
@@ -152,16 +172,19 @@ Bytes the growable buffers of the grid `pg` and of the time stepper and interpol
 
     bytes = particles * per_particle + slots * per_slot + fixed
 
-`fixed` includes the cell list of the bins and the block stepper's per-block scratch. The moving-grid
+`fixed` includes the cell list of the bins and the block stepper's per-block scratch. `allocated` is what the buffers
+take when they grow to that size on their own: `bytes` on a run that cannot grow them (`_exact_sizes!`, the block form of
+HyperCloud on a static grid without adaptivity) or after a reservation, up to `GROWTH_HEADROOM` (1.25) times their
+bytes otherwise. The moving-grid
 position buffers of a time stepper count when the grid has a mover. The estimate prepares buffers
 that are created lazily, so it can allocate, for example when it builds the tag lists and wall
 parameter buffers of a fresh block stepper. Returns
-`(; bytes, per_particle, per_slot, fixed, particles, slots)`.
+`(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
 The estimate is what the buffers occupy after [`reserve!`](@ref) (exactly the reserved capacities). Without a
-reservation a buffer that grew holds up to 25 % more (the headroom of `ensure_capacity!`): an unreserved block run
-occupies about 1.25 times `bytes` (measured: 1.25 for a 3-D cube with 4096 components and a 2-D mixture with 3600; on a device
-also the pool's cache and the context, which no estimate prices). Size a run that is to fill a device with a reservation.
+reservation a buffer that grew holds up to 25 % more (the headroom of `ensure_capacity!`) unless the run cannot grow it:
+`allocated` (on a device also the pool's cache and the context, which no estimate prices). Size a run that is to fill a
+device with a reservation.
 """
 function memory_estimate(pg::ParticleGrid, objs...; particles::Int = pg.meta.N, slots::Int = _slots_needed(pg))
     foreach(o -> _prepare_budget!(o, pg), objs)
@@ -175,7 +198,65 @@ function memory_estimate(pg::ParticleGrid, objs...; particles::Int = pg.meta.N, 
         fixed += n * _element_bytes(g)
     end
     bytes = particles * per_particle + slots * per_slot + fixed
-    return (; bytes, per_particle, per_slot, fixed, particles, slots)
+    # what the buffers take when they grow to that size on their own: the headroom of every buffer that is neither exact nor
+    # reserved (`ensure_capacity!`)
+    exact = _exact_run(pg)
+    grown(b) = _growth(b, exact) * _element_bytes(b)
+    allocated = ceil(Int, particles * (sum(grown, Iterators.flatten(particle_buffers(o, moving) for o in all); init = 0 // 1) +
+                                       _growth(pg.neighbor.ranges, exact) * ranges) +
+                          slots * sum(grown, Iterators.flatten(slot_buffers(o) for o in all); init = 0 // 1)) + fixed
+    return (; bytes, per_particle, per_slot, fixed, particles, slots, allocated)
+end
+_growth(g::Growable, exact::Bool) = (g.fixed || g.exact || exact) ? 1 // 1 : GROWTH_HEADROOM
+_growth(b, exact::Bool) = _growth(b.g, exact)
+
+# Whether the run on the grid `pg` cannot grow its buffers (`_exact_sizes!`): its state buffer says so
+_exact_run(pg::ParticleGrid) = pg.rhos.exact
+
+"""
+    _exact_sizes!(pg::ParticleGrid, objs...)
+
+Marks the run on `pg` as one that cannot grow its buffers (a static grid: no grid mover, no moving pieces, no particle
+adaptivity; the caller decides, HyperCloud's runners for the block form): every buffer of the grid and of `objs` is
+sized exactly when it grows, without the headroom `GROWTH_HEADROOM`, and so are the buffers made later for the grid (a
+`BlockState`, the buffers of a block stepper at its first step). The buffers the grid already holds keep their length.
+Without this (and without a reservation, `reserve!`) a buffer that grows takes 25 % more than it needs: the memory of
+a block run was 1.25 times `memory_estimate`. `memory_estimate(…).allocated` is what the buffers take either way.
+"""
+function _exact_sizes!(pg::ParticleGrid, objs...)
+    _is_moving(pg) && throw(ArgumentError("_exact_sizes!: the grid moves (a mover or moving pieces), its buffers grow"))
+    _mark_exact!(pg, objs...)
+    # the grid's buffers, made with the headroom when it was built: cut to their length (as `reserve!` does, contents kept)
+    N = pg.meta.N
+    foreach(g -> _cut!(g, N), particle_buffers(pg, false))
+    foreach(g -> _cut!(g, _slots_needed(pg)), slot_buffers(pg))
+    _cut!(pg.neighbor.ranges, N + 1)
+    return nothing
+end
+_cut!(g::Growable, n::Int) = (length(g.data) > n && !g.fixed && (g.data = _resized(g.data, n)); nothing)
+function _mark_exact!(pg::ParticleGrid, objs...)
+    moving = _is_moving(pg)
+    pg.neighbor.ranges.exact = true
+    for o in (pg, objs...)
+        foreach(_set_exact!, particle_buffers(o, moving))
+        foreach(_set_exact!, slot_buffers(o))
+        foreach(gn -> _set_exact!(first(gn)), fixed_buffers(o))
+        _mark_exact_extra!(o)
+    end
+    return nothing
+end
+_set_exact!(g::Growable) = (g.exact = true; nothing)
+_set_exact!(b) = _set_exact!(b.g)
+# (buffers of an object that the budget lists only once they exist)
+_mark_exact_extra!(::Any) = nothing
+function _mark_exact_extra!(ts::BlockTimeStepper)
+    foreach(_set_exact!, (ts.ghost_scratch, ts.ghost_scratch_w, ts.ghost_map, ts.grid_w, ts.donors, ts.u2_ranges, ts.ghost_geom.donor,
+                          ts.ghost_geom.degree, ts.ghost_geom.wt, ts.ghost_geom.wt_w))
+    ts.grad_scratch === nothing || _set_exact!(ts.grad_scratch)
+    foreach(g -> _set_exact!(g), _state_buffers(ts.stages, true))
+    foreach(g -> _set_exact!(g), _substep_buffers(ts.stages))
+    _mark_exact_extra!(ts.stages.divergence_interpolator)
+    return nothing
 end
 
 """

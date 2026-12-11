@@ -1053,11 +1053,14 @@ using HyperCloudCore: kernel_ir_findings
         ts = BlockTimeStepper(eq_b, sc, RK2_SSP_Tableau(Float64))
         ew = memory_estimate(pg, ts, bs, sc)
         @test sort(collect(keys(ts.wall_params))) == [1, 2]
-        @test ew.per_particle >= memory_estimate(pg, ts.stages, sc).per_particle + 2 * 4 * sizeof(State{2, Float64})
+        # (the mirrored scratch holds the rows of the ghosts only: 4 blocks of the ghosts' share of the particles)
+        ng = count(view(pg.core.is_boundary, 1:pg.meta.N))
+        @test ew.per_particle >= memory_estimate(pg, ts.stages, sc).per_particle + 4 * sizeof(State{2, Float64}) +
+                                 cld(4 * ng * sizeof(State{2, Float64}), pg.meta.N)
         r = reserve!(pg, ts, bs, sc; limit = 2 * ew.bytes)
         @test ts.ghost_scratch.fixed && all(g -> g.fixed, values(ts.wall_params))
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.3, dt)
-        @test length(parent(ts.ghost_scratch)) == 4 * r.particles
+        @test length(parent(ts.ghost_scratch)) == 4 * cld(r.particles * ng, pg.meta.N)
         @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
         # MOODu2 with a scheme without a gradient cache: the flag pass runs over all blocks at once, and so do its plateau
         # ranges (they were written into a buffer of one launch's blocks)
