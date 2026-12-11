@@ -15,7 +15,7 @@ changelog.
 - The initial cloud next to a moving piece or free body is the cloud the sweep leaves: a sweep at zero velocity is a
   no-op. Interior points within half a spacing of a piece are moved to half a spacing from it (the first layer)
   instead of becoming ghosts, and the grid applies the sweep's removal and insertion tests at `t = 0`. The first
-  steps of a body at rest no longer insert particles (+400 in 17 rounds at 448², 3.6× the cost of a step), the load
+  steps of a body at rest no longer insert particles (+409 in 17 rounds at 448²: 3.6× the cost of a step on a V100, 0.83 s on top of a 1.2 s step on 4 CPU threads), the load
   of a free body is more accurate (an L in a pressure gradient, n = 20 jittered: 4e-2 → 3e-15). Runs with moving
   pieces change (their initial cloud); runs without are bitwise the same.
 - The sweep removes without a remap only the particles its region pass emptied in that call; an interior particle
