@@ -192,3 +192,38 @@ end
     @test all(isapprox.(body_history(free.motion).force, F_fresh; rtol = 1e-12))
     @test U_free == U_held && o_free == o_held
 end
+
+@testset "A linear pressure on the L: every facet of the ghost fit exact, at corners too (lattice offsets)" begin
+    # Next to a corner only three ghosts of the facet's face are in reach (the corner's ghosts belong to the other face).
+    # They span the plane, but thinly (λ / r² ≈ 0.002), and the bound of the fit in λ / r² alone took the mean across:
+    # 2.5e-2 off at those facets, the force of a pressure gradient on the L 1.06 % off (0.17 % with the interior fit).
+    g = SVector(2.0, -3.0)
+    p(x) = 5.0 + sum(g .* x)
+    h = 1 / 40
+    # (at other offsets the 4h-wide arm keeps only ghosts 0.5h and 0.6h deep for its end face, the deeper ones being as
+    # near the side faces: their lever of 0.1h across is too short to be fitted, and the mean stays, up to 1.8 %)
+    for o in ((0.0, 0.0), (0.25h, 0.0), (0.2h, 0.4h), (0.6h, 0.8h))
+        ell  = union(Cuboid((0.4 + o[1], 0.35 + o[2]), (0.6 + o[1], 0.45 + o[2])), Cuboid((0.5 + o[1], 0.45 + o[2]), (0.6 + o[1], 0.65 + o[2])))
+        body = free_body(Tagged(ell, 5); density = 3.0)
+        geom = GeometricDomain(Cuboid((0.0, 0.0), (1.0, 1.0)) - body; mins = (0.0, 0.0), maxs = (1.0, 1.0),
+                               bc_map = Dict{Int, AbstractBoundaryCondition}(t => MirrorBC(; degree = 1) for t in 1:5))
+        pg   = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 1)
+        N    = pg.meta.N
+        x, isb, nrm = pg.core.positions[1:N], pg.core.is_boundary[1:N], pg.core.normals[1:N]
+        vals = [SVector(p(y)) for y in x]
+        r    = pg.meta.R
+        bins = HyperCloudCore._bin_points(x, [!(isb[i] && pg.core.tags[i] == 5) for i in 1:N], N, SVector(0.0, 0.0),
+                                          SVector(1.0, 1.0), r, pg.domain.L_wrap, pg.domain.invL_wrap)
+        surf = body_surface(ell, h / 2)
+        err  = maximum(eachindex(surf.points)) do s
+            y, n = surf.points[s], -surf.normals[s]                         # into the body: the ghosts' wall normals
+            fit = HyperCloudCore._fit_at(bins, x, vals, y, r, 1, i -> HyperCloudCore._align_weight(sum(nrm[i] .* n)))
+            abs(first(fit)[1] - p(y))
+        end
+        @test err < 1e-12
+        # the force is that of the exact pressure at the facets, Archimedes' −g |S| up to the surface quadrature (≤ 0.2 %)
+        F, _ = body_load(_PressureProbe{Float64}(), pg, body, vals, x, isb, 0.0)
+        Fq   = sum(s -> surf.weights[s] * p(surf.points[s]) * -surf.normals[s], eachindex(surf.points))
+        @test norm(F - Fq) < 1e-12 && isapprox(F, -0.04g; rtol = 2e-3)
+    end
+end

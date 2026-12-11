@@ -568,16 +568,22 @@ end
 # The weighted least-squares fit at a surface point (degree 0 or 1) of `vals` at the particles within `r` of `x`, each
 # with the weight `ω(i) w(|x_i − x|)` (`ω(i) ∈ [0, 1]`, `w` falls to zero at the reach `r`, so a particle that enters or
 # leaves the reach changes the fit continuously). Returns the value at `x` and the sum of the weights, `nothing` without
-# a particle of positive weight. The linear part is fitted only along the directions the particles span: on the
-# eigenvectors of the weighted covariance `C` of the positions (centred, in a second pass: no cancellation of `Σ w dx²`
-# against `(Σ w dx)²`, which gave a positive determinant to a column of collinear Float32 points), with the eigenvalue
-# `λ` against the reach, `s = λ / r²`: the full gradient for `s ≥ s₁`, none (the weighted mean along that direction)
-# for `s ≤ s₀`, a smooth blend between. The gradient is `f(C) B`, `f(λ) = φ(λ / r²) / λ`, a continuous function of the
-# positions, so that a particle that spans a new direction does not switch the result, and nothing is solved with a
-# matrix near singular. `s₀, s₁` are far above round-off in both float types (a collinear column in Float32: s ~ 1e-13)
-# and below the spread of any stencil with two layers (a band of depth h with a reach of 2.5 h: s ~ 1e-2).
+# a particle of positive weight. The linear part is fitted only along the directions the particles span well enough
+# for the extrapolation to `x`: on the eigenvectors of the weighted covariance `C` of the positions (centred, in a second
+# pass: no cancellation of `Σ w dx²` against `(Σ w dx)²`, which gave a positive determinant to a column of collinear
+# Float32 points), with the eigenvalue `λ` against the squared distance of the stencil's centroid `x̄` from `x`,
+# `s = λ / (|x̄|² + κ r²)`: the full gradient for `s ≥ s₁`, none (the weighted mean along that direction) for `s ≤ s₀`,
+# a smooth blend between. Leaving out a direction `v` costs `(v ⋅ x̄)(v ⋅ ∇f)`, fitting it amplifies what is not affine
+# in the data by `|v ⋅ x̄| / √λ ≤ 1 / √s`: so a gradient is dropped only where its lever is long (at most `1/√s₁ ≈ 16`
+# kept in full). An absolute bound in `λ / r²` alone (1e-3…4e-3 up to 0.10) could not tell the three ghosts at a
+# facet next to a corner (`λ / r² ≈ 0.002`, lever 10, a linear pressure on the L 1 % off) from an almost collinear
+# column. The gradient is `f(C) B`, `f(λ) = φ(s(λ)) / λ`, a continuous function of the positions (`x̄` is), so that a
+# particle that spans a new direction does not switch the result, and nothing is solved with a matrix near singular:
+# without any extrapolation nothing is fitted below `λ / r² = κ s₀ = 4e-5`, far above round-off in both float types
+# (a collinear column in Float32: `λ / r² ~ 1e-13`).
 const _FIT_S0 = 1e-3
 const _FIT_S1 = 4e-3
+const _FIT_KAPPA = 0.04
 _keep_all(i) = true
 # The weight of a ghost at a facet by the alignment `c = n_i ⋅ n` of its wall normal with the facet's: one from
 # `c ≥ 0.9`, none for `c ≤ 0.5` (the ghosts of the other side of a thin body, or of another face behind a corner, hold
@@ -629,9 +635,10 @@ function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}
         C += w * (dx * dx'); B += w * (dx * (vals[i] - mean)')
     end
     E = eigen(Symmetric(C / sw))
+    lever = sum(abs2, xb) + T(_FIT_KAPPA) * r2       # (the squared reach of the extrapolation, see above)
     G = zero(SMatrix{D, K, T, D * K})               # D × K: the gradients, along the directions the particles span
     for k in 1:D
-        φ = _fit_ramp(E.values[k] / r2)
+        φ = _fit_ramp(E.values[k] / lever)
         φ > zero(T) || continue
         v = E.vectors[:, k]
         G += (φ / E.values[k]) * (v * (v' * (B / sw)))
@@ -657,9 +664,11 @@ ghosts' depth to first order (a mean keeps it).
 - The weights fall to zero at the stencil radius, and a ghost counts with the alignment of its stored wall normal with
   the facet's (fully from a cosine of 0.9, not at all below 0.5: the ghosts of the other face of a thin body, or of
   another face behind a corner, hold the condition for another normal).
-- The linear part is fitted only along the directions the ghosts span (the eigenvalues of their weighted covariance
-  against the squared radius: in full above `4e-3`, not below `1e-3`, blended between), else the weighted mean: no
-  solve with a near-singular matrix, in Float32 neither.
+- The linear part is fitted only along the directions the ghosts span well enough for the extrapolation to the facet
+  (the eigenvalues of their weighted covariance against the squared distance of their weighted centroid from the facet
+  plus `0.04 r²`: in full above `1/250`, not below `1/1000`, blended between), else the weighted mean: no solve with
+  a near-singular matrix, in Float32 neither; a linear field in ghosts that span the plane, such as the three next to
+  a corner, is reproduced exactly.
 - Where the ghosts in reach weigh less than one ghost at half the radius, the fit of the interior particles is blended
   in; a facet without either contributes nothing.
 
