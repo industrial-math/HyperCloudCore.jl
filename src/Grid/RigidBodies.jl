@@ -142,6 +142,7 @@ tags.
   from the other boundaries: a step that would bring it closer is shortened along the wall normal. The body keeps its
   velocity without what it had into that wall; the correction itself moves the body for the step only (a corner that
   turns into the clearance pushes the centre away, a body that starts inside it is moved out in its first step).
+  Clearance tests the body's end pose against each prescribed piece's end pose and each other free body's start pose.
 - **Load.** The equation provides it (`stress_moments`, `wall_traction`); `fit_degree` (0 or 1) is the degree of
   the fit of the moments at the surface points. With an equation without them the body moves under gravity and
   contact alone.
@@ -750,7 +751,14 @@ function _without(g::Rotated, pc)
     return inner isa Union{_Gone, _All} ? inner : Rotated(inner, g.R; center = g.center)
 end
 
-# The region the body moves in: the domain's shape without the body, the other pieces at their poses at `t`
+# Select the time of each piece when evaluating the surroundings for clearance.
+struct _ClearanceTimes{T}
+    start::T
+    stop::T
+end
+at_time(piece::Moving, t::_ClearanceTimes) = at_time(piece, piece.motion isa RigidBody ? t.start : t.stop)
+
+# The region the body moves in: the domain's shape without the body, the other pieces at their selected poses
 # (`nothing`: no other boundary)
 function _surroundings(geom::GeometricDomain, piece, t)
     geom.shape === nothing && return nothing
@@ -903,6 +911,7 @@ function advance_bodies!(eq, pg::ParticleGrid{D, M, T}, t, dt, launch!) where {D
     loaded = stress_moments_type(eq) !== nothing
     moments = nothing
     pos = isb = nothing
+    prescribed = any(pc -> !(pc.motion isa RigidBody), geom.pieces)
     for pc in geom.pieces
         b = pc.motion
         b isa RigidBody || continue
@@ -918,10 +927,13 @@ function advance_bodies!(eq, pg::ParticleGrid{D, M, T}, t, dt, launch!) where {D
         end
         m    = b(t)
         Xc   = body_state(b, t).center
-        rest = (b.contact === nothing && b.clearance <= zero(T)) ? nothing : _surroundings(geom, pc, t)
+        check_clearance = b.clearance > zero(T) && dt > zero(T)
+        use_end_pose = check_clearance && prescribed
+        rest = b.contact !== nothing || (check_clearance && !use_end_pose) ? _surroundings(geom, pc, t) : nothing
+        clearance_rest = use_end_pose ? _surroundings(geom, pc, _ClearanceTimes(T(t), T(t + dt))) : rest
         Fc, τc = _contact_load(b.contact, b, surf, rest, Xc, m.R, T(minimum(pg.meta.dx)))
         advance_body!(b, t, dt, F, τ; contact_force = Fc, contact_torque = τc,
-                      limit = (X, R, V, W) -> _keep_clearance(b, surf, rest, X, R, V, W, T(dt)))
+                      limit = (X, R, V, W) -> _keep_clearance(b, surf, clearance_rest, X, R, V, W, T(dt)))
     end
     return nothing
 end

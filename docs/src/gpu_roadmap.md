@@ -106,6 +106,9 @@ memory_estimate(dg, ts, interp)                   # bytes for the current partic
 r = reserve!(dg, ts, interp; limit = 12 * 2^30)   # (; particles, slots, bytes, limit)
 ```
 
+`memory_estimate` prepares any lazily created buffers needed to price the run. This can allocate,
+for example when a fresh block stepper needs particle tag lists or wall parameter buffers.
+
 The neighbour slots per particle default to what the current lists occupy (the host grid's search, which
 every run starts with, is the CPU pretest of the run; on a device grid that is the maximum neighbour count,
 its slot-major layout holds `max_nb` slots per particle). Raise `slots_per_particle` for moving or adaptive

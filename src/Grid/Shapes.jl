@@ -71,7 +71,8 @@ Tag (a positive integer) of the boundary piece of `shape` nearest to `x`. Boxes 
 (`2d - 1` lower, `2d` upper face of axis `d`), every other built-in piece has tag `1`; [`Tagged`](@ref)
 renumbers. For points outside a union/intersection the nearest piece is the one whose signed distance is
 active (the smallest one in a union, the largest one in an intersection: the piece the point is farthest
-outside of).
+outside of). Distances of the same sign within round-off of the extremum tie. The lowest box face tag or
+the first shape in a union/intersection wins the tie.
 """
 boundary_tag(::AbstractShape, x) = 1
 
@@ -135,6 +136,15 @@ end
 # The normal of the face the boundary tag at `x` names (`boundary_normal` for shapes without corners)
 @inline _face_normal(s::AbstractShape, x) = boundary_normal(s, x)
 
+# Distances can lose relative precision when formed by subtracting nearby coordinates. Eight eps cover
+# the rounding of the coordinates and the few operations in a distance comparison. Keep the two sides
+# of a surface distinct even when the point is within this tolerance of it.
+@inline function _distance_tie(a::T, b::T, coord_scale::T) where {T}
+    a == b && return true
+    gap = abs(a - b)
+    return isfinite(gap) && sign(a) == sign(b) && gap <= 8 * eps(T) * max(abs(a), abs(b), coord_scale)
+end
+
 # A function evaluated from a string at run time (`build_domain(:shape)`), called through `invokelatest`: a tag or
 # motion function defined by `Core.eval` is newer than the running world of the build, and a direct call failed
 # with "method too new to be called from this world context"
@@ -159,7 +169,9 @@ _space(::Type{T}, ::Val{D}, x) where {T, D} = Space{D, T}(ntuple(d -> T(x[d]), V
 
 The axis-aligned box `mins ≤ x ≤ maxs`. Its signed distance is exact (Euclidean outside the edges and
 corners). The faces are tagged `2d - 1` (lower) and `2d` (upper) for axis `d`; outside several faces the one
-the point is farthest outside of decides, the lower tag on ties.
+the point is farthest outside of decides. Among the faces tied with that distance, the lowest tag wins.
+Distances of the same sign tie within `8eps(T)` times the largest magnitude among the distances and
+the point's coordinates along the two faces' axes.
 
 `open` (one `Bool` or one per axis) drops the faces of an axis: the box is unbounded along it, which is how
 a domain represents a periodic axis (its ends are no boundary).
@@ -183,7 +195,7 @@ Cuboid(mins::Space{D, T}, maxs::Space{D, T}; open = false) where {D, T} = Cuboid
 
 # Per-axis outside distance (negative inside): max(mins - x, x - maxs); -Inf on open axes.
 @inline _box_q(b::Cuboid{D, T}, x::Space{D, T}) where {D, T} =
-    Space{D, T}(ntuple(d -> b.open[d] ? T(-Inf) : max(b.mins[d] - x[d], x[d] - b.maxs[d]), Val(D)))
+    Space{D, T}(ntuple(@inline(d -> b.open[d] ? T(-Inf) : max(b.mins[d] - x[d], x[d] - b.maxs[d])), Val(D)))
 
 function signed_distance(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
     q = _box_q(b, x)
@@ -191,18 +203,21 @@ function signed_distance(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
     return outside + min(maximum(q), zero(T))
 end
 
-# The face with the largest outside distance (the nearest face from inside); lower faces first, ties to the
-# first one found. Returns (tag, axis, sign).
+# Compare each face to the actual maximum so near ties cannot chain across axes. Returns (tag, axis, sign).
 @inline function _box_face(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
-    best_tag, best_axis, best_sign, best = 0, 1, one(T), T(-Inf)
-    for d in 1:D
-        b.open[d] && continue
-        o_lo = b.mins[d] - x[d]
-        o_hi = x[d] - b.maxs[d]
-        o_lo > best && (best_tag = 2d - 1; best_axis = d; best_sign = -one(T); best = o_lo)
-        o_hi > best && (best_tag = 2d;     best_axis = d; best_sign =  one(T); best = o_hi)
-    end
-    return best_tag, best_axis, best_sign
+    q = _box_q(b, x)
+    best = maximum(q)
+    best == T(-Inf) && return (0, 1, one(T))
+    best_scale = maximum(ntuple(@inline(d -> q[d] == best ? abs(x[d]) : zero(T)), Val(D)))
+    tag = minimum(ntuple(Val(D)) do d
+        @inline
+        b.open[d] && return 2D + 1
+        scale = max(abs(x[d]), best_scale)
+        _distance_tie(b.mins[d] - x[d], best, scale) && return 2d - 1
+        _distance_tie(x[d] - b.maxs[d], best, scale) && return 2d
+        return 2D + 1
+    end)
+    return tag, cld(tag, 2), isodd(tag) ? -one(T) : one(T)
 end
 
 boundary_tag(b::Cuboid{D, T}, x::Space{D, T}) where {D, T} = max(_box_face(b, x)[1], 1)
@@ -211,19 +226,20 @@ function boundary_normal(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
     q = _box_q(b, x)
     if maximum(q) > zero(T)             # outside: towards the nearest point of the box
         g = Space{D, T}(ntuple(Val(D)) do d
+            @inline
             q[d] > zero(T) ? (x[d] > b.maxs[d] ? q[d] : -q[d]) : zero(T)
         end)
         return _unit(g)
     end
     _, axis, sgn = _box_face(b, x)      # inside (or on the boundary): the nearest face
-    return Space{D, T}(ntuple(d -> d == axis ? sgn : zero(T), Val(D)))
+    return Space{D, T}(ntuple(@inline(d -> d == axis ? sgn : zero(T)), Val(D)))
 end
 
 # Outside two faces (an edge or corner of the ghost band) the face the point is farther outside of, the one its
 # tag names; inside, and outside one face, the nearest face as `boundary_normal`
-function _face_normal(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
+@inline function _face_normal(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
     _, axis, sgn = _box_face(b, x)
-    return Space{D, T}(ntuple(d -> d == axis ? sgn : zero(T), Val(D)))
+    return Space{D, T}(ntuple(@inline(d -> d == axis ? sgn : zero(T)), Val(D)))
 end
 
 bounding_box(b::Cuboid{D, T}) where {D, T} = (Space{D, T}(ntuple(d -> b.open[d] ? T(-Inf) : b.mins[d], Val(D))),
@@ -306,7 +322,8 @@ end
     union(a::AbstractShape, b::AbstractShape...)
 
 The union of shapes: signed distance `min` over the pieces. Outside the union the nearest piece provides
-the normal and the tag.
+the normal and the tag. Distances of the same sign within `8eps(T)` times the largest magnitude of the
+distances and the point's coordinates tie with the minimum. The first such piece wins.
 """
 function Base.union(a::AbstractShape, b::AbstractShape, rest::AbstractShape...)
     shapes = (a, b, rest...)
@@ -317,7 +334,9 @@ end
     intersect(a::AbstractShape, b::AbstractShape...)
 
 The intersection of shapes: signed distance `max` over the pieces. Outside the intersection the piece the
-point is farthest outside of provides the normal and the tag.
+point is farthest outside of provides the normal and the tag. Distances of the same sign within `8eps(T)`
+times the largest magnitude of the distances and the point's coordinates tie with the maximum. The first
+such piece wins.
 """
 function Base.intersect(a::AbstractShape, b::AbstractShape, rest::AbstractShape...)
     shapes = (a, b, rest...)
@@ -335,19 +354,22 @@ complement(a::ComplementShape) = a.shape
 Base.setdiff(a::AbstractShape, b::AbstractShape, rest::AbstractShape...) = intersect(a, complement(b), map(complement, rest)...)
 Base.:-(a::AbstractShape, b::AbstractShape) = setdiff(a, b)
 
-# Recursive, allocation-free selection over heterogeneous tuples: the child with the smallest (union) or
-# largest (intersection) signed distance, the first one on ties.
-@inline _probe_select(shapes::Tuple{Any}, x, better) = _probe(shapes[1], x)
-@inline function _probe_select(shapes::Tuple, x, better)
-    a = _probe(shapes[1], x)
-    b = _probe_select(Base.tail(shapes), x, better)
-    return better(b[1], a[1]) ? b : a
+# Evaluate the exact extremum first, then take the first piece tied with it. Recursion over the tuple
+# keeps heterogeneous shapes concrete and avoids evaluating geometry on pieces that did not win.
+@inline function _select_piece(f::F, shapes, x, pick::P) where {F, P}
+    distances = map(@inline(s -> signed_distance(s, x)), shapes)
+    return _select_piece(f, shapes, distances, x, reduce(pick, distances), maximum(abs, x))
+end
+@inline _select_piece(f::F, shapes::Tuple{Any}, distances, x, best, scale) where {F} = f(shapes[1], x)
+@inline function _select_piece(f::F, shapes::Tuple, distances, x, best, scale) where {F}
+    _distance_tie(distances[1], best, scale) && return f(shapes[1], x)
+    return _select_piece(f, Base.tail(shapes), Base.tail(distances), x, best, scale)
 end
 @inline _dist_select(shapes::Tuple{Any}, x, pick) = signed_distance(shapes[1], x)
 @inline _dist_select(shapes::Tuple, x, pick) = pick(signed_distance(shapes[1], x), _dist_select(Base.tail(shapes), x, pick))
 
-@inline _probe(u::UnionShape, x) = _probe_select(u.shapes, x, <)
-@inline _probe(u::IntersectionShape, x) = _probe_select(u.shapes, x, >)
+@inline _probe(u::UnionShape, x) = _select_piece(_probe, u.shapes, x, min)
+@inline _probe(u::IntersectionShape, x) = _select_piece(_probe, u.shapes, x, max)
 @inline function _probe(c::ComplementShape, x)
     φ, n, tag, pc, nf = _probe(c.shape, x)
     return (-φ, -n, tag, pc, -nf)
@@ -741,14 +763,8 @@ function _sdf_hessian(b::Ball{D, T}, x::Space{D, T}) where {D, T}
     u = r / ρ
     return (SMatrix{D, D, T, D * D}(I) - u * u') / ρ
 end
-@inline _hessian_select(shapes::Tuple{Any}, x, better) = (signed_distance(shapes[1], x), _sdf_hessian(shapes[1], x))
-@inline function _hessian_select(shapes::Tuple, x, better)
-    φa = signed_distance(shapes[1], x)
-    b  = _hessian_select(Base.tail(shapes), x, better)
-    return better(b[1], φa) ? b : (φa, _sdf_hessian(shapes[1], x))
-end
-_sdf_hessian(u::UnionShape{D, T}, x::Space{D, T}) where {D, T} = _hessian_select(u.shapes, x, <)[2]
-_sdf_hessian(u::IntersectionShape{D, T}, x::Space{D, T}) where {D, T} = _hessian_select(u.shapes, x, >)[2]
+_sdf_hessian(u::UnionShape{D, T}, x::Space{D, T}) where {D, T} = _select_piece(_sdf_hessian, u.shapes, x, min)
+_sdf_hessian(u::IntersectionShape{D, T}, x::Space{D, T}) where {D, T} = _select_piece(_sdf_hessian, u.shapes, x, max)
 _sdf_hessian(c::ComplementShape{D, T}, x::Space{D, T}) where {D, T} = -_sdf_hessian(c.shape, x)
 _sdf_hessian(t::Tagged{D, T}, x::Space{D, T}) where {D, T} = _sdf_hessian(t.shape, x)
 _sdf_hessian(t::Translated{D, T}, x::Space{D, T}) where {D, T} = _sdf_hessian(t.shape, x - t.offset)
