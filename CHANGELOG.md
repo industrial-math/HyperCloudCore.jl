@@ -10,6 +10,18 @@ changelog.
 
 ## [Unreleased]
 
+### Changed (behaviour)
+
+- The initial cloud next to a moving piece or free body is the cloud the sweep leaves: a sweep at zero velocity is a
+  no-op. Interior points within half a spacing of a piece are moved to half a spacing from it (the first layer)
+  instead of becoming ghosts, and the grid applies the sweep's removal and insertion tests at `t = 0`. The first
+  steps of a body at rest no longer insert particles (+400 in 17 rounds at 448², 3.6× the cost of a step), the load
+  of a free body is more accurate (an L in a pressure gradient, n = 20 jittered: 4e-2 → 3e-15). Runs with moving
+  pieces change (their initial cloud); runs without are bitwise the same.
+- The sweep removes without a remap only the particles its region pass emptied in that call; an interior particle
+  that a volume estimator gave no volume (`MLSVolumes(2)` clamps negative weights) stays. The warning "… inside a
+  moving piece" counted those particles and was given for a body at rest.
+
 ### Changed
 
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a

@@ -344,6 +344,7 @@ function ParticleGrid(
     # once, after the particles have been laid out in memory.
     pg.reorder(pg)
     pg.neighbor(pg)
+    _settle_initial_cloud!(pg)             # next to moving pieces: the cloud the sweep leaves (no-op without them)
     update_volumes!(pg, volume_estimator)
     _check_starved(pg)
 

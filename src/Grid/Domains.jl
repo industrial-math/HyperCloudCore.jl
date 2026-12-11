@@ -386,14 +386,20 @@ function get_points(
     h_snap = minimum(dxs_f) / 2
     near_wall = Space{D, T}[]
     # An interior point within h/2 of a moving piece (on its face, say, or jittered or reflected next to it) would be
-    # covered as soon as the piece moves: it becomes one of the piece's ghosts half a spacing outside instead
+    # covered as soon as the piece moves: it is moved along the wall normal to h/2 inside (the first layer,
+    # `_accept_snapped!`), or becomes one of the piece's ghosts half a spacing outside where that would crowd the cloud
     moving = geom.shape !== nothing && has_moving_pieces(geom)
     posed0 = moving ? map(pc -> at_time(pc, zero(T)), geom.pieces) : ()
+    snapped = Tuple{Space{D, T}, Space{D, T}}[]
     function add_interior!(p)
         if moving
-            φ, _, _, pc = _probe(geom.shape, p)
+            φ, n, _, pc = _probe(geom.shape, p)
             if pc !== nothing && φ > -h_snap
-                push!(ghost_candidates, _push_out(geom, p, h_snap, wrap))
+                if φ <= zero(T)                       # inside: onto the first layer, h/2 from the piece
+                    push!(snapped, (wrap(p - (h_snap + φ) * n), p))
+                else
+                    push!(ghost_candidates, _push_out(geom, p, h_snap, wrap))
+                end
                 return nothing
             end
             g = φ > -h_snap ? _corner_ghost(geom, posed0, p, h_snap, wrap) : nothing
@@ -427,6 +433,7 @@ function get_points(
         end
     end
     
+    isempty(snapped) || _accept_snapped!(inner_points, ghost_candidates, snapped, geom, posed0, h_snap, wrap)
     _snap_near_wall!(inner_points, ghost_candidates, near_wall, geom, h_snap, wrap)
     # (the region must end inside the box on the non-periodic axes, see `_check_closed_box`)
     for p in inner_points, d in 1:D
@@ -589,6 +596,47 @@ function _snap_near_wall!(inner, ghosts, near, geom::GeometricDomain{GEO, D, T},
             push!(get!(taken, wrapkey(k), Space{D, T}[]), s)
         else
             push!(ghosts, wrap(pos + (h_snap - φ) * n))
+        end
+    end
+    return nothing
+end
+
+# The first layer next to a moving piece: interior points that `get_points` found within `h_snap` = h/2 of the piece
+# (`snapped`: pairs of the point moved along the wall normal to h/2 inside, and the point itself) become interior
+# particles at h/2 from the piece, unless that lands closer than 0.45 h to another interior particle (or outside the
+# region, or within h/2 of another piece): then the point becomes a ghost h/2 outside, the rule up to 0.10. The gap
+# between the piece and its first interior row was h/2 to 3h/2 with that rule alone: `MLSVolumes(2)` gave a row behind
+# it no volume (25 particles next to a jittered L at n = 40), and the load fit at a body extrapolated (the load of a
+# pressure gradient on an L, n = 20 jittered: 4e-2 relative error, 3e-15 with the layer). A lattice point within h/2
+# of a piece is never inserted by the sweep, so the layer is a cloud the sweep accepts as it is.
+function _accept_snapped!(inner, ghosts, snapped, geom::GeometricDomain{GEO, D, T}, posed, h_snap::T, wrap) where {GEO, D, T}
+    clash = T(0.9) * h_snap
+    near  = 2h_snap + clash                            # interior particles farther from every piece cannot clash
+    L  = geom.maxs - geom.mins
+    nc = ntuple(d -> geom.is_periodic[d] ? max(1, floor(Int, L[d] / clash)) : 0, Val(D))
+    w  = ntuple(d -> geom.is_periodic[d] ? L[d] / nc[d] : clash, Val(D))
+    key(p) = ntuple(d -> floor(Int, (p[d] - geom.mins[d]) / w[d]), Val(D))
+    wrapkey(k) = ntuple(d -> geom.is_periodic[d] ? mod(k[d], nc[d]) : k[d], Val(D))
+    mindist2(a, b) = sum(ntuple(Val(D)) do d
+        δ = a[d] - b[d]
+        geom.is_periodic[d] && (δ -= L[d] * round(δ / L[d]))
+        δ^2
+    end)
+    taken = Dict{NTuple{D, Int}, Vector{Space{D, T}}}()
+    for p in inner
+        any(pc -> abs(signed_distance(pc, p)) < near, posed) && push!(get!(taken, wrapkey(key(p)), Space{D, T}[]), p)
+    end
+    for (q, p) in snapped
+        k = key(q)
+        ok = _is_interior(geom, q, zero(T)) && all(pc -> abs(signed_distance(pc, q)) >= h_snap * (1 - T(1e-6)), posed) &&
+             !any(Iterators.product(ntuple(_ -> -1:1, Val(D))...)) do off
+                 any(r -> mindist2(r, q) < clash^2, get(taken, wrapkey(ntuple(d -> k[d] + off[d], Val(D))), ()))
+             end
+        if ok
+            push!(inner, q)
+            push!(get!(taken, wrapkey(k), Space{D, T}[]), q)
+        else
+            push!(ghosts, _push_out(geom, p, h_snap, wrap))
         end
     end
     return nothing

@@ -290,6 +290,51 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     return (inserted = n_inserted, removed = n_removed, mass_residual = interior_mass(pg) - mass0)
 end
 
+# The initial cloud by the sweep's own rules. `get_points` lays the lattice out next to the moving pieces (points within
+# half a spacing of a piece become its ghosts); what the jitter or a corner leaves that the sweep would change is
+# settled here, at grid construction, with the sweep's own tests (`_covered_particles`, `_uncovered_points`,
+# `_add_static_ghosts!`, the defaults of `sweep_boundaries!`): covered particles are removed, empty lattice points
+# within reach of a piece become interior particles, static ghosts are added where the band lacks them. There are no
+# states yet, so nothing is remapped (the volumes are estimated afterwards). A sweep of the grid at the pieces' poses
+# at `t = 0` is then a no-op (before, the first sweep of a body at rest inserted the particles a jittered cloud left
+# out). Returns the number of particles changed; the grid is reordered and searched again if any.
+function _settle_initial_cloud!(pg::ParticleGrid{D, M, T}; clearance::Real = 0.25, min_gap::Real = 0.5) where {D, M, T}
+    geom = pg.geometry
+    (geom.shape !== nothing && has_moving_pieces(geom) && pg.meta.N > 0) || return 0
+    t       = pg.meta.boundary_time
+    dx, R   = minimum(pg.meta.dx), pg.meta.R
+    cd      = pg.domain
+    clear, gap = T(clearance) * dx, T(min_gap) * dx
+    shape_t = at_time(geom.shape, t)
+    posed   = map(pc -> at_time(pc, t), geom.pieces)
+    boxes   = map(posed) do pc
+        lo, hi = bounding_box(pc)
+        (max.(lo .- (R + 2dx), cd.canvas_mins), min.(hi .+ (R + 2dx), cd.canvas_maxs))
+    end
+    inbox(x) = any(b -> all(b[1] .<= x .<= b[2]), boxes)
+    sts = _state_list(pg, ())
+    n_changed = 0
+    for _ in 1:8
+        cand = _covered_particles(pg, geom, shape_t, posed, t, inbox, clear)
+        pts  = _uncovered_points(pg, geom, shape_t, posed, boxes, gap, R + 2dx, t)
+        pts  = pts[_spaced(pg, pts, gap)]                  # (a point reached from two boxes or across a seam: once)
+        (isempty(cand) && isempty(pts)) && break
+        mask = pg.shared.bit_buffer
+        fill!(view(mask, 1:pg.meta.N), false)
+        foreach(i -> mask[i] = true, cand)
+        _apply_topology!(pg, mask, pts, [zeros(State{M, T}, length(pts)) for _ in sts], fill(prod(pg.meta.dx), length(pts)), 0;
+                         states = sts)
+        pg.neighbor(pg)
+        n_changed += length(cand) + length(pts)
+    end
+    n_changed += _add_static_ghosts!(pg, geom, shape_t, t, boxes, gap, 0, sts)
+    if n_changed > 0
+        pg.reorder(pg)
+        pg.neighbor(pg)
+    end
+    return n_changed
+end
+
 # The pieces are evaluated without periodic images (the cell lists wrap, the shapes do not): a piece whose box
 # reaches across a periodic end would lose its wrapped part (the region grew to the whole channel while the
 # piece's ghosts stayed, and interior particles overlapped them). Refused instead of a silently wrong region.
