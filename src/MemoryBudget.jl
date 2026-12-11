@@ -84,8 +84,8 @@ function _prepare_budget!(ts::BlockTimeStepper, pg)
         # (the ghost list of a tag with ghost fits: at most one entry per particle, see `_tag_list!`)
         (bc isa MirrorBC || bc isa ExtrapolationBC) && _tag_list!(ts, pg, tag)
         # (the group of walls with the same condition, see `_block_apply_bcs!`)
-        if _is_block_wall(bc, ts.pde) && !has_moving_pieces(pg.geometry)
-            group = Tuple(sort!([tg for (tg, b) in pg.geometry.bc_map if b === bc]))
+        if _is_block_wall(bc, ts.pde)
+            group = _wall_group(pg.geometry, tag, bc)
             length(group) > 1 && _tag_list!(ts, pg, group)
         end
         # (an operator that takes the wall-point states fills the second scratch: made here so that it is priced)
@@ -157,6 +157,11 @@ position buffers of a time stepper count when the grid has a mover. The estimate
 that are created lazily, so it can allocate, for example when it builds the tag lists and wall
 parameter buffers of a fresh block stepper. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots)`.
+
+The estimate is what the buffers occupy after [`reserve!`](@ref) (exactly the reserved capacities). Without a
+reservation a buffer that grew holds up to 25 % more (the headroom of `ensure_capacity!`): an unreserved block run
+occupies about 1.25 times `bytes` (measured: 1.25 for a 3-D cube with 4096 components and a 2-D mixture with 3600; on a device
+also the pool's cache and the context, which no estimate prices). Size a run that is to fill a device with a reservation.
 """
 function memory_estimate(pg::ParticleGrid, objs...; particles::Int = pg.meta.N, slots::Int = _slots_needed(pg))
     foreach(o -> _prepare_budget!(o, pg), objs)

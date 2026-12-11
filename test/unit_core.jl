@@ -899,6 +899,9 @@ HyperCloudCore.wall_traction(::_PressureFluid, m::SVector{1, Float64}, wall) = m
         @test_throws ArgumentError body_surface(HalfSpace((1.0,), (1.0,)), 0.05)
         hs = body_surface(HalfSpace((1.0,), (1.0,)), 0.05; mins = (0.0,), maxs = (2.0,))
         @test only(hs.points)[1] ≈ 1.0 && only(hs.normals)[1] == 1.0
+        # the lattice loop is inferred: the distances and the facets allocate, not every lattice point (`free_body` samples
+        # 2 million of them; 1.5 GiB and 2.7 s when the loop was not inferred)
+        @test @allocated(body_surface(L, 1 / 400)) < 2^20
     end
 
     @testset "free_body: mass, centre and inertia of a homogeneous body" begin

@@ -1008,6 +1008,14 @@ end
 # The operator of a wall condition in the form for the stepper's kernels (`_kernel_op`; the parameters of its reduction
 # are those of this form)
 _kop(ts::BlockTimeStepper, bc::MirrorBC) = _kernel_op(typeof(parent(ts.ghost_scratch)).name.wrapper, bc.op)
+# The walls that run in one pass with `tag` (`_parts_apply_bcs!`): the tags of the same condition object; a tag of a
+# moving piece runs alone (its ghosts move with the piece, and a pass has one motion), the static ones stay one group
+# next to moving pieces too (a cavity with a free body: its walls in one pass, not one per side; with the wall
+# reduction's fixed cost per launch on a device, 20 instead of 12 reductions per step of the He–Ar lid cavity)
+function _wall_group(geom, tag::Int, bc)
+    _piece_of_tag(geom, tag) == 0 || return (tag,)
+    return Tuple(sort!([tg for (tg, b) in geom.bc_map if b === bc && _piece_of_tag(geom, tg) == 0]))
+end
 # Whether a condition runs in the pipeline's wall passes (a `MirrorBC` whose operator reduces over the blocks)
 _is_block_wall(bc, eq) = bc isa MirrorBC && bc.op !== nothing && wall_reduction_type(bc.op, eq) !== nothing
 
@@ -1266,7 +1274,6 @@ end
 function _parts_apply_bcs!(ex, parts, eq, i::Int, t)
     pg1    = first(parts).pg
     N      = pg1.meta.N
-    moving = has_moving_pieces(pg1.geometry)
     done   = Int[]
     for (tag, bc) in pg1.geometry.bc_map
         tag in done && continue
@@ -1274,9 +1281,8 @@ function _parts_apply_bcs!(ex, parts, eq, i::Int, t)
             # the walls of the same condition object at once (the orifice's four walls are one `diffuse_wall`): one pass
             # over all their ghosts, whose reduction is a long loop per ghost (all blocks) that a few hundred ghosts of one
             # tag spread over a few warps only. A ghost's fit reads interior particles only and its reduction its own
-            # mirrored states, so the order of the tags does not matter: bit-identical. (Moving pieces: per tag, the motion
-            # of the ghosts is the piece's.)
-            group = moving ? (tag,) : Tuple(sort!([tg for (tg, b) in pg1.geometry.bc_map if b === bc]))
+            # mirrored states, so the order of the tags does not matter: bit-identical.
+            group = _wall_group(pg1.geometry, tag, bc)
             append!(done, group)
             _parts_mirror!(ex, parts, bc, length(group) == 1 ? tag : group, eq, i, t, N)
         else
