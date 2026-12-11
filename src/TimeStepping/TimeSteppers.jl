@@ -155,6 +155,8 @@ struct StageBuffers{D, M, T, G <: DivergenceInterpolator, MO <: MOOD, VE <: Unio
     work::WORK
     num_stages::Int
     rho_n_state::Bool    # `rho_n` holds no array of its own: the part's state at the step (the low-storage plan, see `_storage_plan`)
+    stiff_final::Bool    # the final combination from `acc` (the last stage before its solve) and `K_I[s]`, see `_storage_plan`
+    acc::GS              # the last stage's predictor before its implicit solve (`stiff_final`; never sized otherwise)
 end
 function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, tableau::IMEXButcherTableau{T};
                       full_search_per_stage::Bool = false,
@@ -183,6 +185,8 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     stage_buf = (k, i) -> (plan === nothing || plan[k][i] == 0) ? states() : slots[plan[k][i]]
     Ys, KEs, KIs = ntuple(i -> stage_buf(:Y, i), s), ntuple(i -> stage_buf(:E, i), s), ntuple(i -> stage_buf(:I, i), s)
     cand = plan === nothing ? states() : slots[plan.cand]
+    stiff = plan !== nothing && plan.stiff
+    acc  = stiff ? slots[plan.acc] : states()
     return StageBuffers{D, M, T, G, typeof(mood), VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
         div_interp, mood, bt, full_search_per_stage, volume_estimator, ratio,
         states(), cand, states(),
@@ -191,7 +195,7 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
         ntuple(_ -> positions(), s), ntuple(_ -> positions(), s),
         volumes(), volumes(),
         ntuple(_ -> volumes(), s), ntuple(_ -> volumes(), s),
-        ib, work, s, low_storage)
+        ib, work, s, low_storage, stiff, acc)
 end
 
 # The storage plan of the stage arrays (`low_storage`): which of `Y_i`, `K_E[i]`, `K_I[i]` and the final combination share a
@@ -209,19 +213,25 @@ end
 # - `Y_i` is read by the right-hand side of its stage (if that is used), and with MOOD through checkpoint `i + 1` (the
 #   reference of a substep, the recomputation of `K_E[i]`, the regathered gradients); with MOOD `K_E[i]` lives through
 #   checkpoint `i + 1` too, the `K_I` through the final checkpoint (the implicit parts of the checks, the substeps).
-# ARS222 without MOOD: `Y_1, Y_2, Y_3` and the final combination in one buffer, `K_E[1]`, `K_E[2]`, `K_I[2]`, `K_I[3]`
-# in one each: 5 buffers instead of 9. Returns `(; Y, E, I, cand, slots)`, the buffer of every array (0: none).
+# - A stiffly accurate tableau (`_stiff_final`) without MOOD keeps the last stage's predictor in `acc` (the stage solves
+#   a copy of it), and its final combination reads `acc` and `K_I[s]` only.
+# ARS222 without MOOD: `Y_1`, `Y_2`, `acc`; `K_E[1]`, `Y_3`; `K_I[2]`, `K_I[3]`; `K_E[2]` and the final combination: 4
+# buffers instead of 9. Returns `(; Y, E, I, cand, acc, stiff, slots)`, the buffer of every array (0: none).
 function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Bool)
-    F(i) = 2i - 1
-    R(i) = 2i
-    fin, stop = 2s + 1, 2s + 2
+    stiff = !mood && _stiff_final(bt, s)
+    # (three events per stage: the predictor, the rest of the form (a stiff final's last stage: its solve on a copy of the
+    # predictor), the right-hand side)
+    P(i) = 3i - 2
+    F(i) = (stiff && i == s) ? 3i - 1 : 3i - 2
+    R(i) = 3i
+    fin, stop = 3s + 1, 3s + 2
     used_E(i) = substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)
     used_I(i) = abs(bt.a[i, i]) > 1e-14 || substeps || _column_used(bt.a, bt.b, i, i)
     # the last event that reads column `j` of a part of the tableau (the predictors of the later stages, the final)
     function last_read(A, b, j)
-        e = iszero(b[j]) ? 0 : fin
+        e = (iszero(b[j]) || (stiff && j < s)) ? 0 : fin       # (a stiff final reads the stages before the last through `acc`)
         for k in (j + 1):s
-            iszero(A[k, j]) || (e = max(e, F(k)))
+            iszero(A[k, j]) || (e = max(e, P(k)))
         end
         return e
     end
@@ -232,6 +242,7 @@ function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Boo
         used_E(i) && push!(iv, (R(i), max(R(i), last_read(bt.a_t, bt.b_t, i), mood ? next : 0), :E, i))
         used_I(i) && push!(iv, (F(i), max(F(i), last_read(bt.a, bt.b, i), mood ? fin : 0), :I, i))
     end
+    stiff && push!(iv, (P(s), fin, :acc, 0))
     push!(iv, (fin, stop, :cand, 0))
     sort!(iv; by = x -> (x[1], x[2]))
     ends = Int[]
@@ -243,8 +254,14 @@ function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Boo
     end
     get0(k, i) = get(slot, (k, i), 0)
     return (; Y = ntuple(i -> get0(:Y, i), s), E = ntuple(i -> get0(:E, i), s), I = ntuple(i -> get0(:I, i), s),
-            cand = slot[(:cand, 0)], slots = length(ends))
+            cand = slot[(:cand, 0)], acc = get0(:acc, 0), stiff, slots = length(ends))
 end
+# A stiffly accurate tableau whose final combination is its last stage after the solve: `b_t` the last row of `a_t` (whose
+# diagonal is zero), `b` the last row of `a`. The final combination is then `Y_s* + Δt b_s K_I[s]` with the last stage's
+# predictor `Y_s*` (the same terms in the same order as the full sum, `_stage_sum`: bit for bit), and the right-hand sides of
+# the earlier stages die with the last stage's predictor (ARS222, IMEX Euler).
+_stiff_final(bt::IMEXButcherTableau, s::Int) =
+    s >= 2 && all(j -> bt.b_t[j] == bt.a_t[s, j], 1:s) && all(j -> bt.b[j] == bt.a[s, j], 1:s)
 
 # =========================================================================
 # THE TIME STEPPER
@@ -364,7 +381,7 @@ const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M,
 # (with the storage plan the arrays that share a buffer give it once, and `rho_n` is the part's state: no buffer)
 _state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
     _distinct((), ((sb.rho_n_state ? () : (sb.rho_n,))..., sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_used(sb, i), sb.K_E_stages)...,
-               _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)...))
+               _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)..., (sb.stiff_final ? (sb.acc,) : ())...))
 _distinct(acc::Tuple, ::Tuple{}) = acc
 _distinct(acc::Tuple, t::Tuple) = _distinct(any(x -> x === first(t), acc) ? acc : (acc..., first(t)), Base.tail(t))
 _written(f::F, bufs::Tuple) where {F} = Tuple(bufs[i] for i in eachindex(bufs) if f(i))
@@ -740,6 +757,18 @@ function _part_predictor!(pt::_StepPart, i::Int, dt, mask = nothing)
     sb, pg   = _part_stages(pt), pt.pg
     s        = sb.num_stages
     is_final = i > s
+    if sb.stiff_final && i >= s
+        i > s && return _part_stiff_final!(pt, dt)
+        _part_launch_predictor!(pt, sb.acc, i, dt, mask)                        # (the last stage's predictor, kept)
+        copyto!(parent(_stage_array(sb, s)), 1, parent(sb.acc), 1, _num_local(pt.ts) * pg.meta.N)   # (the stage solves a copy)
+        return nothing
+    end
+    return _part_launch_predictor!(pt, _stage_array(sb, i), i, dt, mask)
+end
+function _part_launch_predictor!(pt::_StepPart, target, i::Int, dt, mask)
+    sb, pg   = _part_stages(pt), pt.pg
+    s        = sb.num_stages
+    is_final = i > s
     moving   = _is_moving(pg)
     x_target = is_final ? sb.x_cand : sb.X_stages[i]
     v_target = is_final ? sb.v_cand : sb.V_stages[i]
@@ -749,11 +778,57 @@ function _part_predictor!(pt::_StepPart, i::Int, dt, mask = nothing)
     # (boundary particles keep the state of the step start, `rho_n`: the stepper's copy, not the grid's state, so that the
     # stage can be formed for any state array)
     _part_launch(_stage_predictor!, pt,
-        (per(_stage_array(sb, i)), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, _written_rhs(sb, Val(:E))),
+        (per(target), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, _written_rhs(sb, Val(:E))),
          map(per, _written_rhs(sb, Val(:I), _has_implicit(pt.ts))),
          (sb.K_X_stages, sb.K_V_stages, sb.V_stages), per(sb.rho_n), pg.core.is_boundary, coef, dt, moving, _content_form(pt.ts, pg),
          zero(dt), _zero_space(sb), mask))
     return nothing
+end
+
+# The final combination of a stiffly accurate tableau (`stiff_final`): `Y_s* + Δt b_s K_I[s]` from the last stage's predictor
+# (`acc`), the term the full predictor adds last (`_stage_sum`, a zero coefficient adds nothing); the positions and volumes
+# of a moving grid as the full predictor sums them (they have buffers of their own). Not in the content form (never on
+# blocks, see `_content_form`; the low-storage plan is the block stepper's).
+function _part_stiff_final!(pt::_StepPart, dt)
+    sb, pg = _part_stages(pt), pt.pg
+    s      = sb.num_stages
+    _content_form(pt.ts, pg) && throw(ArgumentError("the stiff final combination does not take the content form"))
+    c = _has_implicit(pt.ts) ? sb.tableau.b[s] : zero(sb.tableau.b[s])
+    coef = first(_stage_coefficients(sb.tableau, s + 1, s, true, Val(length(sb.K_E_stages))))
+    per = x -> _per(pt, x)
+    _part_launch(_stiff_final_body!, pt,
+        (per(sb.rho_cand), per(sb.acc), per(_written_rhs(sb, Val(:I), _has_implicit(pt.ts))[s]), per(sb.rho_n), pg.core.is_boundary,
+         (sb.x_cand, sb.v_cand, sb.x_n, sb.v_n), (sb.K_X_stages, sb.K_V_stages), coef, _is_moving(pg), dt, dt * c, c))
+    return nothing
+end
+@inline function _stiff_final_body!(p, target, acc, K_I, rhos, is_boundary, xv, KXV, coef, moving, dt, dtc, c)
+    @inbounds begin
+        x_cand, v_cand, x_n, v_n = xv
+        if is_boundary[p]
+            target[p] = rhos[p]
+            moving && (x_cand[p] = x_n[p]; v_cand[p] = v_n[p])
+            return nothing
+        end
+        Y = acc[p]
+        c != zero(c) && (Y += dtc * K_I[p])
+        target[p] = Y
+        if moving
+            X, V = _position_sum(x_n[p], v_n[p], p, coef, KXV[1], KXV[2], dt)
+            x_cand[p] = X
+            v_cand[p] = V
+        end
+    end
+    return nothing
+end
+# The positions and volumes of `_stage_sum` (a moving grid, not in the content form)
+@inline _position_sum(X, V, p, ::Tuple{}, K_X, K_V, dt) = (X, V)
+@inline function _position_sum(X, V, p, ats::Tuple, K_X, K_V, dt)
+    a_t = first(ats)
+    if a_t != zero(a_t)
+        X += (dt * a_t) * (@inbounds first(K_X)[p])
+        V += (dt * a_t) * (@inbounds first(K_V)[p])
+    end
+    return _position_sum(X, V, p, Base.tail(ats), _tail(K_X), _tail(K_V), dt)
 end
 
 # Kernel bodies of the stage assembly (see Backend.jl).
