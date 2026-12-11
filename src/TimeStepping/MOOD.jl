@@ -66,24 +66,61 @@ end
 @inline function _nb_min_order(pg, idx)
     orders = pg.core.particle_orders
     nb_idx = pg.neighbor.indices
-    o = orders[idx]
+    o = @inbounds orders[idx]
     @inbounds for k in pg.neighbor.ranges[idx]
         o = min(o, orders[nb_idx[k]])
     end
     return o
 end
 
+# (`@inbounds` inside: an `@inbounds` of the caller does not reach an inlined callee, and the flux kernel of a 2-D block
+# carried 17 bounds checks from these lookups)
 @inline _get_interface_orders(::MOODStrategy, pg, i, j) =
-    (pg.core.particle_orders[i], pg.core.particle_orders[j])          # EPD0, StrictEPD0, NoStrategy
+    @inbounds (pg.core.particle_orders[i], pg.core.particle_orders[j])          # EPD0, StrictEPD0, NoStrategy
 
 @inline function _get_interface_orders(::EPD1, pg, i, j)
-    o = min(pg.core.particle_orders[i], pg.core.particle_orders[j])
+    o = @inbounds min(pg.core.particle_orders[i], pg.core.particle_orders[j])
     return (o, o)
 end
 
 @inline function _get_interface_orders(::EPD2, pg, i, j)
     o = min(_nb_min_order(pg, i), _nb_min_order(pg, j))
     return (o, o)
+end
+
+# The interface orders of the pairs of one particle in a flux loop: what the strategy needs of the particle itself, once
+# per particle (`_interface_side`), then the orders of each pair from it (`_pair_orders`; the same values as
+# `_get_interface_orders`). EPD2 took the neighbourhood minimum of both particles at every pair: two passes over a
+# neighbour list per pair, of which the particle's own was the same for all its pairs.
+@inline _interface_side(::MOODStrategy, pg, i) = nothing
+@inline _interface_side(::EPD2, pg, i) = _nb_min_order(pg, i)
+@inline _pair_orders(s::MOODStrategy, pg, side_i, i, j) = _get_interface_orders(s, pg, i, j)
+@inline _pair_orders(::EPD2, pg, side_i::Int, i, j) = (o = min(side_i, _nb_min_order(pg, j)); (o, o))
+
+# EPD2 in a flux pass: the neighbourhood minimum of every particle's order from a table made once per pass (after the
+# pre-pass, which may lower orders of starved stencils), so that a pair reads two entries instead of walking both neighbour
+# lists (a quarter of the cost of a 2-D BGK flux pass and more in 3-D, 80 neighbours). The same orders. `_flux_strategy`
+# makes the table (`work.levels`) and gives the strategy the flux kernels get.
+struct _EPD2Levels{V <: AbstractVector{Int}} <: MOODStrategy
+    levels::V
+end
+Adapt.adapt_structure(to, s::_EPD2Levels) = _EPD2Levels(adapt(to, s.levels))
+@inline function _get_interface_orders(s::_EPD2Levels, pg, i, j)
+    o = @inbounds min(s.levels[i], s.levels[j])
+    return (o, o)
+end
+@inline _interface_side(s::_EPD2Levels, pg, i) = @inbounds s.levels[i]
+@inline _pair_orders(s::_EPD2Levels, pg, side_i::Int, i, j) = (o = min(side_i, (@inbounds s.levels[j])); (o, o))
+_flux_strategy(s::MOODStrategy, work, pg) = s
+function _flux_strategy(::EPD2, work, pg)
+    N = pg.meta.N
+    ensure_capacity!(work.levels, N)
+    foreach_particle(_levels_body!, get_backend(), N, (work.levels, pg))
+    return _EPD2Levels(parent(work.levels))
+end
+@inline function _levels_body!(i, levels, pg)
+    @inbounds levels[i] = _nb_min_order(pg, i)
+    return nothing
 end
 
 # (the level of a particle for the diagnostics of the lowered edges, see MOODDiagnostics.jl)

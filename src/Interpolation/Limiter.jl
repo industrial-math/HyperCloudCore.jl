@@ -107,31 +107,34 @@ end
     return u_max, u_min
 end
 
-# Tighten the bounding coefficient of every equation with one reconstructed interface increment. Increments at
-# round-off level of `u_i` and of the bound they point to are left alone: relative to that scale rather than
-# absolute, so a profile of height 1e-13 is limited like one of height 1. The bound the increment points to, not the
-# whole local range: at a near-vacuum minimum next to O(1) data (`u_i ≈ u_min ≈ 0`, `u_max = 1`) a range-relative
-# cut-off let round-off-level slopes take Float32 interface values below zero.
-@inline function _update_phi(strategy, phi::State{M, T}, delta_recon::State{M, T}, f_i::State{M, T},
-                             u_max::State{M, T}, u_min::State{M, T}) where {M, T}
-    return State{M, T}(ntuple(Val(M)) do m
-        @inline
-        recon_m = delta_recon[m]
-        bound   = recon_m > zero(T) ? u_max[m] : u_min[m]
-        tol_m   = 16 * eps(T) * max(abs(f_i[m]), abs(bound))
-        if abs(recon_m) > tol_m
-            r = (bound - f_i[m]) / recon_m
-            min(phi[m], limiter_phi(strategy, r))
-        else
-            phi[m]
-        end
-    end)
+# The bounding coefficient of one equation from the increment `recon` towards `bound` (`u_max` for a positive, `u_min`
+# for a negative increment). Increments at round-off level of `u_i` and of the bound they point to are left alone:
+# relative to that scale rather than absolute, so a profile of height 1e-13 is limited like one of height 1. The bound
+# the increment points to, not the whole local range: at a near-vacuum minimum next to O(1) data (`u_i ≈ u_min ≈ 0`,
+# `u_max = 1`) a range-relative cut-off let round-off-level slopes take Float32 interface values below zero.
+@inline function _side_phi(strategy, phi::T, recon::T, f::T, bound::T) where {T}
+    tol = 16 * eps(T) * max(abs(f), abs(bound))
+    return abs(recon) > tol ? min(phi, limiter_phi(strategy, (bound - f) / recon)) : phi
 end
 
-# Bounding coefficient per equation over all interfaces of the neighbourhood.
+# The bounding coefficient of every equation tightened with one reconstructed interface increment (the bound it points to)
+@inline _update_phi(strategy, phi::State{M, T}, delta_recon::State{M, T}, f_i::State{M, T}, u_max::State{M, T},
+                    u_min::State{M, T}) where {M, T} =
+    State{M, T}(ntuple(@inline(m -> _side_phi(strategy, phi[m], delta_recon[m], f_i[m], delta_recon[m] > zero(T) ? u_max[m] : u_min[m])),
+                       Val(M)))
+
+# Bounding coefficient per equation over all interfaces of the neighbourhood: `min_j φ(r_j)` with
+# `r_j = (bound − u_i) / δ_j` over the reconstructed increments `δ_j` of the interfaces, capped at 1. Every increment
+# towards the same bound has the same numerator, so the smallest ratio is that of the largest increment, and `φ` grows
+# with `r` up to `φ(2) = 1` (Barth–Jespersen: `min(1, r)`; Venkatakrishnan: `(r² + 2r)/(r² + r + 2)` grows up to
+# `r = 2 + 2√2` and stays ≥ 1 beyond 2): the minimum is `φ` of the largest increment of either sign, which pays two
+# divisions per equation and particle instead of three per equation and interface (the divisions of the ratio and of
+# Venkatakrishnan's `φ` were most of the pre-pass: 91 % of it on a 2-D BGK wave). An increment below the round-off
+# threshold of its bound is skipped as before: a larger one of the same sign passes it whenever any does.
 @inline function _bounding_phi(strategy, raw_grad::SVector{B_LEN, State{M, T}}, nb_slice, f_i::State{M, T},
                                u_max::State{M, T}, u_min::State{M, T}, distVec, ::Val{DEGREE}) where {B_LEN, M, T, DEGREE}
-    phi = ones(State{M, T})
+    d_hi = zero(State{M, T})
+    d_lo = zero(State{M, T})
     @inbounds for global_idx in nb_slice
         p_interface = build_basis(Val(DEGREE), T(0.5) * distVec[global_idx])
 
@@ -140,10 +143,16 @@ end
             delta_recon += raw_grad[k] * p_interface[k]
         end
 
-        phi = _update_phi(strategy, phi, delta_recon, f_i, u_max, u_min)
+        d_hi = max.(d_hi, delta_recon)
+        d_lo = min.(d_lo, delta_recon)
     end
-    return phi
+    return _bounding_phi_sides(strategy, d_hi, d_lo, f_i, u_max, u_min)
 end
+# (a function of its own: the closure over the reassigned `d_hi`, `d_lo` boxed them)
+@inline _bounding_phi_sides(strategy, d_hi::State{M, T}, d_lo::State{M, T}, f_i::State{M, T}, u_max::State{M, T},
+                            u_min::State{M, T}) where {M, T} =
+    State{M, T}(ntuple(@inline(m -> _side_phi(strategy, _side_phi(strategy, one(T), d_hi[m], f_i[m], u_max[m]), d_lo[m], f_i[m], u_min[m])),
+                       Val(M)))
 
 """
     _limit_slopes(strategy, raw_grad, nb_slice, f_i, f_neighbors, pg, distVec, ::Val{DEGREE})
