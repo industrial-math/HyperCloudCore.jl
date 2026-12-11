@@ -143,6 +143,15 @@ function foreach_particle(body::F, ::ThreadsBackend, N::Int, args::Tuple) where 
     return nothing
 end
 
+# The synchronisation after a launch on a device. A task that runs one part of a state split over devices
+# (`_foreach_part`, BlockDevices.jl) defers it: its launches are ordered on the task's stream, host reads of device
+# arrays (copies, reductions) wait for that stream, and the task synchronises its device once before it ends. With two
+# devices a wait after every launch returned 0.3–1.6 ms after the kernel had ended (0.15 ms with one device): on two
+# B200 (orifice 330×220) 0.15 s of a 0.50 s step. The KernelAbstractions CPU backend always synchronises (its kernels
+# write host arrays).
+const _DEFERRED_SYNC = Base.ScopedValues.ScopedValue(false)
+@inline _sync_launch(b::KABackend) = ((_DEFERRED_SYNC[] && !(b.backend isa KA.CPU)) || KA.synchronize(b.backend); nothing)
+
 @kernel function _foreach_kernel(body, args)
     i = @index(Global, Linear)
     body(i, args...)
@@ -166,7 +175,7 @@ function foreach_particle(body::F, b::KABackend, N::Int, args::Tuple) where {F}
             _foreach_kernel(b.backend)(body, kargs; ndrange = N)
         end
     end
-    KA.synchronize(b.backend)
+    _sync_launch(b)
     return nothing
 end
 
@@ -237,7 +246,7 @@ function foreach_pairs(body::F, b::KABackend, N::Int, nc::Int, args::Tuple; slot
             _pairs_kernel(b.backend)(body, kargs; ndrange = (N, nc))
         end
     end
-    KA.synchronize(b.backend)
+    _sync_launch(b)
     return nothing
 end
 
