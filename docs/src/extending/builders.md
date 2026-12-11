@@ -71,6 +71,16 @@ The `context::Dict{Symbol, Any}` carries everything that is already built:
 
 [`build_particle_grid`](@ref) calls [`build_weights`](@ref), [`build_mover`](@ref) and [`build_volume_estimator`](@ref) itself, and [`build_domain`](@ref) resolves the boundary conditions with [`parse_bc`](@ref). The per-builder keys are listed in the docstrings below.
 
+Put a pre-built domain in `:Grid_domain`. For compatibility the domain builder uses the first domain
+object in dictionary iteration order and warns if it comes from another key or if several keys hold
+domain objects. Each set of domain keys warns once.
+
+For `:spherical`, give exactly one finite minimum and maximum per spatial dimension, with positive
+finite extents. In 1-D, scalar bounds are also accepted. Built-in limiters that use `:Limiter_mode`
+accept `:hard` and `:soft`. `:Limiter_name => :none` ignores the mode. Built-in grid movers can share
+configuration keys. `:scaled_lagrangian` reads `:Grid_mover_alpha` and `:sinusoidal` reads
+`:Grid_mover_amplitude`. Custom `Val` builder methods can read their own options.
+
 ## Parameter conversion
 
 Configuration values arrive as plain numbers, tuples or vectors. The `param2*` helpers turn them into the static

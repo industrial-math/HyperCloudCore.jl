@@ -148,13 +148,14 @@ end
     memory_estimate(pg::ParticleGrid, objs...; particles = pg.meta.N, slots = _slots_needed(pg)) -> NamedTuple
 
 Bytes the growable buffers of the grid `pg` and of the time stepper and interpolators `objs` take for
-`particles` particles and `slots` neighbour slots, from the element types of the buffers (nothing is
-allocated):
+`particles` particles and `slots` neighbour slots, from the element types of the buffers:
 
     bytes = particles * per_particle + slots * per_slot + fixed
 
 `fixed` includes the cell list of the bins and the block stepper's per-block scratch. The moving-grid
-position buffers of a time stepper count when the grid has a mover. Returns
+position buffers of a time stepper count when the grid has a mover. The estimate prepares buffers
+that are created lazily, so it can allocate, for example when it builds the tag lists and wall
+parameter buffers of a fresh block stepper. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots)`.
 
 The estimate is what the buffers occupy after [`reserve!`](@ref) (exactly the reserved capacities). Without a

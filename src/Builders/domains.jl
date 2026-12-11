@@ -55,7 +55,8 @@ end
 
 - `:rectangular`: [`get_rectangular_domain`](@ref) on the box `:mins`, `:maxs`;
 - `:spherical`: [`get_spherical_domain`](@ref) with the midpoint of the box as centre and half its first
-  extent as radius (needs `context[:D]`);
+  extent as radius. Both bounds need exactly `context[:D]` finite real coordinates, with each maximum
+  strictly above its minimum. In 1-D, a bound can be a scalar;
 - `:shape`: the [`AbstractShape`](@ref) in `:shape` (an instance, or a string of Julia code that evaluates to
   one, in which `T` is the run's float type: `"Ball((T(0), T(0)), T(0.5))"` works for Float32 and Float64), with
   `:mins`/`:maxs` where the shape is unbounded (optional otherwise; several statements separated by `;` work, and
@@ -63,15 +64,27 @@ end
   `Moving` piece is a function, which the hash of an instance does not see.
 
 All read `:periodic` (`Bool` or `NTuple{D, Bool}`, default `false`) and the boundary conditions
-(`:bc`, see [`parse_bc`](@ref)). A [`GeometricDomain`](@ref) among the values of `domain_conf` is returned
-as it is, so a pre-built domain can be passed through the configuration.
+(`:bc`, see [`parse_bc`](@ref)). Pass a pre-built [`GeometricDomain`](@ref) as `:domain`. For compatibility,
+the first `GeometricDomain` in dictionary iteration order takes precedence over a selector. A warning
+identifies the selected key when it is outside `:Grid_domain` or when several keys hold a domain.
+The warning is limited to one per set of domain keys.
 """
 function build_domain end
 
 function build_domain(domain_conf::Dict, context::Dict)
 
-    for (_,val) in domain_conf
-        if val isa GeometricDomain; return val end
+    domain_keys = [key for (key, val) in domain_conf if val isa GeometricDomain]
+    if !isempty(domain_keys)
+        key = first(domain_keys)
+        if length(domain_keys) > 1
+            names = join((repr(Symbol("Grid_", k)) for k in domain_keys), ", ")
+            id = (:hypercloud_grid_domain, Tuple(sort(domain_keys; by = string)))
+            @warn "Multiple Grid keys hold a GeometricDomain ($names). Using $(repr(Symbol("Grid_", key)))." maxlog=1 _id=id
+        elseif key !== :domain
+            id = (:hypercloud_grid_domain, (key,))
+            @warn "Using $(repr(Symbol("Grid_", key))) for the GeometricDomain. Use :Grid_domain to pass a pre-built domain." maxlog=1 _id=id
+        end
+        return domain_conf[key]
     end
 
     if !haskey(domain_conf, :domain)
@@ -151,19 +164,27 @@ end
 function build_domain(::Val{:spherical}, domain_conf::Dict, context::Dict)
     T = real_type(context)
     D = context[:D]::Int
-    
+
+    req_mins = _spherical_bound(domain_conf, :mins, T, D)
+    req_maxs = _spherical_bound(domain_conf, :maxs, T, D)
+    extents = req_maxs .- req_mins
+    all(extent -> isfinite(extent) && extent > zero(T), extents) ||
+        throw(ArgumentError(":Grid_mins and :Grid_maxs for a spherical domain must give a positive finite extent along every axis"))
+    radius = extents[1] / 2
+    radius > zero(T) || throw(ArgumentError(":Grid_mins and :Grid_maxs must give a positive radius representable as $T"))
+
     bc_map = parse_bc(domain_conf)
-    
-    # Directly pull periodicity
     is_per = get(domain_conf, :periodic, false)
-    
-    req_mins = Tuple(T.(domain_conf[:mins]))
-    req_maxs = Tuple(T.(domain_conf[:maxs]))
-    
-    # The sphere is inscribed in the box: centre at its middle, radius half its x extent (the other extents are not
-    # used, so a non-cubic box gives the sphere of its first axis).
+
     center = ntuple(d -> (req_mins[d] + req_maxs[d]) / 2, Val(D))
-    radius = (req_maxs[1] - req_mins[1]) / 2
-    
     return get_spherical_domain(T, center, radius; bc_map = bc_map, is_periodic = is_per)
+end
+
+function _spherical_bound(conf, key, T, D)
+    bound = get(conf, key, nothing)
+    bound isa Real && (bound = (bound,))
+    (bound isa Union{Tuple, AbstractVector} && length(bound) == D &&
+     all(x -> x isa Real && isfinite(T(x)), bound)) ||
+        throw(ArgumentError("$(repr(Symbol("Grid_", key))) for a spherical domain must contain $D finite real coordinates representable as $T, got $(repr(bound))"))
+    return Tuple(T.(bound))
 end
