@@ -39,6 +39,13 @@ Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
   underflowed); MOODu2 can step an empty cloud; conserved NAD works on the KA backend without an equation; the
   diagnostics measure primitive NAD in primitive variables, use each component's threshold, mark the wall tolerance
   only where it was used, and no longer throw for an inadmissible transport-only state.
+- The load of a free body is the traction of its ghosts' states (the wall's condition: incident half and emission),
+  evaluated at the start of every step on a copy of the state, instead of a fit of the gas next to the wall. A body
+  in a drifting gas with a diffuse wall started with no force and received only 31 / 64 / 83 % of the momentum the
+  gas lost at 12 / 24 / 48 particles per axis; now 91 / 88 / 92 %, with the body's impulse converged from 12 on. The
+  fit is conditioned (round-off under uniform pressure in Float32, also for bodies thinner than the spacing) and
+  continuous as particles cross its reach. All free-body runs change. Not covered: bodies with a kinetic slip wall
+  (no drag from the fitted load, as before) and the wall-pair fluxes of conservative walls.
 - Free bodies: the stress fit and the swept volumes of moving boundaries use neighbours across periodic seams (a
   slab near a seam accelerated under uniform pressure); a body restricted to one translation axis keeps its
   clearance from an oblique wall; steps one representable time apart keep their trajectory knots.
