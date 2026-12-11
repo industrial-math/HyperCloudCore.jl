@@ -1032,9 +1032,9 @@ using HyperCloudCore: kernel_ir_findings
         ts = BlockTimeStepper(eq_b, sc, (BlockSourceTerm(MeanRelaxation(0.1)),), IMEX_ARS222_Tableau(Float64))
         e1 = memory_estimate(pg, ts.stages, sc)
         e4 = memory_estimate(pg, ts, bs, sc)
-        # (the storage plan of ARS222: `Y_1…Y_3` and the final combination in one buffer, `K_E[1]`, `K_E[2]`, `K_I[2]`, `K_I[3]` in
-        # one each; `rho_n` is the state)
-        nstate = 5
+        # (the storage plan of ARS222: `Y_1`, `Y_2` and the last stage's predictor; `K_E[1]`, `Y_3` and the final combination;
+        # `K_I[2]`, `K_I[3]`; `K_E[2]`; `rho_n` is the state)
+        nstate = 4
         @test length(HyperCloudCore._state_buffers(ts.stages, true)) == nstate
         @test e4.per_particle - e1.per_particle >= (4 - 1) * nstate * sizeof(State{2, Float64}) + 4 * sizeof(State{2, Float64})
         r = reserve!(pg, ts, bs, sc; limit = 2 * e4.bytes)
@@ -1061,6 +1061,29 @@ using HyperCloudCore: kernel_ir_findings
         @test ts.ghost_scratch.fixed && all(g -> g.fixed, values(ts.wall_params))
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.3, dt)
         @test length(parent(ts.ghost_scratch)) == 4 * cld(r.particles * ng, pg.meta.N)
+        @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
+        # a run that cannot grow (`_exact_sizes!`: a static grid without adaptivity): the state and the buffers of the
+        # stepper and the scheme take what `memory_estimate` prices (within the rounding of the ghost rows' price), without
+        # the growth headroom; the ghost scratches hold the ghosts' rows
+        pg = block_pg_1d(60, 2; bc = bcw())
+        HyperCloudCore._exact_sizes!(pg)
+        bs = BlockState(eq_b, pg)
+        set_block_states!((x, b) -> State{2, Float64}(1 + 0.5 * exp(-30 * x[1]^2), 1.0 + 0.1b), bs, pg)
+        sc = interp()
+        ts = BlockTimeStepper(eq_b, sc, (BlockSourceTerm(MeanRelaxation(0.1)),), IMEX_ARS222_Tableau(Float64))
+        advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.1, dt)
+        est = memory_estimate(pg, ts, bs, sc)
+        @test est.allocated == est.bytes
+        _g(b) = b isa Growable ? b : b.g
+        # (no buffer holds more than its price: the tag lists and an unused CFL buffer hold less; the state-sized ones
+        # exactly theirs)
+        @test all(b -> sizeof(parent(_g(b))) <= HyperCloudCore._element_bytes(b) * est.particles,
+                  collect(Iterators.flatten(HyperCloudCore.particle_buffers(o, false) for o in (pg, ts, bs, sc))))
+        @test all(g -> length(parent(g)) == 4 * pg.meta.N, (bs.data, HyperCloudCore._state_buffers(ts.stages, true)...))
+        @test sum(b -> sizeof(parent(_g(b))), unique(_g, collect(Iterators.flatten(HyperCloudCore.slot_buffers(o) for o in (pg, ts, bs, sc))))) ==
+              est.slots * est.per_slot
+        ng = count(view(pg.core.is_boundary, 1:pg.meta.N))
+        @test length(parent(ts.ghost_scratch)) == 4 * ng && length(parent(bs.data)) == 4 * pg.meta.N
         @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
         # MOODu2 with a scheme without a gradient cache: the flag pass runs over all blocks at once, and so do its plateau
         # ranges (they were written into a buffer of one launch's blocks)

@@ -883,6 +883,7 @@ function _tag_list!(ts::BlockTimeStepper, pg::ParticleGrid, tag::Union{Int, Tupl
     idx = resize!(host.indices, N)
     n = _tag_list_indices!(idx, sel, N)
     g = ent === nothing ? Growable(similar(parent(ts.donors), 0)) : ent[2]
+    g.exact = _exact_run(pg)                # (a run that cannot grow: the list as long as it is)
     ensure_capacity!(g, max(n, 1))
     n > 0 && copyto!(g, 1, idx, 1, n)
     ts.ghost_lists[tag] = (v, g, n, N)
@@ -1081,7 +1082,9 @@ function _launch_wall_apply!(ts::BlockTimeStepper{D, W, T}, bc::MirrorBC, pg, st
 end
 # The wall parameter array of a tag (a `Growable` of `wall_reduction_type`, on the stepper's storage), made on first use
 _wall_params!(ts::BlockTimeStepper, bc::MirrorBC, tag::Int, eq) = get!(ts.wall_params, tag) do
-    Growable{wall_reduction_type(_kop(ts, bc), eq)}(typeof(parent(ts.ghost_scratch)).name.wrapper)
+    g = Growable{wall_reduction_type(_kop(ts, bc), eq)}(typeof(parent(ts.ghost_scratch)).name.wrapper)
+    g.exact = ts.donors.exact               # (made after a run that cannot grow was marked, `_mark_exact!`: exact too)
+    g
 end
 # The operator of a wall condition in the form for the stepper's kernels (`_kernel_op`; the parameters of its reduction
 # are those of this form)

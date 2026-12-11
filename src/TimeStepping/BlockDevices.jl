@@ -275,7 +275,9 @@ function _ghost_list!(devs::BlockDevices, tag, N::Int)
         _activate(pt)
         AT = _storage(pt)
         E = eltype(parent(pt.ts.ghost_scratch))
-        pt.rows[tag] = (Growable{E}(AT), Growable(adapt(AT, list)), Growable(adapt(AT, gmap)), Growable{E}(AT))
+        rows = (Growable{E}(AT), Growable(adapt(AT, list)), Growable(adapt(AT, gmap)), Growable{E}(AT))
+        foreach(g -> g.exact = pt.ts.donors.exact, rows)     # (a run that cannot grow, `_exact_sizes!`)
+        pt.rows[tag] = rows
     end
     devs.ghosts[tag] = (list, v)
     return list
