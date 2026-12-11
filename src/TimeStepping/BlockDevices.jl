@@ -281,8 +281,9 @@ end
 # One scratch (`get(pt)`) gathered into the rows of all blocks of every part (`slot` of `pt.rows[tag]`): every part
 # gathers its blocks' rows into its own array (concurrently on several devices), then copies the other parts' rows from
 # theirs, device to device (`nb × ghosts` states per part; through host buffers these were a download and `nb × ghosts`
-# uploads per part, the largest host cost of a split step)
-function _gather_ghost_rows!(devs::BlockDevices, tag, N::Int, slot::Int, get::F) where {F}
+# uploads per part, the largest host cost of a split step). (A name of its own: as a method of `_gather_ghost_rows!`
+# it was ambiguous with the one below for a single tag, an `Int`: every split step with a wall that runs alone failed.)
+function _gather_rows_slot!(devs::BlockDevices, tag, N::Int, slot::Int, get::F) where {F}
     list = _ghost_list!(devs, tag, N)
     ng   = length(list)
     nb   = num_blocks(devs.pde)
@@ -339,8 +340,8 @@ end
 # A kinetic wall on a split state: the mirrored ghost rows of all blocks of the tag (or group of tags), gathered from
 # the parts and given to every part
 function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
-    _gather_ghost_rows!(devs, tag, N, 1, pt -> parent(pt.ts.ghost_scratch))
-    wall_state && _gather_ghost_rows!(devs, tag, N, 4, pt -> parent(pt.ts.ghost_scratch_w))
+    _gather_rows_slot!(devs, tag, N, 1, pt -> parent(pt.ts.ghost_scratch))
+    wall_state && _gather_rows_slot!(devs, tag, N, 4, pt -> parent(pt.ts.ghost_scratch_w))
     return nothing
 end
 function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)
