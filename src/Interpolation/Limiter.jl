@@ -131,6 +131,10 @@ end
 # divisions per equation and particle instead of three per equation and interface (the divisions of the ratio and of
 # Venkatakrishnan's `φ` were most of the pre-pass: 91 % of it on a 2-D BGK wave). An increment below the round-off
 # threshold of its bound is skipped as before: a larger one of the same sign passes it whenever any does.
+# In floating point this is exact for Barth–Jespersen (`min(1, r)` and the division are monotone) but only to round-off
+# for Venkatakrishnan: its computed `φ` is not monotone to the last ulp, so `φ(r_min)` can lie up to 2 ulp above the
+# smallest `φ(r_j)` of the interfaces (about 1 % of random samples, Float32 and Float64). It stays as close to the
+# exact `φ(r_min)` as the minimum over the interfaces (within 3.6 ulp in those samples), so it bounds to round-off.
 @inline function _bounding_phi(strategy, raw_grad::SVector{B_LEN, State{M, T}}, nb_slice, f_i::State{M, T},
                                u_max::State{M, T}, u_min::State{M, T}, distVec, ::Val{DEGREE}) where {B_LEN, M, T, DEGREE}
     d_hi = zero(State{M, T})
