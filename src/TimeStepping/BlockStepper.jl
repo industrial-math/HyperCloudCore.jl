@@ -838,7 +838,7 @@ end
 function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, div_interp::DivergenceInterpolator, mood::MOOD,
                           sources::Tuple{Vararg{BlockSourceTerm}}, tableau::IMEXButcherTableau{T}; blocks_per_launch::Union{Int, Symbol} = :auto,
                           blocks::UnitRange{Int} = 1:num_blocks(eq), kwargs...) where {D, W, T}
-    return BlockTimeStepper(eq, StageBuffers(BlockOf(eq, 1), div_interp, mood, tableau; kwargs...), sources; blocks_per_launch, blocks)
+    return BlockTimeStepper(eq, StageBuffers(BlockOf(eq, 1), div_interp, mood, tableau; low_storage = true, kwargs...), sources; blocks_per_launch, blocks)
 end
 
 # The mover of the block stepper's flux pass: also what decides that blocks run without the content form, `_content_form`

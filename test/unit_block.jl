@@ -1032,15 +1032,18 @@ using HyperCloudCore: kernel_ir_findings
         ts = BlockTimeStepper(eq_b, sc, (BlockSourceTerm(MeanRelaxation(0.1)),), IMEX_ARS222_Tableau(Float64))
         e1 = memory_estimate(pg, ts.stages, sc)
         e4 = memory_estimate(pg, ts, bs, sc)
-        nstate = 2 + 2 * 3                                            # rho_n, rho_cand, Y/K_E/K_I per stage
+        # (the storage plan of ARS222: `Y_1…Y_3` and the final combination in one buffer, `K_E[1]`, `K_E[2]`, `K_I[2]`, `K_I[3]` in
+        # one each; `rho_n` is the state)
+        nstate = 5
+        @test length(HyperCloudCore._state_buffers(ts.stages, true)) == nstate
         @test e4.per_particle - e1.per_particle >= (4 - 1) * nstate * sizeof(State{2, Float64}) + 4 * sizeof(State{2, Float64})
         r = reserve!(pg, ts, bs, sc; limit = 2 * e4.bytes)
-        @test length(parent(ts.stages.rho_n)) == 4 * r.particles && length(parent(ts.stages.work.dirty)) == r.particles
+        @test length(parent(ts.stages.rho_cand)) == 4 * r.particles && length(parent(ts.stages.work.dirty)) == r.particles
         @test length(parent(bs.data)) == 4 * r.particles
         dt = 0.2 * (2 / 60) / 2.0
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.1, dt)
         @test all(i -> all(isfinite, block_view(bs, 2)[i]), 1:pg.meta.N)
-        @test length(parent(ts.stages.rho_n)) == 4 * r.particles      # nothing grew
+        @test length(parent(ts.stages.rho_cand)) == 4 * r.particles   # nothing grew
         # with kinetic walls the mirrored scratch (block-major) and the wall parameters are reserved as well
         bcw() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(ReflectOp()), 2 => MirrorBC(ReflectOp()))
         pg = block_pg_1d(60, 2; bc = bcw())

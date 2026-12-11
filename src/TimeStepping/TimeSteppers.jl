@@ -154,11 +154,12 @@ struct StageBuffers{D, M, T, G <: DivergenceInterpolator, MO <: MOOD, VE <: Unio
     int_buffer::IB
     work::WORK
     num_stages::Int
+    rho_n_state::Bool    # `rho_n` holds no array of its own: the part's state at the step (the low-storage plan, see `_storage_plan`)
 end
 function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, tableau::IMEXButcherTableau{T};
                       full_search_per_stage::Bool = false,
                       volume_estimator::VE = ShepardVolumes(), storage::Type{AT} = Array, mood_substeps::Bool = true,
-                      ssp::Real = ssp_coefficient(tableau)) where {D, M, T, G <: DivergenceInterpolator, VE <: Union{Nothing, VolumeEstimator}, AT <: AbstractArray}
+                      ssp::Real = ssp_coefficient(tableau), low_storage::Bool = false) where {D, M, T, G <: DivergenceInterpolator, VE <: Union{Nothing, VolumeEstimator}, AT <: AbstractArray}
     s  = num_stages(tableau)
     C  = ssp                         # (the SSP coefficient of the Euler substeps MOOD checks)
     bt = static_tableau(tableau, Val(s))
@@ -174,15 +175,75 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing,
                     levels = mood.strategy isa EPD2 ? Growable{Int}(AT) : nothing)
     ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
+    # the stage arrays: one buffer each, or (`low_storage`) the buffers of the storage plan, shared by arrays whose lifetimes
+    # in a step do not overlap
+    mood_on   = !(mood.criterion isa NoMOOD)
+    plan      = low_storage ? _storage_plan(tableau, s, mood_on, mood_on && ratio > zero(T)) : nothing
+    slots     = plan === nothing ? nothing : [states() for _ in 1:plan.slots]
+    stage_buf = (k, i) -> (plan === nothing || plan[k][i] == 0) ? states() : slots[plan[k][i]]
+    Ys, KEs, KIs = ntuple(i -> stage_buf(:Y, i), s), ntuple(i -> stage_buf(:E, i), s), ntuple(i -> stage_buf(:I, i), s)
+    cand = plan === nothing ? states() : slots[plan.cand]
     return StageBuffers{D, M, T, G, typeof(mood), VE, s, typeof(states()), typeof(positions()), typeof(volumes()), typeof(ib), typeof(work), typeof(bt)}(
         div_interp, mood, bt, full_search_per_stage, volume_estimator, ratio,
-        states(), states(), states(),
-        ntuple(_ -> states(), s), ntuple(_ -> states(), s), ntuple(_ -> states(), s),
+        states(), cand, states(),
+        Ys, KEs, KIs,
         positions(), positions(),
         ntuple(_ -> positions(), s), ntuple(_ -> positions(), s),
         volumes(), volumes(),
         ntuple(_ -> volumes(), s), ntuple(_ -> volumes(), s),
-        ib, work, s)
+        ib, work, s, low_storage)
+end
+
+# The storage plan of the stage arrays (`low_storage`): which of `Y_i`, `K_E[i]`, `K_I[i]` and the final combination share a
+# buffer, from the tableau's coefficients and the features of the step. Every array is live from the event that writes it to
+# the last event that reads it, in the event order of a step (`_step_parts!`): the form of stage `i` (`F_i`: the predictor,
+# the implicit solve, the conditions; and with MOOD the whole checkpoint `i`, its re-forms and the recomputation of
+# `K_E[i-1]` included), the right-hand side of stage `i` (`R_i`), the final combination (`F_{s+1}`) and the copy into the
+# state at the end. Two arrays share a buffer when their intervals are disjoint (closed intervals: an array read at an
+# event and one written at it never share, also where a kernel would read and write the same entry only): every kernel
+# computes the same numbers as with a buffer per array, bit for bit. The implicit sources are assumed present (the
+# stepper of the stage buffers is not known here: without them the `K_I` buffers are never written nor sized).
+# - `K_E[i]` is read by the predictors of the later stages and the final combination with a non-zero coefficient (`a_t`,
+#   `b_t`); `K_I[i]` likewise (`a`, `b`), and written at `F_i`; an array a step never writes (`_explicit_rhs_used`,
+#   `_implicit_rhs_written`) gets no interval (a buffer of its own that is never sized).
+# - `Y_i` is read by the right-hand side of its stage (if that is used), and with MOOD through checkpoint `i + 1` (the
+#   reference of a substep, the recomputation of `K_E[i]`, the regathered gradients); with MOOD `K_E[i]` lives through
+#   checkpoint `i + 1` too, the `K_I` through the final checkpoint (the implicit parts of the checks, the substeps).
+# ARS222 without MOOD: `Y_1, Y_2, Y_3` and the final combination in one buffer, `K_E[1]`, `K_E[2]`, `K_I[2]`, `K_I[3]`
+# in one each: 5 buffers instead of 9. Returns `(; Y, E, I, cand, slots)`, the buffer of every array (0: none).
+function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Bool)
+    F(i) = 2i - 1
+    R(i) = 2i
+    fin, stop = 2s + 1, 2s + 2
+    used_E(i) = substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)
+    used_I(i) = abs(bt.a[i, i]) > 1e-14 || substeps || _column_used(bt.a, bt.b, i, i)
+    # the last event that reads column `j` of a part of the tableau (the predictors of the later stages, the final)
+    function last_read(A, b, j)
+        e = iszero(b[j]) ? 0 : fin
+        for k in (j + 1):s
+            iszero(A[k, j]) || (e = max(e, F(k)))
+        end
+        return e
+    end
+    iv = Tuple{Int, Int, Symbol, Int}[]            # (first event, last event, array kind, stage)
+    for i in 1:s
+        next = i < s ? F(i + 1) : fin
+        push!(iv, (F(i), max(used_E(i) ? R(i) : F(i), mood ? next : 0), :Y, i))
+        used_E(i) && push!(iv, (R(i), max(R(i), last_read(bt.a_t, bt.b_t, i), mood ? next : 0), :E, i))
+        used_I(i) && push!(iv, (F(i), max(F(i), last_read(bt.a, bt.b, i), mood ? fin : 0), :I, i))
+    end
+    push!(iv, (fin, stop, :cand, 0))
+    sort!(iv; by = x -> (x[1], x[2]))
+    ends = Int[]
+    slot = Dict{Tuple{Symbol, Int}, Int}()
+    for (a, z, k, i) in iv
+        j = findfirst(<(a), ends)
+        j === nothing ? (push!(ends, z); j = length(ends)) : (ends[j] = z)
+        slot[(k, i)] = j
+    end
+    get0(k, i) = get(slot, (k, i), 0)
+    return (; Y = ntuple(i -> get0(:Y, i), s), E = ntuple(i -> get0(:E, i), s), I = ntuple(i -> get0(:I, i), s),
+            cand = slot[(:cand, 0)], slots = length(ends))
 end
 
 # =========================================================================
@@ -300,9 +361,12 @@ const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M,
 # `K_I[1]`, an explicit tableau without implicit sources no `K_I`; their buffers are not sized (they are passed to the
 # predictor, which reads no stage with a zero coefficient). `implicit`: the stepper has implicit sources (a bare
 # `StageBuffers` does not know: all of them)
+# (with the storage plan the arrays that share a buffer give it once, and `rho_n` is the part's state: no buffer)
 _state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
-    (sb.rho_n, sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_used(sb, i), sb.K_E_stages)...,
-     _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)...)
+    _distinct((), ((sb.rho_n_state ? () : (sb.rho_n,))..., sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_used(sb, i), sb.K_E_stages)...,
+               _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)...))
+_distinct(acc::Tuple, ::Tuple{}) = acc
+_distinct(acc::Tuple, t::Tuple) = _distinct(any(x -> x === first(t), acc) ? acc : (acc..., first(t)), Base.tail(t))
 _written(f::F, bufs::Tuple) where {F} = Tuple(bufs[i] for i in eachindex(bufs) if f(i))
 _implicit_rhs_written(sb::_Stages, i::Int, implicit::Bool) =
     implicit && (abs(sb.tableau.a[i, i]) > 1e-14 || _implicit_rhs_used(sb, i))   # (the rule of `_parts_form_candidate!`)
@@ -820,6 +884,8 @@ end
 function _part_end!(pt::_StepPart, eq, time, dt)
     sb, pg = _part_stages(pt), pt.pg
     copyto!(_part_state(pt), 1, parent(sb.rho_cand), 1, _num_local(pt.ts) * pg.meta.N)
+    # (`rho_n` the state of the step: no reference to it beyond the step, which would keep an array the state replaced alive)
+    sb.rho_n_state && (sb.rho_n.data = similar(sb.rho_n.data, 0))
     _warn_inadmissible!(sb.work, time, dt)
     _is_moving(pg) && _end_moving_step!(sb, pg, time, dt, _content_form(pt.ts, pg))
     return nothing
@@ -1052,7 +1118,8 @@ end
 # and the per-step MOOD diagnostics cleared
 function _begin_step!(sb::StageBuffers, pg::ParticleGrid, U, n::Int, moving::Bool)
     N = pg.meta.N
-    copyto!(parent(sb.rho_n), 1, U, 1, n)
+    # (`rho_n_state`: the state itself, which nothing writes before the end of the step, `_part_end!`)
+    sb.rho_n_state ? (sb.rho_n.data = U) : copyto!(parent(sb.rho_n), 1, U, 1, n)
     moving && copyto!(parent(sb.x_n), 1, pg.core.positions, 1, N)
     moving && copyto!(parent(sb.v_n), 1, pg.core.volumes, 1, N)
     fill!(view(pg.core.particle_orders, 1:N), scheme_order(sb.divergence_interpolator))
