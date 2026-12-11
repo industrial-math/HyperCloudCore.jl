@@ -1384,6 +1384,31 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     end
     return nothing
 end
+# What the parts keep of the right-hand side of a stage nothing reads (see the standard part's method): the orders a
+# moving grid caps at the stage's neighbourhood, from the pre-pass of the first chunk of blocks (the cap depends on the
+# neighbour count only, not on the block). The gradients are per launch slot and read by nothing after the pass (the flag
+# pass of MOOD gathers its own), and a static grid caps nothing a full pass at its first stage did not: nothing to do
+# there. A partial pass (a MOOD re-form) caps nothing new either: the geometry is that of the full one.
+function _parts_gather!(ex, parts, eq, i::Int, full::Bool)
+    p1 = first(parts)
+    (full && _is_moving(p1.pg)) || return nothing
+    N  = p1.pg.meta.N
+    _foreach_part(pt -> _launch_gather!(pt.ts, pt.pg, i, N, _num_local(pt.ts)), parts)
+    return nothing
+end
+function _launch_gather!(ts::BlockTimeStepper, pg, i::Int, N::Int, nb::Int)
+    stages  = ts.stages
+    interp  = stages.divergence_interpolator
+    backend = get_backend()
+    prepare_geometry!(interp, pg)
+    blocks  = first(_launch_chunks(ts, nb))
+    args    = (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, _slot_stride(stages, pg)),
+               PerSlot((interp, ts.grad_scratch), N), pg, stages.work.changed, true)
+    _split_paths(interp, backend) ?
+        _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = _block_offset(ts)) :
+        foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = _block_offset(ts))
+    return nothing
+end
 # The frame velocity of every particle at the stage state `i` from the part's blocks (the stepper of a whole state; the
 # movers that do not read the state); a Lagrangian mover on a split state exchanges its partials (`BlockDevices.jl`)
 _frame_velocity!(::_NoExchange, parts, eq, i::Int, t_i) = _local_frame_velocity!(parts, eq, i, t_i)

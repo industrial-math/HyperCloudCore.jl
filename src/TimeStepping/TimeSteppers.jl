@@ -551,7 +551,11 @@ function _step_parts!(ex, parts, eq, time::Real, dt::T) where {T}
             _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
             moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
         end
-        _explicit_rhs_used(sb1, i) && _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
+        if _explicit_rhs_used(sb1, i)
+            _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
+        else
+            _parts_gather!(ex, parts, eq, i, true)                  # (the side effects of the skipped pass)
+        end
     end
     _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
     _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
@@ -565,7 +569,9 @@ end
 # neither for its last explicit stage (ARS222: `b̃₃ = 0`) nor for the explicit evaluation of its first implicit stage
 # (`a[:, 1] = b₁ = 0`): those passes (a flux pass, a reduction of the sources and their evaluation, a third of the
 # transport of a step) computed what the predictor skips (`_stage_sum` adds no term with a zero coefficient, and so do
-# the implicit terms of the MOOD checks, `_implicit_sum`). The results are bit for bit those of the full evaluation.
+# the implicit terms of the MOOD checks, `_implicit_sum`). What the pass leaves behind besides the right-hand side is still
+# done (`_parts_gather!`: the orders a moving grid caps, the gradients MOOD reads): every result, order, MOOD flag and
+# diagnostic is bit for bit that of the full evaluation.
 _explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a_t, sb.tableau.b_t, i, i + 1)
 _implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)
 function _column_used(A, b, i::Int, from::Int)
@@ -630,7 +636,7 @@ function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
             copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
             expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
         end
-        _explicit_rhs_used(sb1, i - 1) && _parts_rhs!(ex, parts, eq, i - 1, t_prev, false)
+        _explicit_rhs_used(sb1, i - 1) ? _parts_rhs!(ex, parts, eq, i - 1, t_prev, false) : _parts_gather!(ex, parts, eq, i - 1, false)
         full = false
     end
 end
@@ -875,6 +881,15 @@ function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i
     compute_explicit_rhs!(ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
     return nothing
 end
+# What a stage whose right-hand side nothing reads keeps of it (`_explicit_rhs_used`): the pre-pass, whose order caps and
+# gradient cache outlive the pass. MOOD's flag pass at the next checkpoint reads the gradients (MOODu2/u3/k, ShockOnly),
+# the next step, adaptivity and the caller read the orders (a moving grid caps them at the stage's neighbourhood), and
+# `cached_gradients` is public: all as after the full evaluation, bit for bit, at the cost of the pre-pass.
+function _parts_gather!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, full::Bool)
+    pt = only(parts)
+    _explicit_gather!(pt.ts, pt.pg, pt.ts.Y_stages[i], full)
+    return nothing
+end
 
 """
     compute_explicit_rhs!(ts, eq, pg, K_E, K_X, K_V, V_k, Y, t, full)
@@ -894,12 +909,8 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     mover   = pg.mover
     moving  = _is_moving(pg)
 
-    prepare_geometry!(interp, pg)   # refreshes geometry caches only if the grid changed
-
-    # (on a device the passes of MUSCL run split: the particles with the cached fit, then the others, see `_CommonPath`)
+    _explicit_gather!(ts, pg, Y, full)
     split = _split_paths(interp, backend)
-    args = (Y, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, pg, ts.work.changed, full)
-    split ? _foreach_particle_paths(_rhs_gather!, backend, N, args, Val(5)) : foreach_particle(_rhs_gather!, backend, N, args)
     args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, _flux_strategy(ts.mood.strategy, ts.work, pg), mover, pg,
             ts.explicit_sources, ts.work.dirty, full, moving, t, zero(State{M, T}), zero(Space{D, T}))   # (20 arguments)
     walls = _scheme_flux(interp)
@@ -911,6 +922,21 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     end
     # (walls that close their pairs: the closure for the pair defects next to them, see `WallFaces`)
     _wall_closure!(_scheme_flux(interp), ts, eq, pg, K_E, Y, full)
+    return nothing
+end
+
+# The scheme's pre-pass of `compute_explicit_rhs!` alone (no flux pass): the cached gradients of `Y` and the orders a
+# starved neighbourhood caps (MUSCL), on all interior particles or on `work.changed` (`full = false`). Also what is left
+# of the right-hand side of a stage the tableau never reads (`_parts_gather!`).
+function _explicit_gather!(ts::GeneralRKTimeStepper, pg, Y, full::Bool)
+    N       = pg.meta.N
+    interp  = ts.divergence_interpolator
+    backend = get_backend()
+    prepare_geometry!(interp, pg)   # refreshes geometry caches only if the grid changed
+    # (on a device the passes of MUSCL run split: the particles with the cached fit, then the others, see `_CommonPath`)
+    args = (Y, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, pg, ts.work.changed, full)
+    _split_paths(interp, backend) ? _foreach_particle_paths(_rhs_gather!, backend, N, args, Val(5)) :
+                                    foreach_particle(_rhs_gather!, backend, N, args)
     return nothing
 end
 

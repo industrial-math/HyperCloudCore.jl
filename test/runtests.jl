@@ -73,7 +73,7 @@ const TEST_GROUPS = [
     "backends-a" => ["unit_backends.jl"],
     "backends-b" => ["unit_backends.jl"],
     "core"       => ["unit_core.jl", "bugs_grid.jl", "bugs_mood.jl", "bugs_mood_stage.jl", "bugs_moving.jl", "bugs_infra.jl", "bugs_followup.jl", "bugs_decisions.jl"],
-    "pipeline"   => ["pipeline_tests.jl"],
+    "pipeline"   => ["pipeline_tests.jl", "bugs_review.jl"],
     "walls"      => ["unit_wallfaces.jl", "bugs_walls.jl", "bugs_ghost_tags.jl"],
 ]
 const TEST_GROUP = get(ENV, "HYPERCLOUDCORE_TEST_GROUP", "")
