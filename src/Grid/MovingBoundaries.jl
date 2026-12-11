@@ -82,7 +82,8 @@ end
 # are point values and are left alone: blending them with the reconstructed content of the swept points (a cell-average
 # operation) perturbed every particle within R of a face at every step, and the scheme amplified the perturbations into
 # an error behind a receding face that did not converge (0.06 at N = 40 ... 160; 0.03 / 0.018 / 0.018 without the
-# blending, see `sweep_boundaries!`). A particle whose whole share is gone is removed right after.
+# blending, see `sweep_boundaries!`). A particle whose whole share is gone is removed right after: returns those
+# particles (indices), the ones this pass emptied.
 function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes, samples_per_dx::Int) where {D, M, T}
     N    = hg.meta.N
     isb  = hg.core.is_boundary
@@ -116,7 +117,7 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
             _is_interior(geom, y, t_old) == in_new || push!(changed, (y, in_new))
         end
     end
-    isempty(changed) && return nothing
+    isempty(changed) && return Int[]
     # The boxes locate changed quadrature points. Their donors come from the full
     # search ball, which can extend across a periodic seam beyond those boxes.
     δV = hg.shared.float_buffer
@@ -136,13 +137,15 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
             δV[j] += sgn * ω * wf(sum(abs2, dvec[k])) / S
         end
     end
+    emptied = Int[]
     for j in 1:N
         iszero(δV[j]) && continue
         Vn = V[j] + δV[j]
-        V[j] = Vn > T(1e-12) * V[j] ? Vn : zero(T)   # its whole share is covered: it is removed below and hands out
-    end                                              # nothing (keeping the old volume put region that no longer exists back
-                                                     # onto its neighbours)
-    return nothing
+        Vn > T(1e-12) * V[j] && (V[j] = Vn; continue)
+        V[j] > zero(T) && push!(emptied, j)          # its whole share is covered: it is removed below and hands out
+        V[j] = zero(T)                               # nothing (keeping the old volume put region that no longer exists
+    end                                              # back onto its neighbours)
+    return emptied
 end
 
 """
@@ -225,7 +228,7 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     posed = map(pc -> at_time(pc, t), geom.pieces)
 
     # 1. The region itself: what the pieces covered leaves the interior particles, what they uncovered joins them
-    _update_region!(hg, geom, t_old, t, boxes, samples_per_dx)
+    emptied = _update_region!(hg, geom, t_old, t, boxes, samples_per_dx)
 
     # 2. Covered: interior particles inside a piece or closer than `clearance` to it, removed in rounds of
     #    independent remaps (below). Particles whose whole share the piece covered have no volume and no content
@@ -233,8 +236,9 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     ad      = ParticleAdaptivity(T; samples_per_dx = samples_per_dx)
     spacing = _event_spacing(hg)
     df      = State{M, T}[]                              # neighbour-slot scratch of the remaps, shared by the rounds
-    n_removed = _drop_empty!(hg, max_order, all_states)
-    n_inside, first_round = n_removed, true
+    n_inside  = count(i -> !_is_interior(geom, hg.core.positions[i], t), emptied)
+    n_removed = _drop_empty!(hg, max_order, emptied, all_states)
+    first_round = true
     while true
         cand = _covered_particles(hg, geom, shape_t, posed, t, inbox, clear)
         first_round && (n_inside += count(i -> !_is_interior(geom, hg.core.positions[i], t), cand); first_round = false)
@@ -315,15 +319,21 @@ function _check_periodic_pieces(hg::ParticleGrid, geom::GeometricDomain{GEO, D, 
     return nothing
 end
 
-# Interior particles whose volume the region pass took entirely (covered by a piece): removed without a remap
-function _drop_empty!(hg::ParticleGrid{D, M, T}, max_order::Int, states = _state_list(hg, ())) where {D, M, T}
-    N, isb, V = hg.meta.N, hg.core.is_boundary, hg.core.volumes
-    vmin = T(1e-12) * prod(hg.meta.dx)
+# Interior particles whose volume the region pass of this call took entirely (`emptied`: covered by a piece): removed
+# without a remap. Only those: a volume estimator can give an interior particle no volume of its own (`MLSVolumes`
+# clamps negative weights to zero; degree 2 next to a piece's ghost shell), and dropping every particle without a
+# volume removed such particles in the middle of the fluid at the first sweep of a body at rest, the sweep inserted
+# lattice points into the holes (+400 particles in 17 rounds at 448²) and warned that they had been inside the piece.
+function _drop_empty!(hg::ParticleGrid{D, M, T}, max_order::Int, emptied::Vector{Int}, states = _state_list(hg, ())) where {D, M, T}
+    isempty(emptied) && return 0
+    N, isb = hg.meta.N, hg.core.is_boundary
     mask = hg.shared.bit_buffer
+    fill!(view(mask, 1:N), false)
     n = 0
-    @inbounds for i in 1:N
-        mask[i] = !isb[i] && V[i] <= vmin                 # (a piece beyond the speed limit left 1e-241)
-        n += mask[i]
+    @inbounds for i in emptied
+        isb[i] && continue
+        mask[i] = true
+        n += 1
     end
     n == 0 && return 0
     sts = _states_now(states, hg)
