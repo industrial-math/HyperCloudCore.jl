@@ -41,6 +41,14 @@ changelog.
   (within 0.2 % of the device peak on a static grid; it was 1.25×). A 3-D cube with 16³ velocities: 15.6 → 6.0 state
   arrays per particle; 64³ particles in Float64 run in 65 GiB on a B200 (did not fit 180 GB), 24³ 13.7 → 5.7 GiB;
   2-D kinetic cases −50 to −63 %. Results bit for bit unchanged, seconds per step unchanged.
+- Several devices (`BlockDevices`): the reduction of a kinetic wall is split over the parts by ghosts (each part
+  reduces its share, 1/P of the ghosts, and gives the parameters of its share to the others) instead of every part
+  reducing all ghosts; a wall operator whose application reads no other block (new hook `wall_apply_reads_blocks`,
+  default `true`) lets every part gather the mirrored rows of all blocks for its share of the ghosts only. The host
+  exchange of the partial source sums transfers concurrently per device (summed in part order as before). On host
+  parts, a 3-D cube of 8³ particles with 16³ velocities split eight ways: wall reduce 70 208 → 8 776 work items per
+  step, gathered rows per part 1.50 → 0.38 state arrays, 5.92 → 1.44 s per step for all parts in sequence (one part:
+  1.34). Results bit for bit those of the unsplit exchange; not yet measured on devices.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.
