@@ -1,7 +1,7 @@
 # The initial cloud next to moving pieces and free bodies is the cloud the sweep leaves: a sweep at zero velocity
-# changes nothing (no insertion, no removal, no warning, bitwise). Before, a jittered cloud left lattice points next to a piece empty that the first sweep of a body
-# at rest filled, and `MLSVolumes(2)` gave particles behind the piece's ghost shell no volume, which the sweep dropped
-# as "covered" (and warned at a body speed of 1e-21).
+# changes nothing (no insertion, no removal, no warning, bitwise). Before, a jittered cloud left lattice points next
+# to a piece empty that the first sweep of a body at rest filled, and `MLSVolumes(2)` gave particles behind the
+# piece's ghost shell no volume, which the sweep dropped as "covered" (and warned at a body speed of 1e-21).
 
 function _ic_piece(kind::Symbol, ::Type{T}, mode::Symbol) where {T}
     wrap(s, D) = mode === :free ? free_body(s; density = 3.0, samples = 10_000) :
