@@ -362,6 +362,136 @@ function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int
     return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing, N, nothing)
 end
 
+# The reduction of a kinetic wall split over the parts by ghosts: part `k` reduces the `k`-th of `P` consecutive shares
+# of the tag's ghost list (`_ghost_share`) and hands its parameters to the other parts (a copy of the particle range
+# of its share, device to device); every part then applies the wall to its blocks of all ghosts. Each ghost's reduction
+# reads the same rows in the same order as on one part: bit-identical, and the reduction (a loop over all blocks per
+# ghost, which every part repeated) is divided by P. An operator whose application reads no other block of a ghost
+# (`wall_apply_reads_blocks(op, eq) == false`, e.g. a fully diffuse wall) gets the rows of all blocks for the part's
+# share of the ghosts only: the rows held and copied per part fall from 2 × nb × ghosts to 2 × nb × ghosts / P (plus a
+# send buffer of the part's blocks, the size of its own ghost scratches).
+_ghost_share(ng::Int, P::Int, k::Int) = (div((k - 1) * ng, P) + 1):div(k * ng, P)
+# Per part and tag: the share's particle indices, the map particle → row in the share (0 elsewhere), and the send and
+# receive rows of the two slots (mirrored fit, wall-point state), cached with the geometry version of the ghost list
+function _share_data!(devs::BlockDevices, tag, N::Int)
+    list = _ghost_list!(devs, tag, N)
+    v = devs.ghosts[tag][2]
+    P = length(devs.parts)
+    for (k, pt) in enumerate(devs.parts)
+        c = get(pt.rows, (:share, tag), nothing)
+        c !== nothing && c.v == v && continue
+        _activate(pt)
+        AT = _storage(pt)
+        r = _ghost_share(length(list), P, k)
+        gmap = zeros(Int, N)
+        for (j, g) in enumerate(view(list, r))
+            gmap[g] = j
+        end
+        E = eltype(parent(pt.ts.ghost_scratch))
+        mk(x) = (g = Growable(adapt(AT, x)); g.exact = pt.ts.donors.exact; g)
+        mkE() = (g = Growable{E}(AT); g.exact = pt.ts.donors.exact; g)
+        pt.rows[(:share, tag)] = (; v, r, list = mk(list[r]), gmap = mk(gmap), send = (mkE(), mkE()), recv = (mkE(), mkE()))
+    end
+    return list
+end
+# (work item `q`: block `b` of the part, ghost `j` of the list; its share `k` holds the list positions `lo + 1 … lo + nk`,
+# and the part's rows of share `k` start after those of the shares before it, `nbl × lo`)
+@inline function _gather_share_body!(q, rows, S, ghost_idx, N, ng, P, nbl)
+    b = (q - 1) ÷ ng + 1
+    j = (q - 1) % ng + 1
+    k = 1
+    while div(k * ng, P) < j
+        k += 1
+    end
+    lo = div((k - 1) * ng, P)
+    nk = div(k * ng, P) - lo
+    @inbounds rows[nbl * lo + (b - 1) * nk + (j - lo)] = S[(b - 1) * N + ghost_idx[j]]
+    return nothing
+end
+# The rows of all blocks for every part's share of the ghosts (`slots`: pairs of the slot 1 or 2 and the scratch
+# `get(pt)`): every part gathers its blocks' rows of every share into its send rows (one launch per slot), then every part
+# copies its share's rows from the parts, device to device
+function _gather_share_rows!(devs::BlockDevices, tag, N::Int, slots::Tuple)
+    list = _share_data!(devs, tag, N)
+    ng, P, nb = length(list), length(devs.parts), num_blocks(devs.pde)
+    ng == 0 && return nothing
+    _foreach_part(devs.parts) do pt
+        idx = pt.rows[tag][2]
+        c = pt.rows[(:share, tag)]
+        for (slot, get) in slots
+            ensure_capacity!(c.send[slot], pt.bs.nb * ng)
+            foreach_particle(_gather_share_body!, get_backend(), pt.bs.nb * ng, (c.send[slot], get(pt), idx, N, ng, P, pt.bs.nb))
+        end
+    end
+    for pt in devs.parts
+        c = pt.rows[(:share, tag)]
+        nk = length(c.r)
+        nk == 0 && continue
+        _activate(pt)
+        for (slot, _) in slots
+            ensure_capacity!(c.recv[slot], nb * nk)
+        end
+        for src in devs.parts, (slot, _) in slots
+            copyto!(parent(c.recv[slot]), (first(src.bs.blocks) - 1) * nk + 1, parent(src.rows[(:share, tag)].send[slot]),
+                    src.bs.nb * (first(c.r) - 1) + 1, src.bs.nb * nk)
+        end
+    end
+    _sync_parts(devs.parts)
+    return nothing
+end
+_sync_parts(parts) = foreach(pt -> (_activate(pt); _sync_device(get_backend())), parts)
+# The rows a part reduces its share of the ghosts from: the share's rows (stride the share), or the rows of all ghosts
+function _share_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int, shared::Bool)
+    shared || return _wall_rows(devs, pt, bc, tag, N)
+    c = pt.rows[(:share, tag)]
+    nk = length(c.r)
+    return (_GhostRows(parent(c.recv[1]), parent(c.gmap), N, nk),
+            uses_wall_state(bc.op) ? _GhostRows(parent(c.recv[2]), parent(c.gmap), N, nk) : nothing, N, nothing)
+end
+function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
+    _foreach_part(pt -> _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, _num_local(pt.ts)), parts)
+    shared = !wall_apply_reads_blocks(_kop(first(parts).ts, bc), eq)
+    scratch(pt, g) = ((gmap, ng) = _ghost_rows!(pt.ts, pt.pg); _GhostRows(parent(g), parent(gmap), N, ng))
+    slots = ((1, pt -> scratch(pt, pt.ts.ghost_scratch)), (2, pt -> scratch(pt, pt.ts.ghost_scratch_w)))
+    if shared
+        _gather_share_rows!(devs, tag, N, uses_wall_state(bc.op) ? slots : (slots[1],))
+    else
+        _gather_ghost_rows!(devs, parts, tag, N, uses_wall_state(bc.op))
+        _share_data!(devs, tag, N)
+    end
+    nb = num_blocks(eq)
+    getp(pt) = _wall_params!(pt.ts, bc, _first_tag(tag), eq)
+    _foreach_part(parts) do pt
+        S, S_w, NS, rows = _share_rows(devs, pt, bc, tag, N, shared)
+        params = getp(pt)
+        ensure_capacity!(params, N)
+        c = pt.rows[(:share, tag)]
+        gm = _wall_motion(pt.pg, _first_tag(tag), t)
+        co = pt.pg.core
+        foreach_listed(_block_wall_reduce_body!, get_backend(), c.list, length(c.r),
+            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, NS, nb, co.positions, co.is_boundary, co.tags, co.normals, co.wall_distances,
+             co.wall_curvatures, gm, _body_tag(tag), S_w, rows))
+    end
+    # (every share's parameters to the other parts: the particle range of the share, sorted as the list)
+    list = devs.ghosts[tag][1]
+    for (k, src) in enumerate(parts)
+        r = src.rows[(:share, tag)].r
+        isempty(r) && continue
+        lo, hi = list[first(r)], list[last(r)]
+        for dst in parts
+            dst === src && continue
+            _activate(dst)
+            copyto!(parent(getp(dst)), lo, parent(getp(src)), lo, hi - lo + 1)
+        end
+    end
+    _sync_parts(parts)
+    _foreach_part(parts) do pt
+        S, _, NS, rows = shared ? _share_rows(devs, pt, bc, tag, N, true) : _wall_rows(devs, pt, bc, tag, N)
+        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), getp(pt), (S, NS, rows))
+    end
+    return nothing
+end
+
 # The frame velocity of a Lagrangian mover from the exchanged moments (`block_moments`); the other movers do not read the
 # state across the blocks
 function _frame_velocity!(devs::BlockDevices{D, W, T}, parts, eq, i::Int, t_i) where {D, W, T}

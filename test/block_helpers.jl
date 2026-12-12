@@ -265,6 +265,14 @@ HyperCloudCore.wall_reduction_type(::WallSumOp, ::DiscreteTransport) = Float64
     return s
 end
 @inline HyperCloudCore.block_wall_apply(::WallSumOp, eq::DiscreteTransport, U::State, b::Int, prm, wall, Y, N, nb, g) = U
+# `WallSumOp` that says its application reads no other block of a ghost: a split state holds the rows of each part's share
+# of the ghosts only (`wall_apply_reads_blocks`)
+struct WallSumLocal end
+HyperCloudCore.uses_wall_state(::WallSumLocal) = true
+HyperCloudCore.wall_reduction_type(::WallSumLocal, eq::DiscreteTransport) = Float64
+@inline HyperCloudCore.block_wall_reduce(::WallSumLocal, eq::DiscreteTransport, Y, N, nb, g, wall, Yw) = HyperCloudCore.block_wall_reduce(WallSumOp(), eq, Y, N, nb, g, wall, Yw)
+@inline HyperCloudCore.block_wall_apply(::WallSumLocal, eq::DiscreteTransport, U::State, b::Int, prm, wall, Y, N, nb, g) = U
+HyperCloudCore.wall_apply_reads_blocks(::WallSumLocal, eq) = false
 # An operator that reaches its kernels only in its kernel form (`kernel_tables`): `WallSumHost` has the host-side hooks only
 # (a kernel that got it failed with a MethodError), its form is `WallSumOp`; `WallProbeHost` the same for the standard
 # ghost fit; `BadFormOp`'s form disagrees with it on `uses_wall_state`

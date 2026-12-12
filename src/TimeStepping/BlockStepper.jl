@@ -231,6 +231,15 @@ block_wall_reduce(op, eq, Y, N, nb, g, wall, Yw) = error("`block_wall_reduce` wi
 @inline _wall_reduce(op, eq, S, N, nb, g, wall, Sw) = block_wall_reduce(op, eq, S, N, nb, g, wall, Sw)
 "The ghost state of block `b` from its mirrored value and the wall parameters (see [`wall_reduction_type`](@ref))."
 block_wall_apply(op, eq, U, b, params, wall, Y, N, nb, g) = error("`block_wall_apply` not implemented for $(typeof(op)) on $(typeof(eq))")
+"""
+    wall_apply_reads_blocks(op, eq) -> Bool
+
+Whether `block_wall_apply` of the kernel form `op` of a wall operator reads other blocks of the ghost (its `Y`
+argument, e.g. a velocity reflected into another block). Default `true`. On a state split over devices
+([`BlockDevices`](@ref)) an operator that returns `false` lets every part hold the mirrored ghost rows of all blocks
+for its share of the ghosts only (the reduction runs there), instead of the rows of all ghosts. Host-only.
+"""
+wall_apply_reads_blocks(op, eq) = true
 
 """
     BlockOf(eq, b[, speeds]) <: HyperbolicPDE{D, W, T}

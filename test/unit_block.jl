@@ -1456,6 +1456,30 @@ using HyperCloudCore: kernel_ir_findings
         gl = [i for i in 1:pg1.meta.N if pg1.core.is_boundary[i] && pg1.core.tags[i] == 1]
         @test all(pt -> parent(pt.ts.wall_params[1])[gl] == parent(ts1.wall_params[1])[gl], devs.parts)
         @test host_state(devs) == collect(view(parent(bs1.data), 1:(4 * bs1.N[])))
+        # every part reduces its share of the ghosts (and hands the parameters to the others); an operator whose application
+        # reads no other block gets the rows of all blocks for the part's share only: bit for bit the single stepper as well
+        @test all(pt -> haskey(pt.rows, (:share, (1, 2))), devs.parts)
+        bcl() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumLocal(); bounded = false), 2 => MirrorBC(WallSumLocal(); bounded = false))
+        for ranges in ([1:1, 2:3, 4:4], [1:2, 3:4], [1:1, 2:2, 3:3, 4:4])
+            parts = map(ranges) do r
+                pgp = block_pg_1d(60, 2; bc = bcl())
+                tsp = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64); blocks = r)
+                bsp = BlockState(eq2, pgp; blocks = r)
+                set_block_states!(field2, bsp, pgp)
+                BlockPart(pgp, tsp, bsp)
+            end
+            devl = BlockDevices(eq2, parts)
+            for k in 0:4
+                devl(k * 1e-3, 1e-3)
+            end
+            @test all(pt -> parent(pt.ts.wall_params[1])[gl] == parent(ts1.wall_params[1])[gl], devl.parts)
+            @test host_state(devl) == collect(view(parent(bs1.data), 1:(4 * bs1.N[])))
+            ngh = length(devl.ghosts[(1, 2)][1])
+            # (the rows of all ghosts are not gathered; a part receives the rows of all blocks of its share)
+            @test all(pt -> length(pt.rows[(1, 2)][1]) == 0, devl.parts)
+            @test sum(pt -> length(pt.rows[(:share, (1, 2))].r), devl.parts) == ngh
+            @test all(pt -> 4 * length(pt.rows[(:share, (1, 2))].r) <= length(pt.rows[(:share, (1, 2))].recv[2]) < 4 * ngh, devl.parts)
+        end
         # the kernels get the operator in its kernel form (`kernel_tables`), on a whole and on a split state; the host-side
         # hooks the operator itself
         bch() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumHost(); bounded = false), 2 => MirrorBC(WallSumHost(); bounded = false))
