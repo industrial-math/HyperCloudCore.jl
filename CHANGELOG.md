@@ -14,8 +14,8 @@ changelog.
 
 - The initial cloud next to a moving piece or free body is settled by the sweep's rules: the grid constructor applies
   the sweep's removal, insertion and static-ghost tests at `t = 0`, so a sweep at zero velocity changes nothing. A
-  jittered cloud left lattice points next to a piece empty, which the first sweep of a body at rest inserted (1–12
-  next to a disc, bar or ball at n = 24). Runs with moving pieces and a jittered cloud can change (their initial
+  jittered cloud left lattice points next to a piece empty, which the first sweep of a body at rest inserted (1–8
+  per jittered grid of the test, n = 24). Runs with moving pieces and a jittered cloud can change (their initial
   cloud); runs without moving pieces are bit for bit the same.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
