@@ -975,13 +975,15 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
     # moving pieces: the ghosts and the region at the step's time first (the sweep may change the particle set)
     has_moving_pieces(pg.geometry) &&
         _with_block_vectors(v -> _sync_boundaries!(pg, T(time), max_order; states = v), bs, pg)
-    # free bodies: the velocities of this step from the load of the fluid at its start (the moments of every particle
-    # over its blocks)
-    has_free_bodies(pg.geometry) &&
-        advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N,
-                                                                  (out, parent(bs.data), _keq(ts, eq), pg.meta.N, nb)))
-    # the step of the one part that holds the whole state, without exchanges
-    _step_parts!(_NoExchange(), (_OnePart(pg, ts, bs),), eq, time, dt)
+    # the step of the one part that holds the whole state, without exchanges (with free bodies: their step from the load
+    # at its start, the moments of every particle over its blocks)
+    parts = (_OnePart(pg, ts, bs),)
+    if has_free_bodies(pg.geometry)
+        _step_parts!(_NoExchange(), parts, eq, time, dt,
+                     (out, Y) -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, _keq(ts, eq), pg.meta.N, nb)))
+    else
+        _step_parts!(_NoExchange(), parts, eq, time, dt)
+    end
     has_moving_pieces(pg.geometry) &&
         _with_block_vectors(v -> sweep_boundaries!(pg, time, time + dt, max_order; states = v), bs, pg)
     return nothing
@@ -1424,6 +1426,31 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
         full && _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
         _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full), parts)
     end
+    return nothing
+end
+# What the parts keep of the right-hand side of a stage nothing reads (see the standard part's method): the orders a
+# moving grid caps at the stage's neighbourhood, from the pre-pass of the first chunk of blocks (the cap depends on the
+# neighbour count only, not on the block). The gradients are per launch slot and read by nothing after the pass (the flag
+# pass of MOOD gathers its own), and a static grid caps nothing a full pass at its first stage did not: nothing to do
+# there. A partial pass (a MOOD re-form) caps nothing new either: the geometry is that of the full one.
+function _parts_gather!(ex, parts, eq, i::Int, full::Bool)
+    p1 = first(parts)
+    (full && _is_moving(p1.pg)) || return nothing
+    N  = p1.pg.meta.N
+    _foreach_part(pt -> _launch_gather!(pt.ts, pt.pg, i, N, _num_local(pt.ts)), parts)
+    return nothing
+end
+function _launch_gather!(ts::BlockTimeStepper, pg, i::Int, N::Int, nb::Int)
+    stages  = ts.stages
+    interp  = stages.divergence_interpolator
+    backend = get_backend()
+    prepare_geometry!(interp, pg)
+    blocks  = first(_launch_chunks(ts, nb))
+    args    = (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, _slot_stride(stages, pg)),
+               PerSlot((interp, ts.grad_scratch), N), pg, stages.work.changed, true)
+    _split_paths(interp, backend) ?
+        _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = _block_offset(ts)) :
+        foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = _block_offset(ts))
     return nothing
 end
 # The frame velocity of every particle at the stage state `i` from the part's blocks (the stepper of a whole state; the

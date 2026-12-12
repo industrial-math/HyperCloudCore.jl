@@ -550,12 +550,13 @@ function _in_box(x::T, lo::T, hi::T, period::Int, L::T, invL::T) where {T}
     return 2 * half >= L || abs(dx - L * round(dx * invL)) <= half
 end
 
-function _bin_points(pos, isb, N::Int, lo::Space{D, T}, hi::Space{D, T}, h::T, L, invL) where {D, T}
+# (the particles `i` with `skip[i]` are left out)
+function _bin_points(pos, skip, N::Int, lo::Space{D, T}, hi::Space{D, T}, h::T, L, invL) where {D, T}
     periods = ntuple(d -> iszero(L[d]) ? 0 : max(1, floor(Int, L[d] / h)), Val(D))
     widths = Space{D, T}(ntuple(d -> periods[d] == 0 ? h : L[d] / periods[d], Val(D)))
     cells = Dict{NTuple{D, Int}, Vector{Int}}()
     @inbounds for i in 1:N
-        isb[i] && continue
+        skip[i] && continue
         x = pos[i]
         # (the box, on a periodic axis with its periodic images: the particles of the whole periodic cloud were binned for
         # every body and step, 1.27 MB and 0.6 ms per load on 25 555 particles instead of 17 kB and 0.03 ms)
@@ -566,10 +567,37 @@ function _bin_points(pos, isb, N::Int, lo::Space{D, T}, hi::Space{D, T}, h::T, L
     return _PointBins{D, T}(cells, widths, periods, L, invL)
 end
 
-# The value at `x` of the weighted least-squares fit (degree 0 or 1) of `vals` at the particles within `r` of `x`;
-# `nothing` without a particle in reach. Degree 1 falls back to the weighted mean where the particles do not span the
-# directions (fewer than D + 2 of them, or a degenerate normal matrix).
-function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}}, x::Space{D, T}, r::T, degree::Int) where {D, T, K}
+# The weighted least-squares fit at a surface point (degree 0 or 1) of `vals` at the particles within `r` of `x`, each
+# with the weight `ω(i) w(|x_i − x|)` (`ω(i) ∈ [0, 1]`, `w` falls to zero at the reach `r`, so a particle that enters or
+# leaves the reach changes the fit continuously). Returns the value at `x` and the sum of the weights, `nothing` without
+# a particle of positive weight. The linear part is fitted only along the directions the particles span well enough
+# for the extrapolation to `x`: on the eigenvectors of the weighted covariance `C` of the positions (centred, in a second
+# pass: no cancellation of `Σ w dx²` against `(Σ w dx)²`, which gave a positive determinant to a column of collinear
+# Float32 points), with the eigenvalue `λ` against the squared distance of the stencil's centroid `x̄` from `x`,
+# `s = λ / (|x̄|² + κ r²)`: the full gradient for `s ≥ s₁`, none (the weighted mean along that direction) for `s ≤ s₀`,
+# a smooth blend between. Leaving out a direction `v` costs `(v ⋅ x̄)(v ⋅ ∇f)`, fitting it amplifies what is not affine
+# in the data by `|v ⋅ x̄| / √λ ≤ 1 / √s`: so a gradient is dropped only where its lever is long (at most `1/√s₁ ≈ 16`
+# kept in full). An absolute bound in `λ / r²` alone (1e-3…4e-3 up to 0.10) could not tell the three ghosts at a
+# facet next to a corner (`λ / r² ≈ 0.002`, lever 10, a linear pressure on the L 1 % off) from an almost collinear
+# column. The gradient is `f(C) B`, `f(λ) = φ(s(λ)) / λ`, a continuous function of the positions (`x̄` is), so that a
+# particle that spans a new direction does not switch the result, and nothing is solved with a matrix near singular:
+# without any extrapolation nothing is fitted below `λ / r² = κ s₀ = 4e-5`, far above round-off in both float types
+# (a collinear column in Float32: `λ / r² ~ 1e-13`).
+const _FIT_S0 = 1e-3
+const _FIT_S1 = 4e-3
+const _FIT_KAPPA = 0.04
+_keep_all(i) = true
+# The weight of a ghost at a facet by the alignment `c = n_i ⋅ n` of its wall normal with the facet's: one from
+# `c ≥ 0.9`, none for `c ≤ 0.5` (the ghosts of the other side of a thin body, or of another face behind a corner, hold
+# the wall's condition for another normal), smooth between
+@inline _align_weight(c::T) where {T} = (u = clamp((c - T(0.5)) / T(0.4), zero(T), one(T)); u * u * (3 - 2u))
+@inline _fit_weight(d2, r2, ::Type{T}) where {T} = exp(-T(4) * d2 / r2) - exp(-T(4))
+@inline function _fit_ramp(s::T) where {T}
+    u = clamp((s - T(_FIT_S0)) / T(_FIT_S1 - _FIT_S0), zero(T), one(T))
+    return u * u * (3 - 2u)
+end
+function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}}, x::Space{D, T}, r::T, degree::Int,
+                 keep::F = _keep_all) where {D, T, K, F}
     ranges = ntuple(Val(D)) do d
         c = floor(Int, x[d] / bins.h[d])
         nr = ceil(Int, r / bins.h[d])
@@ -579,43 +607,45 @@ function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}
         last = period == 0 ? c + nr : min(c + nr, first + period - 1)
         first:last
     end
-    sw = zero(T); s0 = zero(SVector{K, T})
-    A  = zero(MMatrix{D, D, T, D * D}); b1 = zero(Space{D, T}); B = zeros(MMatrix{D, K, T, D * K})
-    cnt = 0
     r2 = r * r
+    # the particles in reach with their weights (`ω(i) w`)
+    idx = Int[]; ws = T[]
     for cell in CartesianIndices(ranges)
         key = ntuple(d -> _body_bin(cell[d], bins.periods[d]), Val(D))
         list = get(bins.cells, key, nothing)
         list === nothing && continue
         @inbounds for i in list
-            dx = _wrapped_diff(pos[i], x, bins.L, bins.invL)
-            d2 = sum(abs2, dx)
+            d2 = sum(abs2, _wrapped_diff(pos[i], x, bins.L, bins.invL))
             d2 < r2 || continue
-            w = exp(-T(4) * d2 / r2)
-            v = vals[i]
-            sw += w; s0 += w * v; b1 += w * dx; cnt += 1
-            if degree >= 1
-                for a in 1:D
-                    for c in 1:D
-                        A[a, c] += w * dx[a] * dx[c]
-                    end
-                    for k in 1:K
-                        B[a, k] += w * dx[a] * v[k]
-                    end
-                end
-            end
+            w = T(keep(i)) * _fit_weight(d2, r2, T)
+            w > zero(T) || continue
+            push!(idx, i); push!(ws, w)
         end
     end
-    cnt == 0 && return nothing
+    isempty(idx) && return nothing
+    sw = sum(ws)
+    s0 = zero(SVector{K, T}); b1 = zero(Space{D, T})
+    @inbounds for (i, w) in zip(idx, ws)
+        s0 += w * vals[i]; b1 += w * _wrapped_diff(pos[i], x, bins.L, bins.invL)
+    end
     mean = s0 / sw
-    (degree >= 1 && cnt >= D + 2) || return mean
-    # value at x of the fit v ≈ c + g ⋅ dx: the normal equations with the mean eliminated
+    degree >= 1 || return mean, sw
     xb = b1 / sw
-    Ac = SMatrix{D, D, T, D * D}(A) / sw - xb * xb'
-    (det(Ac) > (T(1e-6) * tr(Ac) / D)^D && isfinite(det(Ac))) || return mean
-    Bc = SMatrix{D, K, T, D * K}(B) / sw - xb * mean'
-    G  = Ac \ Bc                                    # D × K: the gradients
-    return mean - (G' * xb)
+    C = zero(SMatrix{D, D, T, D * D}); B = zero(SMatrix{D, K, T, D * K})
+    @inbounds for (i, w) in zip(idx, ws)
+        dx = _wrapped_diff(pos[i], x, bins.L, bins.invL) - xb
+        C += w * (dx * dx'); B += w * (dx * (vals[i] - mean)')
+    end
+    E = eigen(Symmetric(C / sw))
+    lever = sum(abs2, xb) + T(_FIT_KAPPA) * r2       # (the squared reach of the extrapolation, see above)
+    G = zero(SMatrix{D, K, T, D * K})               # D × K: the gradients, along the directions the particles span
+    for k in 1:D
+        φ = _fit_ramp(E.values[k] / lever)
+        φ > zero(T) || continue
+        v = E.vectors[:, k]
+        G += (φ / E.values[k]) * (v * (v' * (B / sw)))
+    end
+    return mean - (G' * xb), sw
 end
 
 """
@@ -623,9 +653,29 @@ end
 
 The force and the torque about the centre of mass that the fluid exerts on the free body of the moving `piece` at
 time `t`: the sum over the facets of the body's surface of the traction
-[`wall_traction`](@ref)`(eq, m, wall)` with the stress moments `m` of the fluid fitted at the facet from the interior
-particles within the stencil radius (`moments[i]` = [`stress_moments`](@ref) of particle `i`; host arrays). A facet
-without an interior particle in reach contributes nothing.
+[`wall_traction`](@ref)`(eq, m, wall)` with the stress moments `m` fitted at the facet from the **body's ghost
+particles** within the stencil radius (`moments[i]` = [`stress_moments`](@ref) of particle `i`, `positions` and
+`is_boundary` host arrays of the grid's particles). The state of a ghost is what the wall's condition makes of the
+fluid: for a diffuse kinetic wall the incident half of the distribution taken at the ghost's mirror point and the
+emission of the wall at its foot point. (The interior particles carry what the wall emits only as far as the scheme
+has transported it: in a uniform gas their fit has the same momentum flux on every side of the body and no force at
+all, while a diffuse wall in a drifting gas takes the drag of what it emits.) The fit (degree `fit_degree` of the
+body, see [`free_body`](@ref)) extrapolates the ghosts' moments to the facet; affine, it cancels the error of the
+ghosts' depth to first order (a mean keeps it).
+
+- The weights fall to zero at the stencil radius, and a ghost counts with the alignment of its stored wall normal with
+  the facet's (fully from a cosine of 0.9, not at all below 0.5: the ghosts of the other face of a thin body, or of
+  another face behind a corner, hold the condition for another normal).
+- The linear part is fitted only along the directions the ghosts span well enough for the extrapolation to the facet
+  (the eigenvalues of their weighted covariance against the squared distance of their weighted centroid from the facet
+  plus `0.04 r²`: in full above `1/250`, not below `1/1000`, blended between), else the weighted mean: no solve with
+  a near-singular matrix, in Float32 neither; a linear field in ghosts that span the plane, such as the three next to
+  a corner, is reproduced exactly.
+- Where the ghosts in reach weigh less than one ghost at half the radius, the fit of the interior particles is blended
+  in; a facet without either contributes nothing.
+
+Every weight and blend is continuous in the positions, so that a particle crossing the radius or a ghost band that
+thins out does not switch the load.
 """
 function body_load(eq, pg::ParticleGrid{D, M, T}, piece::Moving{D, T}, moments::AbstractVector{SVector{K, T}}, positions,
                    is_boundary, t) where {D, M, T, K}
@@ -639,14 +689,33 @@ function body_load(eq, pg::ParticleGrid{D, M, T}, piece::Moving{D, T}, moments::
     Xs   = [body_to_world(m, y) for y in surf.points]
     lo   = Space{D, T}(ntuple(d -> minimum(x -> x[d], Xs) - r, Val(D)))
     hi   = Space{D, T}(ntuple(d -> maximum(x -> x[d], Xs) + r, Val(D)))
-    bins = _bin_points(positions, is_boundary, pg.meta.N, lo, hi, r, pg.domain.L_wrap, pg.domain.invL_wrap)
+    N    = pg.meta.N
+    L, invL = pg.domain.L_wrap, pg.domain.invL_wrap
+    # the body's ghosts (the boundary particles of the piece's tags) with their wall normals, and the interior particles
+    k    = findfirst(p -> p === piece, pg.geometry.pieces)
+    pot  = pg.geometry.piece_of_tag
+    tags = Array(view(parent(pg.core.tags), 1:N))
+    nrm  = Array(view(parent(pg.core.normals), 1:N))
+    ghost(i) = is_boundary[i] && tags[i] < length(pot) && pot[tags[i] + 1] == k
+    gbins = _bin_points(positions, [!ghost(i) for i in 1:N], N, lo, hi, r, L, invL)
+    bins = _bin_points(positions, is_boundary, N, lo, hi, r, L, invL)
     a, Ωd = _pose_derivatives(piece, T(t))
     F = zero(Space{D, T}); τ = zero(SVector{_nang(Val(D)), T})
     for s in eachindex(Xs)
         x  = Xs[s]
-        mo = _fit_at(bins, positions, moments, x, r, b.fit_degree)
-        mo === nothing && continue
         n  = side * (m.R * surf.normals[s])                     # out of the fluid, into the wall
+        # (the ghosts of the faces on the other side of a thin body, or behind a corner, are not this facet's)
+        gf = _fit_at(gbins, positions, moments, x, r, b.fit_degree, @inline(i -> _align_weight(sum(nrm[i] .* n))))
+        # where the ghosts thin out (less weight than one ghost at half the reach), the fit of the interior particles
+        # takes over, continuously: none at all only for a facet without either
+        β  = gf === nothing ? zero(T) : min(one(T), last(gf) / _fit_weight(r * r / 4, r * r, T))
+        if β < one(T)
+            fi = _fit_at(bins, positions, moments, x, r, b.fit_degree)
+            fi === nothing && gf === nothing && continue
+            mo = fi === nothing ? first(gf) : gf === nothing ? first(fi) : β * first(gf) + (one(T) - β) * first(fi)
+        else
+            mo = first(gf)
+        end
         wall = WallPoint{D, T, D * D}(x, n, zero(T), body_velocity(m, x), a + (Ωd + m.Ω * m.Ω) * (x - m.c), m.Ω,
                                       zero(SMatrix{D, D, T, D * D}))
         f  = surf.weights[s] * wall_traction(eq, mo, wall)
@@ -842,8 +911,10 @@ end
     advance_bodies!(eq, pg, t, dt, launch!)
 
 Starts the step from `t` to `t + dt` of every free body of the grid: the load of the fluid at `t` (if the equation
-has one, [`stress_moments_type`](@ref)), the contact model, the clearance. `launch!(out)` fills `out[p]` with the stress moments
-of particle `p` (the kernel pass of the stepper over its state).
+has one, [`stress_moments_type`](@ref); [`body_load`](@ref), from the states of the body's ghosts), the contact model,
+the clearance. `launch!(out)` fills `out[p]` with the stress moments of particle `p`, ghosts included. (The steppers
+apply the boundary conditions at `t` to a copy of their state, at the scheme's orders, and take the moments from it:
+the ghosts of the state itself hold the conditions of the previous step's end, or the interpolated states of a sweep.)
 """
 function advance_bodies!(eq, pg::ParticleGrid{D, M, T}, t, dt, launch!) where {D, M, T}
     geom = pg.geometry

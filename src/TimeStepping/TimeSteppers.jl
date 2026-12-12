@@ -12,8 +12,8 @@ The masks are `Growable` buffers with arrays of type `storage`. `inadmissible` c
 accepted while not admissible in the last step (see `mood_inadmissible`), `warned` whether that was reported.
 `diagnostics` is the container of the MOOD diagnostics ([`MOODDiagnostics`](@ref)), `nothing` without them; `scale` the
 scale of every particle's state for a criterion that reads it ([`MOODk`](@ref)), `nothing` otherwise; `levels` the
-neighbourhood minimum of the orders of every particle for the interface orders of `EPD2` (`nothing` for the other
-strategies), refreshed before every flux pass.
+neighbourhood minimum of the orders of every particle for the interface orders of `EPD2` with MUSCL (`nothing` for the
+other strategies and schemes), refreshed before every flux pass.
 """
 struct MOODWork{GB <: Growable{Bool}, GI <: Growable{Int}, DG <: Union{Nothing, MOODDiagnostics}, GS <: Union{Nothing, Growable},
                 GL <: Union{Nothing, Growable{Int}}}
@@ -175,7 +175,7 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     _check_wall_scheme(div_interp)
     _check_max_eigenvalue(pde)
     work = MOODWork(AT; diagnostics = _new_diagnostics(mood, T, M, AT), scale = _needs_scale(mood.criterion) ? Growable{T}(AT) : nothing,
-                    levels = mood.strategy isa EPD2 ? Growable{Int}(AT) : nothing)
+                    levels = mood.strategy isa EPD2 && div_interp isa MUSCL ? Growable{Int}(AT) : nothing)
     ratio = (mood_substeps && C > 0) ? T(1 / C) : zero(T)
     # the stage arrays: one buffer each, or (`low_storage`) the buffers of the storage plan, shared by arrays whose lifetimes
     # in a step do not overlap
@@ -210,9 +210,12 @@ end
 # - `K_E[i]` is read by the predictors of the later stages and the final combination with a non-zero coefficient (`a_t`,
 #   `b_t`); `K_I[i]` likewise (`a`, `b`), and written at `F_i`; an array a step never writes (`_explicit_rhs_used`,
 #   `_implicit_rhs_written`) gets no interval (a buffer of its own that is never sized).
-# - `Y_i` is read by the right-hand side of its stage (if that is used), and with MOOD through checkpoint `i + 1` (the
-#   reference of a substep, the recomputation of `K_E[i]`, the regathered gradients); with MOOD `K_E[i]` lives through
-#   checkpoint `i + 1` too, the `K_I` through the final checkpoint (the implicit parts of the checks, the substeps).
+# - `Y_i` is read by the right-hand side of its stage, also where that is skipped (the pre-pass that a skipped evaluation
+#   keeps on a moving grid reads it, `_parts_gather!`), and with MOOD through checkpoint `i + 1` (the reference of a
+#   substep, the recomputation of `K_E[i]`, the regathered gradients); with MOOD `K_E[i]` lives through checkpoint `i + 1`
+#   too, the `K_I` through the final checkpoint (the implicit parts of the checks, the substeps). `Y_1` is written before
+#   the stage's form already with free bodies (the conditions on a copy of the state for their load,
+#   `_advance_free_bodies!`: event 0, before every other array is written).
 # - A stiffly accurate tableau (`_stiff_final`) without MOOD keeps the last stage's predictor in `acc` (the stage solves
 #   a copy of it), and its final combination reads `acc` and `K_I[s]` only.
 # ARS222 without MOOD: `Y_1`, `Y_2`, `acc`; `K_E[1]`, `Y_3`; `K_I[2]`, `K_I[3]`; `K_E[2]` and the final combination: 4
@@ -220,7 +223,7 @@ end
 function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Bool)
     stiff = !mood && _stiff_final(bt, s)
     # (three events per stage: the predictor, the rest of the form (a stiff final's last stage: its solve on a copy of the
-    # predictor), the right-hand side)
+    # predictor), the right-hand side; event 0 the load of free bodies)
     P(i) = 3i - 2
     F(i) = (stiff && i == s) ? 3i - 1 : 3i - 2
     R(i) = 3i
@@ -238,7 +241,7 @@ function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Boo
     iv = Tuple{Int, Int, Symbol, Int}[]            # (first event, last event, array kind, stage)
     for i in 1:s
         next = i < s ? F(i + 1) : fin
-        push!(iv, (F(i), max(used_E(i) ? R(i) : F(i), mood ? next : 0), :Y, i))
+        push!(iv, (i == 1 ? 0 : F(i), max(R(i), mood ? next : 0), :Y, i))
         used_E(i) && push!(iv, (R(i), max(R(i), last_read(bt.a_t, bt.b_t, i), mood ? next : 0), :E, i))
         used_I(i) && push!(iv, (F(i), max(F(i), last_read(bt.a, bt.b, i), mood ? fin : 0), :I, i))
     end
@@ -610,8 +613,11 @@ _part_launch(body::F, pt::_StandardPart, args::Tuple) where {F} = foreach_partic
 
 # The step of the parts from `time` to `time + dt` (see `GeneralRKTimeStepper` for the algorithm): the stages with the
 # MOOD checkpoints, in lockstep over the parts
-function _step_parts!(ex, parts, eq, time::Real, dt::T) where {T}
+function _step_parts!(ex, parts, eq, time::Real, dt::T, body_moments! = nothing) where {T}
     _foreach_part(pt -> _part_begin!(pt, eq, time, dt), parts)
+    # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step are
+    # then a function of time, like those of the pieces with a prescribed motion)
+    body_moments! === nothing || _advance_free_bodies!(ex, parts, eq, time, dt, body_moments!)
     p1        = first(parts)
     sb1       = _part_stages(p1)
     s         = sb1.num_stages
@@ -632,7 +638,11 @@ function _step_parts!(ex, parts, eq, time::Real, dt::T) where {T}
             _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
             moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
         end
-        _explicit_rhs_used(sb1, i) && _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
+        if _explicit_rhs_used(sb1, i)
+            _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
+        else
+            _parts_gather!(ex, parts, eq, i, true)                  # (the side effects of the skipped pass)
+        end
     end
     _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
     _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
@@ -646,7 +656,9 @@ end
 # neither for its last explicit stage (ARS222: `b̃₃ = 0`) nor for the explicit evaluation of its first implicit stage
 # (`a[:, 1] = b₁ = 0`): those passes (a flux pass, a reduction of the sources and their evaluation, a third of the
 # transport of a step) computed what the predictor skips (`_stage_sum` adds no term with a zero coefficient, and so do
-# the implicit terms of the MOOD checks, `_implicit_sum`). The results are bit for bit those of the full evaluation.
+# the implicit terms of the MOOD checks, `_implicit_sum`). What the pass leaves behind besides the right-hand side is still
+# done (`_parts_gather!`: the orders a moving grid caps, the gradients MOOD reads): every result, order, MOOD flag and
+# diagnostic is bit for bit that of the full evaluation.
 _explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a_t, sb.tableau.b_t, i, i + 1)
 _implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)
 function _column_used(A, b, i::Int, from::Int)
@@ -711,7 +723,7 @@ function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
             copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
             expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
         end
-        _explicit_rhs_used(sb1, i - 1) && _parts_rhs!(ex, parts, eq, i - 1, t_prev, false)
+        _explicit_rhs_used(sb1, i - 1) ? _parts_rhs!(ex, parts, eq, i - 1, t_prev, false) : _parts_gather!(ex, parts, eq, i - 1, false)
         full = false
     end
 end
@@ -1016,6 +1028,15 @@ function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i
     compute_explicit_rhs!(ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
     return nothing
 end
+# What a stage whose right-hand side nothing reads keeps of it (`_explicit_rhs_used`): the pre-pass, whose order caps and
+# gradient cache outlive the pass. MOOD's flag pass at the next checkpoint reads the gradients (MOODu2/u3/k, ShockOnly),
+# the next step, adaptivity and the caller read the orders (a moving grid caps them at the stage's neighbourhood), and
+# `cached_gradients` is public: all as after the full evaluation, bit for bit, at the cost of the pre-pass.
+function _parts_gather!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, full::Bool)
+    pt = only(parts)
+    _explicit_gather!(pt.ts, pt.pg, pt.ts.Y_stages[i], full)
+    return nothing
+end
 
 """
     compute_explicit_rhs!(ts, eq, pg, K_E, K_X, K_V, V_k, Y, t, full)
@@ -1035,12 +1056,8 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     mover   = pg.mover
     moving  = _is_moving(pg)
 
-    prepare_geometry!(interp, pg)   # refreshes geometry caches only if the grid changed
-
-    # (on a device the passes of MUSCL run split: the particles with the cached fit, then the others, see `_CommonPath`)
+    _explicit_gather!(ts, pg, Y, full)
     split = _split_paths(interp, backend)
-    args = (Y, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, pg, ts.work.changed, full)
-    split ? _foreach_particle_paths(_rhs_gather!, backend, N, args, Val(5)) : foreach_particle(_rhs_gather!, backend, N, args)
     args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, _flux_strategy(ts.mood.strategy, ts.work, pg), mover, pg,
             ts.explicit_sources, ts.work.dirty, full, moving, t, zero(State{M, T}), zero(Space{D, T}))   # (20 arguments)
     walls = _scheme_flux(interp)
@@ -1052,6 +1069,21 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     end
     # (walls that close their pairs: the closure for the pair defects next to them, see `WallFaces`)
     _wall_closure!(_scheme_flux(interp), ts, eq, pg, K_E, Y, full)
+    return nothing
+end
+
+# The scheme's pre-pass of `compute_explicit_rhs!` alone (no flux pass): the cached gradients of `Y` and the orders a
+# starved neighbourhood caps (MUSCL), on all interior particles or on `work.changed` (`full = false`). Also what is left
+# of the right-hand side of a stage the tableau never reads (`_parts_gather!`).
+function _explicit_gather!(ts::GeneralRKTimeStepper, pg, Y, full::Bool)
+    N       = pg.meta.N
+    interp  = ts.divergence_interpolator
+    backend = get_backend()
+    prepare_geometry!(interp, pg)   # refreshes geometry caches only if the grid changed
+    # (on a device the passes of MUSCL run split: the particles with the cached fit, then the others, see `_CommonPath`)
+    args = (Y, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, pg, ts.work.changed, full)
+    _split_paths(interp, backend) ? _foreach_particle_paths(_rhs_gather!, backend, N, args, Val(5)) :
+                                    foreach_particle(_rhs_gather!, backend, N, args)
     return nothing
 end
 
@@ -1178,13 +1210,31 @@ end
 function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid, time::Real, dt::T) where {D, M, T}
     max_order = scheme_order(ts.divergence_interpolator)
     has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), max_order)
-    # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step
-    # are then a function of time, like those of the pieces with a prescribed motion)
-    has_free_bodies(pg.geometry) &&
-        advance_bodies!(eq, pg, time, dt, out -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, pg.rhos, eq)))
-    # the step of the one part, the stepper's grid and state
-    _step_parts!(_NoExchange(), (_StandardPart(pg, ts),), eq, time, dt)
+    # the step of the one part, the stepper's grid and state (with free bodies: their step from the load at its start)
+    parts = (_StandardPart(pg, ts),)
+    if has_free_bodies(pg.geometry)
+        _step_parts!(_NoExchange(), parts, eq, time, dt,
+                     (out, Y) -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, eq)))
+    else
+        _step_parts!(_NoExchange(), parts, eq, time, dt)
+    end
     has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
+    return nothing
+end
+
+# The step of the free bodies from `time` to `time + dt` (`advance_bodies!`), from the load of the fluid at the step's
+# start: the traction of their ghosts' states (`body_load`), which must be what the wall's conditions make of the state
+# at `time`. The state's own ghosts are not that: they hold the conditions of the previous step's end with that step's
+# orders, and after the sweep of a moving piece the interpolated states of the particles it moved. The conditions run on
+# a copy of the state in the first stage's buffer (after `_part_begin!`: the orders at the maximum and `rho_n` the
+# state, as in the step's first stage, whose predictor then overwrites the whole buffer), and the moments are taken
+# from there. Nothing else is written: the state, the orders and the MOOD state stay as they are.
+# `moments!(out, Y)` fills `out[p]` with the stress moments of particle `p` of the state array `Y` (of a part's layout).
+function _advance_free_bodies!(ex, parts, eq, time, dt, moments!::F) where {F}
+    _foreach_part(pt -> copyto!(parent(_part_stage(pt, 1)), 1, _part_state(pt), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
+    _parts_apply_bcs!(ex, parts, eq, 1, time)
+    pt = only(parts)                                        # (a state split over devices has no free bodies)
+    advance_bodies!(eq, pt.pg, time, dt, out -> moments!(out, parent(_part_stage(pt, 1))))
     return nothing
 end
 

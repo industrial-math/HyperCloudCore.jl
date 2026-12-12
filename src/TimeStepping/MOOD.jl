@@ -100,7 +100,9 @@ end
 # EPD2 in a flux pass: the neighbourhood minimum of every particle's order from a table made once per pass (after the
 # pre-pass, which may lower orders of starved stencils), so that a pair reads two entries instead of walking both neighbour
 # lists (a quarter of the cost of a 2-D BGK flux pass and more in 3-D, 80 neighbours). The same orders. `_flux_strategy`
-# makes the table (`work.levels`) and gives the strategy the flux kernels get.
+# makes the table (`work.levels`) and gives the strategy the flux kernels get. Only for the built-in MUSCL, whose flux
+# loop takes any strategy (the stepper sizes `work.levels` for it alone): every other scheme, one defined outside the
+# package included, gets `EPD2` itself, as its call `interp(eq, i, …, strategy)` was made before the table.
 struct _EPD2Levels{V <: AbstractVector{Int}} <: MOODStrategy
     levels::V
 end
@@ -112,11 +114,13 @@ end
 @inline _interface_side(s::_EPD2Levels, pg, i) = @inbounds s.levels[i]
 @inline _pair_orders(s::_EPD2Levels, pg, side_i::Int, i, j) = (o = min(side_i, (@inbounds s.levels[j])); (o, o))
 _flux_strategy(s::MOODStrategy, work, pg) = s
-function _flux_strategy(::EPD2, work, pg)
+_flux_strategy(s::EPD2, work, pg) = _epd2_levels(s, work.levels, pg)
+_epd2_levels(s::EPD2, ::Nothing, pg) = s
+function _epd2_levels(::EPD2, levels::Growable{Int}, pg)
     N = pg.meta.N
-    ensure_capacity!(work.levels, N)
-    foreach_particle(_levels_body!, get_backend(), N, (work.levels, pg))
-    return _EPD2Levels(parent(work.levels))
+    ensure_capacity!(levels, N)
+    foreach_particle(_levels_body!, get_backend(), N, (levels, pg))
+    return _EPD2Levels(parent(levels))
 end
 @inline function _levels_body!(i, levels, pg)
     @inbounds levels[i] = _nb_min_order(pg, i)
