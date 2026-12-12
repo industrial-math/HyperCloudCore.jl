@@ -158,3 +158,28 @@ end
         @test layer(T, shift) == ref
     end
 end
+
+@testset "A checkpoint whose ghosts carry a tag the rebuilt grid has none of" begin
+    # `piece_of_tag` is built from the ghosts of the grid at construction. A checkpoint of another version can hold
+    # ghosts of a face the rebuilt grid has none of (a checkpoint of 0.10 restored next to a first layer that had
+    # emptied the face: 11 ghosts stayed still): the restore finds their piece from the checkpoint's ghosts.
+    mk() = let T = Float64, h = 1 / 16
+        pl = Moving(Tagged(Cuboid((0.25, 0.5), (0.75, 0.58)), i -> 10 + i), translating((0.0, 0.2)))
+        geom = GeometricDomain(Tagged(Cuboid((0.0, 0.0), (1.0, 1.0)), 1) - pl; mins = (0.0, 0.0), maxs = (1.0, 1.0),
+                               bc_map = Dict{Int, AbstractBoundaryCondition}(i => MirrorBC(; degree = 1) for i in [1; 11:14]))
+        ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 1)
+    end
+    ck = checkpoint_state(mk())
+    pg = mk()
+    # the rebuilt grid as if it had no ghosts of the face 13 (another layout)
+    N = pg.meta.N
+    for i in 1:N
+        pg.core.tags[i] == 13 && (pg.core.tags[i] = 1)
+    end
+    pg.geometry.piece_of_tag[14] = 0
+    restore_checkpoint!(pg, ck)
+    @test pg.geometry.piece_of_tag[14] == 1
+    place_ghosts!(pg, pg.core.positions, 0.0, 0.01)
+    ids = findall(==(13), ck.tags)
+    @test length(ids) > 0 && all(i -> pg.core.positions[i] ≈ ck.positions[i] + SVector(0.0, 0.002), ids)
+end

@@ -164,6 +164,8 @@ end
 # the grid's slot layout.
 function _restore_grid!(pg::ParticleGrid, ck)
     N = ck.N
+    # the boundary tags the grid's ghosts carry before the restore (those `piece_of_tag` was built from)
+    built = Set(t for (t, b) in zip(_host_copy(pg.core.tags, pg.meta.N), _host_copy(pg.core.is_boundary, pg.meta.N)) if b)
     ensure_capacity!(pg, N)
     c = pg.core
     for (dst, src) in ((c.positions, ck.positions), (c.volumes, ck.volumes), (c.is_boundary, ck.is_boundary), (c.tags, ck.tags),
@@ -180,8 +182,37 @@ function _restore_grid!(pg::ParticleGrid, ck)
     length(recs) == length(bodies) ||
         throw(ArgumentError("restore_checkpoint!: the checkpoint holds the records of $(length(recs)) free bodies, the run has $(length(bodies))"))
     foreach(_restore_body!, bodies, recs)
+    _register_restored_tags!(pg.geometry, built, ck)
     build_global_bins!(pg)
     _restore_neighbours!(pg, ck)
+    return nothing
+end
+
+# The moving piece of a boundary tag is looked up in `geom.piece_of_tag`, which the grid filled from its own ghosts
+# when it was built. A checkpoint of another version (or of a cloud built otherwise) can hold ghosts of a tag that the
+# rebuilt grid has none of: they would stay still at the next placement (11 ghosts of a moving plate from a checkpoint
+# of 0.10 next to a first layer that had emptied their face). The piece of such a tag is found from the checkpoint's
+# own ghosts, at the poses of `boundary_time`; ghosts of one tag next to different pieces are refused.
+_register_restored_tags!(geom, built, ck) = nothing
+function _register_restored_tags!(geom::GeometricDomain, built, ck)
+    has_moving_pieces(geom) || return nothing
+    pot = geom.piece_of_tag
+    shape_t = at_time(geom.shape, ck.boundary_time)
+    found = Dict{Int, Int}()
+    for i in 1:ck.N
+        ck.is_boundary[i] || continue
+        tag = Int(ck.tags[i])
+        tag in built && continue
+        _, _, _, pc = _probe(shape_t, ck.positions[i])
+        k = pc === nothing ? 0 : something(findfirst(p -> p === pc, geom.pieces), 0)
+        get!(found, tag, k) == k ||
+            throw(ArgumentError("restore_checkpoint!: the checkpoint's ghosts of boundary tag $tag lie next to different pieces; " *
+                                "the grid built here has no ghosts of that tag (a checkpoint of another version or geometry)"))
+    end
+    for (tag, k) in found
+        tag + 1 > length(pot) && append!(pot, zeros(Int, tag + 1 - length(pot)))
+        pot[tag + 1] = k
+    end
     return nothing
 end
 
