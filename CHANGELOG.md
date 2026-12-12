@@ -32,6 +32,15 @@ changelog.
   for bit. The device numbers predate the corrections after review (the pre-pass of skipped evaluations, the range of
   the upwind loop): on a CPU they cost 1–2 % of a kinetic block step and give back the skip's 5–11 % in the standard
   pipeline (local measurements, 4 threads).
+- Memory of the block stepper: its stage arrays share buffers where their lifetimes in a step do not overlap (a
+  storage plan from the tableau and MOOD), its reference state is the state itself, and a stiffly accurate tableau
+  (ARS222, IMEX Euler) without MOOD forms its final combination from the last stage's predictor: ARS222 holds 4 stage
+  buffers instead of 10 arrays (6 with MOOD). The mirrored ghost states of the kinetic walls are held per ghost, not
+  per particle. A run marked as one that cannot grow (`_exact_sizes!`: a static grid without adaptivity) sizes its
+  buffers exactly instead of with 25 % headroom (`GROWTH_HEADROOM`), and `memory_estimate` returns `allocated` too
+  (within 0.2 % of the device peak on a static grid; it was 1.25×). A 3-D cube with 16³ velocities: 15.6 → 6.0 state
+  arrays per particle; 64³ particles in Float64 run in 65 GiB on a B200 (did not fit 180 GB), 24³ 13.7 → 5.7 GiB;
+  2-D kinetic cases −50 to −63 %. Results bit for bit unchanged, seconds per step unchanged.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.
