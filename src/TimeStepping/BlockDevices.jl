@@ -171,32 +171,32 @@ end
 # =========================================================================
 # THE EXCHANGES
 # =========================================================================
-# The host buffers of an exchange under `key` (a partial type, or `(:max, T)`): the receive buffer and the accumulator
+# The host buffers of an exchange under `key` (a partial type, or `(:max, T)`): a receive buffer per part and the
+# accumulator
 function _host_buffers!(devs::BlockDevices, key, ::Type{P}, N::Int) where {P}
     recv, acc = get!(devs.host, key) do
-        (Vector{P}(undef, 0), Vector{P}(undef, 0))
-    end::Tuple{Vector{P}, Vector{P}}
-    length(recv) < N && (resize!(recv, N); resize!(acc, N))
+        ([Vector{P}(undef, 0) for _ in devs.parts], Vector{P}(undef, 0))
+    end::Tuple{Vector{Vector{P}}, Vector{P}}
+    length(acc) < N && (foreach(r -> resize!(r, N), recv); resize!(acc, N))
     return recv, acc
 end
 # The reduction `op` over the parts (in part order, from `init`) of an array of each (`get(pt)`, one entry per particle),
-# written back into every part's array; returns the host result
+# written back into every part's array; returns the host result. The downloads and the uploads run concurrently, one
+# task per device (`_foreach_part`; they went one part after the other, P transfers in a row over the host's links);
+# the sum is formed on the host in part order as before: bit-identical.
 function _exchange!(op::O, devs::BlockDevices, key, ::Type{P}, init, get::F, N::Int) where {O, P, F}
     recv, acc = _host_buffers!(devs, key, P, N)
+    _foreach_part(pt -> copyto!(recv[_part_index(devs, pt)], 1, get(pt), 1, N), devs.parts)
     fill!(view(acc, 1:N), init)
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(recv, 1, get(pt), 1, N)
+    for r in recv
         @inbounds for i in 1:N
-            acc[i] = op(acc[i], recv[i])
+            acc[i] = op(acc[i], r[i])
         end
     end
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(get(pt), 1, acc, 1, N)
-    end
+    _foreach_part(pt -> copyto!(get(pt), 1, acc, 1, N), devs.parts)
     return acc
 end
+_part_index(devs::BlockDevices, pt) = findfirst(p -> p === pt, devs.parts)::Int
 # The sum of the parts' exchange arrays of type `P` (`pt.scratch[P]`), the maximum of a real array, the OR of a Bool array
 _exchange_sum!(devs::BlockDevices, ::Type{P}, N::Int) where {P} =
     _exchange!(+, devs, P, P, zero(P), pt -> parent(pt.scratch[P]::Growable{P}), N)
