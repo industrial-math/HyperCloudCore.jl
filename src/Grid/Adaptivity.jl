@@ -1438,6 +1438,14 @@ function _remap_event!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ev:
                 end
             end
         end
+        # A particle without a new volume has no content and `mn / Vn` = 0/0 (a survivor the estimator gave no volume,
+        # `MLSVolumes(2)` at a corner, in the sweep's remap; an added particle without a share of the region): a
+        # survivor keeps its state, an added particle takes the middle of its bounds (a NaN temporary before, unused
+        # for a survivor's point value, but written for an added particle)
+        for (p, l) in enumerate(aff)
+            Vn[l] > 0 && continue
+            Un[p] = l <= n_loc ? U_loc[s][l] : (lo_a[p] + hi_a[p]) / 2
+        end
         if point_values
             for p in eachindex(aff); Un[p] = math_max.(lo_a[p], math_min.(hi_a[p], Un[p])); end
         else

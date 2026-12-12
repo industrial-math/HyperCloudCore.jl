@@ -1934,6 +1934,9 @@ end
         np, nr, nv = Space{1, Float64}[], State{1, Float64}[], Float64[]
         @test HyperCloudCore._remap_event!(pg, ad, ev, np, nr, nv; strict = false) == false
         @test isempty(np) && isempty(nr) && isempty(nv) && view(pg.rhos, 1:pg.meta.N) == rho0
+        # strict: the particle without a volume keeps its state (it has no content; its new state was 0/0 before)
+        HyperCloudCore._remap_event!(pg, ad, ev, np, nr, nv)
+        @test pg.rhos[11] == rho0[11] && all(u -> all(isfinite, u), view(pg.rhos, 1:pg.meta.N)) && all(u -> all(isfinite, u), nr)
     end
 
     @testset "Re-estimation after an event: only the changed particles take the estimator's volumes" begin
