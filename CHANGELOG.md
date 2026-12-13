@@ -35,9 +35,10 @@ changelog.
   the Euler equations (standard pipeline) are unchanged. Results agree to round-off (largest relative difference of a
   final state 2e-14 in Float64), the Euler run bit for bit. The device numbers predate the corrections after review
   (the pre-pass of skipped evaluations, wall faces evaluated in full, the range of the upwind loop): on a CPU (local
-  measurements, 4 threads) the skip now saves 7 % of a 2-D BGK wave step instead of 26 % (the pre-pass is most of a
-  skipped pass there), conservative walls lose it (+15 % on a lid cavity), and in the standard pipeline the pre-pass
-  takes back the skip's 5–11 %.
+  measurements, 4 threads) they cost 25 % of a 2-D BGK wave step (the skip saves 7 % instead of 26 %: the pre-pass is
+  most of a skipped pass there), 30 % of a lid cavity with conservative walls (which lose the skip) and 4 % of the
+  orifice and the 3-D cube, whose steps are still 2.0–2.2 times as fast as without these changes (the conservative
+  cavity 1.56 times); in the standard pipeline the pre-pass takes back the skip's 5–11 %.
 - Memory of the block stepper: its stage arrays share buffers where their lifetimes in a step do not overlap (a
   storage plan from the tableau and MOOD), its reference state is the state itself, and a stiffly accurate tableau
   (ARS222, IMEX Euler) without MOOD forms its final combination from the last stage's predictor: ARS222 holds 4 stage
