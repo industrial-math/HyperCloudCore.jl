@@ -205,10 +205,29 @@ add up to the whole; no hook of the physics package sees the split:
   specular reflection's flux balance reads the whole distribution twice);
 - [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
 
-Refused on a split state: a Lagrangian mover for an equation without moments, moving boundary pieces, free bodies,
-the particle adaptivity and the reordering (host events of the single stepper), the wall faces (their closure sums
-over all blocks of a state) and the MOOD diagnostics (recorded per stepper, with no reading of the parts as one). The result agrees with the single stepper to round-off (the partials are added in a different order).
-A device run needs several GPUs; the exchange goes through the host.
+**Moving boundary pieces and free bodies** run on a split state as on one device, on every part in lockstep: every
+part holds the whole cloud, so nothing of the moving boundaries is split. The sync of the pieces before the step, the
+ghost placement and the neighbour searches of the stages and the sweep after the step (the region, the removals and
+insertions, the static ghosts) run on every part's grid, each part remapping its own blocks (the sweep runs on one
+part after the other: it is host work on a host copy of the part's grid). The sweep's decisions are geometric
+(positions, volumes, flags, neighbour lists and the pieces' poses), the same on every part as long as the parts'
+clouds are: after every sweep a count and a checksum of the positions, volumes, tags and flags of every part are
+compared, and a part whose cloud differs stops the run with an error (the lockstep relies on every part's host sweep
+taking the same decisions; a neighbour search that is not deterministic would break it). The load on a free body
+reduces over all blocks: every part sums the stress moments of its blocks ([`block_stress_moments`](@ref)), the sums
+over the parts are formed on the host in part order, and the bodies are advanced once per distinct geometry (device
+parts share the geometry object of the cloud, `device_grid`, and with it the bodies' records; host parts made by
+`deepcopy` have one each, all advanced with the same sums). The walls at moving ghosts, `DiffuseWall(:gas)` included,
+are the exchanged ghost rows above. A checkpoint of such a run restores the cloud, the pieces' times and the bodies'
+records on every part and resumes it bit for bit (with the same parts). The cost on P parts: the sweep's host work and
+its copies of the grid and of the blocks run P times (once per part), the load adds an exchange of `K N` numbers per
+step (K = 3, 6, 10 stress moments in 1-D, 2-D, 3-D).
+
+Refused on a split state: a Lagrangian mover for an equation without moments, the particle adaptivity and the
+reordering (host events of the single stepper), the wall faces (their closure sums over all blocks of a state) and the
+MOOD diagnostics (recorded per stepper, with no reading of the parts as one); parts whose grids do not have the same
+moving pieces and free bodies. The result agrees with the single stepper to round-off (the partials are added in a
+different order). A device run needs several GPUs; the exchange goes through the host.
 
 Scope of this version: host and single-device storage, and a split state over devices of one process. How the block pipeline was checked against the standard one (bit for bit or to round-off, with sources, MOOD, movers and walls, split over parts) is listed on the [Verification](@ref "Block pipeline against the standard pipeline") page.
 

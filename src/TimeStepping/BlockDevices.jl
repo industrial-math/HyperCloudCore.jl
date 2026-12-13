@@ -88,10 +88,12 @@ device, the mirrored ghost rows of the kinetic walls:
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts); the exchanges in between run on the host.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
-`device_grid(Array, pg)`: every part moves its own positions and orders). Not supported on a split state: moving
-boundary pieces, free bodies, the particle adaptivity and the reordering (host events of the single stepper), the wall
-faces and the MOOD diagnostics. The result agrees
-with the single stepper to round-off (the partial sums are added in a different order).
+`device_grid(Array, pg)`: every part moves its own positions and orders). Moving boundary pieces and free bodies run
+on every part in lockstep: the sync and the sweep of the pieces on every part's cloud with its own blocks (on the host,
+one part after the other), checked after every sweep (the parts' clouds must agree: an `ErrorException` otherwise), and
+the load on a free body from the parts' partial stress moments summed on the host. Not supported on a split state: the
+particle adaptivity and the reordering (host events of the single stepper), the wall faces and the MOOD diagnostics.
+The result agrees with the single stepper to round-off (the partial sums are added in a different order).
 """
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
