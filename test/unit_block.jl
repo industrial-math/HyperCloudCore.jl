@@ -745,13 +745,13 @@ using HyperCloudCore: kernel_ir_findings
         finally
             set_backend!(PolyesterBackend())
         end
-        # a free body is refused on a state split over parts, like every moving piece
+        # a state split over parts takes a free body (its load from the parts' partial stress moments: bugs_devices_moving.jl)
         mk_part(r) = begin
             pg = ParticleGrid(GeometricDomain(tube(); mins = (0.0,), maxs = (1.5,), bc_map = bcm()), (h,), ExponentialWeightFunction(1.0, 2.5h), 2)
             BlockPart(pg, BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), RK2_SSP_Tableau(Float64); blocks = r),
                       BlockState(eq_b, pg; blocks = r))
         end
-        @test_throws ArgumentError BlockDevices(eq_b, [mk_part(1:2), mk_part(3:4)])
+        @test BlockDevices(eq_b, [mk_part(1:2), mk_part(3:4)]) isa BlockDevices
     end
 
     @testset "MOODu2 on blocks and the per-block reductions" begin
