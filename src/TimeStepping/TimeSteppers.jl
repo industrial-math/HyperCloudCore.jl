@@ -180,7 +180,7 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     # the stage arrays: one buffer each, or (`low_storage`) the buffers of the storage plan, shared by arrays whose lifetimes
     # in a step do not overlap
     mood_on   = !(mood.criterion isa NoMOOD)
-    plan      = low_storage ? _storage_plan(tableau, s, mood_on, mood_on && ratio > zero(T)) : nothing
+    plan      = low_storage ? _storage_plan(tableau, s, mood_on, mood_on && ratio > zero(T), _flux_side_outputs(div_interp)) : nothing
     slots     = plan === nothing ? nothing : [states() for _ in 1:plan.slots]
     stage_buf = (k, i) -> (plan === nothing || plan[k][i] == 0) ? states() : slots[plan[k][i]]
     Ys, KEs, KIs = ntuple(i -> stage_buf(:Y, i), s), ntuple(i -> stage_buf(:E, i), s), ntuple(i -> stage_buf(:I, i), s)
@@ -208,10 +208,14 @@ end
 # computes the same numbers as with a buffer per array, bit for bit. The implicit sources are assumed present (the
 # stepper of the stage buffers is not known here: without them the `K_I` buffers are never written nor sized).
 # - `K_E[i]` is read by the predictors of the later stages and the final combination with a non-zero coefficient (`a_t`,
-#   `b_t`); `K_I[i]` likewise (`a`, `b`), and written at `F_i`; an array a step never writes (`_explicit_rhs_used`,
-#   `_implicit_rhs_written`) gets no interval (a buffer of its own that is never sized).
-# - `Y_i` is read by the right-hand side of its stage, also where that is skipped (the pre-pass that a skipped evaluation
-#   keeps on a moving grid reads it, `_parts_gather!`), and with MOOD through checkpoint `i + 1` (the reference of a
+#   `b_t`); `K_I[i]` likewise (`a`, `b`), and written at `F_i`; an array a step never writes (`_explicit_rhs_written`,
+#   `_implicit_rhs_written`) gets no interval (a buffer of its own that is never sized). A scheme whose flux pass has
+#   outputs of its own (`walls`, wall faces: `_flux_side_outputs`) evaluates every stage in full, so it writes every
+#   `K_E[i]` at `R_i` (read by nothing where the column is unused); with `_STAGE_SKIP[] = false` an array without an
+#   interval is written into its own buffer, which `_state_buffers` then sizes.
+# - `Y_i` is read by the right-hand side of its stage, also where that is skipped (a skipped evaluation keeps the
+#   pre-pass, the frame velocities and the explicit sources' reductions, which read it, `_parts_gather!`), and with MOOD
+#   through checkpoint `i + 1` (the reference of a
 #   substep, the recomputation of `K_E[i]`, the regathered gradients); with MOOD `K_E[i]` lives through checkpoint `i + 1`
 #   too, the `K_I` through the final checkpoint (the implicit parts of the checks, the substeps). `Y_1` is written before
 #   the stage's form already with free bodies (the conditions on a copy of the state for their load,
@@ -220,7 +224,7 @@ end
 #   a copy of it), and its final combination reads `acc` and `K_I[s]` only.
 # ARS222 without MOOD: `Y_1`, `Y_2`, `acc`; `K_E[1]`, `Y_3`; `K_I[2]`, `K_I[3]`; `K_E[2]` and the final combination: 4
 # buffers instead of 9. Returns `(; Y, E, I, cand, acc, stiff, slots)`, the buffer of every array (0: none).
-function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Bool)
+function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Bool, walls::Bool = false)
     stiff = !mood && _stiff_final(bt, s)
     # (three events per stage: the predictor, the rest of the form (a stiff final's last stage: its solve on a copy of the
     # predictor), the right-hand side; event 0 the load of free bodies)
@@ -228,7 +232,7 @@ function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Boo
     F(i) = (stiff && i == s) ? 3i - 1 : 3i - 2
     R(i) = 3i
     fin, stop = 3s + 1, 3s + 2
-    used_E(i) = substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)
+    used_E(i) = walls || substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)     # (written: `_explicit_rhs_written`)
     used_I(i) = abs(bt.a[i, i]) > 1e-14 || substeps || _column_used(bt.a, bt.b, i, i)
     # the last event that reads column `j` of a part of the tableau (the predictors of the later stages, the final)
     function last_read(A, b, j)
@@ -377,13 +381,13 @@ const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M,
 @inline _stage_array(sb::_Stages, i::Int) = i > sb.num_stages ? sb.rho_cand : sb.Y_stages[i]
 
 # The declaration of the buffers by sizing class (see `StageBuffers`)
-# The right-hand sides are those a step writes (`_explicit_rhs_used`, `_implicit_rhs_written`): ARS222 never writes `K_E[3]` nor
+# The right-hand sides are those a step writes (`_explicit_rhs_written`, `_implicit_rhs_written`): ARS222 never writes `K_E[3]` nor
 # `K_I[1]`, an explicit tableau without implicit sources no `K_I`; their buffers are not sized (they are passed to the
 # predictor, which reads no stage with a zero coefficient). `implicit`: the stepper has implicit sources (a bare
 # `StageBuffers` does not know: all of them)
 # (with the storage plan the arrays that share a buffer give it once, and `rho_n` is the part's state: no buffer)
 _state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
-    _distinct((), ((sb.rho_n_state ? () : (sb.rho_n,))..., sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_used(sb, i), sb.K_E_stages)...,
+    _distinct((), ((sb.rho_n_state ? () : (sb.rho_n,))..., sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_written(sb, i), sb.K_E_stages)...,
                _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)..., (sb.stiff_final ? (sb.acc,) : ())...))
 _distinct(acc::Tuple, ::Tuple{}) = acc
 _distinct(acc::Tuple, t::Tuple) = _distinct(any(x -> x === first(t), acc) ? acc : (acc..., first(t)), Base.tail(t))
@@ -396,7 +400,7 @@ _has_implicit_terms(ts::GeneralRKTimeStepper) = _has_implicit(ts)
 # checks), a buffer the step never writes replaced by `rho_n` (never read: its coefficient is zero): a block launch makes
 # the view of every block of every array argument, which a buffer of length zero fails under bounds checks
 _written_rhs(sb::_Stages, ::Val{:E}) =
-    ntuple(i -> _explicit_rhs_used(sb, i) ? sb.K_E_stages[i] : sb.rho_n, Val(length(sb.K_E_stages)))
+    ntuple(i -> _explicit_rhs_written(sb, i) ? sb.K_E_stages[i] : sb.rho_n, Val(length(sb.K_E_stages)))
 _written_rhs(sb::_Stages, ::Val{:I}, implicit::Bool) =
     ntuple(i -> _implicit_rhs_written(sb, i, implicit) ? sb.K_I_stages[i] : sb.rho_n, Val(length(sb.K_I_stages)))
 _substep_buffers(sb::_Stages) = _checks_substeps(sb) ? (sb.rho_sub,) : ()
@@ -638,10 +642,10 @@ function _step_parts!(ex, parts, eq, time::Real, dt::T, body_moments! = nothing)
             _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
             moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
         end
-        if _explicit_rhs_used(sb1, i)
+        if _explicit_rhs_written(sb1, i)
             _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
         else
-            _parts_gather!(ex, parts, eq, i, true)                  # (the side effects of the skipped pass)
+            _parts_gather!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)   # (the pass without its right-hand side)
         end
     end
     _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
@@ -654,12 +658,29 @@ end
 # tableau below the diagonal, and its final weight; the implicit part evaluated explicitly at a stage without a diagonal
 # entry: column `i` from the diagonal down), or the Euler substeps MOOD checks. A stiffly accurate IMEX tableau has
 # neither for its last explicit stage (ARS222: `b̃₃ = 0`) nor for the explicit evaluation of its first implicit stage
-# (`a[:, 1] = b₁ = 0`): those passes (a flux pass, a reduction of the sources and their evaluation, a third of the
-# transport of a step) computed what the predictor skips (`_stage_sum` adds no term with a zero coefficient, and so do
-# the implicit terms of the MOOD checks, `_implicit_sum`). What the pass leaves behind besides the right-hand side is still
-# done (`_parts_gather!`: the orders a moving grid caps, the gradients MOOD reads): every result, order, MOOD flag and
-# diagnostic is bit for bit that of the full evaluation.
+# (`a[:, 1] = b₁ = 0`): those flux passes (a third of the transport of a step) computed what the predictor skips
+# (`_stage_sum` adds no term with a zero coefficient, and so do the implicit terms of the MOOD checks, `_implicit_sum`).
 _explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a_t, sb.tableau.b_t, i, i + 1)
+# Whether the explicit evaluation of stage `i` runs in full (`_parts_rhs!`, writing `K_E[i]`) or without the launches whose
+# only output is that right-hand side (`_parts_gather!`). The outputs of the full evaluation, who reads them, and what a
+# skipped evaluation does with them:
+# - `K_E[i]` with the explicit sources' terms (and `K_X[i]`, `K_V[i]` of a moving grid): the predictor, if
+#   `_explicit_rhs_used`. Omitted (the flux pass, the boundary rows, the sources' launches).
+# - the orders a starved neighbourhood caps (the scheme's pre-pass): the flux passes, MOOD, adaptivity, the next step, the
+#   caller. Kept: the pre-pass runs as in the full pass, the first stage included.
+# - the scheme's gradient cache (`cached_gradients`), the block pipeline's slot scratch with the limiter extrema: MOOD's
+#   flag pass, the caller. Kept, as the full pass leaves them.
+# - the frame velocities of a moving grid (block pipeline, `grid_w`): the flux pass, the caller. Kept.
+# - the parameters of the explicit block sources (their reduction): the sources' launch, the caller. Kept.
+# - wall faces (`WallFaces`, `_flux_side_outputs`): the residuals, closure factors and counters, the emission, written by
+#   the flux pass itself and read by the next closure and the diagnostics. Not skippable: the evaluation runs in full (and
+#   its `K_E[i]` is sized, `_state_buffers`).
+# So a skip changes no result, order, MOOD flag or counter, adaptivity decision or cache against the full evaluation
+# (the tests compare it with `_STAGE_SKIP[] = false`); it saves the flux pass and nothing else.
+_explicit_rhs_written(sb::_Stages, i::Int) = !_STAGE_SKIP[] || _explicit_rhs_used(sb, i) || _flux_side_outputs(sb.divergence_interpolator)
+_flux_side_outputs(interp) = _scheme_flux(interp) isa WallFaces
+# (internal switch: `false` evaluates every stage in full, the reference of the tests of the skip)
+const _STAGE_SKIP = Ref(true)
 _implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)
 function _column_used(A, b, i::Int, from::Int)
     iszero(b[i]) || return true
@@ -723,7 +744,7 @@ function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
             copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
             expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
         end
-        _explicit_rhs_used(sb1, i - 1) ? _parts_rhs!(ex, parts, eq, i - 1, t_prev, false) : _parts_gather!(ex, parts, eq, i - 1, false)
+        _explicit_rhs_written(sb1, i - 1) ? _parts_rhs!(ex, parts, eq, i - 1, t_prev, false) : _parts_gather!(ex, parts, eq, i - 1, t_prev, false)
         full = false
     end
 end
@@ -1028,11 +1049,10 @@ function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i
     compute_explicit_rhs!(ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
     return nothing
 end
-# What a stage whose right-hand side nothing reads keeps of it (`_explicit_rhs_used`): the pre-pass, whose order caps and
-# gradient cache outlive the pass. MOOD's flag pass at the next checkpoint reads the gradients (MOODu2/u3/k, ShockOnly),
-# the next step, adaptivity and the caller read the orders (a moving grid caps them at the stage's neighbourhood), and
-# `cached_gradients` is public: all as after the full evaluation, bit for bit, at the cost of the pre-pass.
-function _parts_gather!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, full::Bool)
+# A stage whose right-hand side nothing reads (`_explicit_rhs_written`): the pass without its flux launch, i.e. the pre-pass,
+# whose order caps and gradient cache outlive the pass (the flux pass, with the explicit point sources inside it, writes
+# only `K_E[i]`, `K_X[i]`, `K_V[i]`; wall faces never get here). At the cost of the pre-pass.
+function _parts_gather!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, full::Bool)
     pt = only(parts)
     _explicit_gather!(pt.ts, pt.pg, pt.ts.Y_stages[i], full)
     return nothing
