@@ -124,11 +124,10 @@ function restore_checkpoint!(devs::BlockDevices, ck)
         _check_checkpoint(pt.pg, ck)
     end
     _check_blocks(ck, nb)
-    _foreach_part(devs.parts) do pt
-        _restore_grid!(pt.pg, ck)
-        copyto!(pt.pg.rhos, 1, ck.rhos, 1, ck.N)
-        _restore_blocks!(pt.bs, ck)
-    end
+    restore(pt) = (_restore_grid!(pt.pg, ck); copyto!(pt.pg.rhos, 1, ck.rhos, 1, ck.N); _restore_blocks!(pt.bs, ck))
+    # (device parts share the geometry and with it the free bodies' records: restored one part after the other, not
+    # concurrently)
+    has_free_bodies(first(devs.parts).pg) ? foreach(pt -> (_activate(pt); restore(pt)), devs.parts) : _foreach_part(restore, devs.parts)
     return devs
 end
 

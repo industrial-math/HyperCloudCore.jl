@@ -1233,7 +1233,13 @@ end
 function _advance_free_bodies!(ex, parts, eq, time, dt, moments!::F) where {F}
     _foreach_part(pt -> copyto!(parent(_part_stage(pt, 1)), 1, _part_state(pt), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
     _parts_apply_bcs!(ex, parts, eq, 1, time)
-    pt = only(parts)                                        # (a state split over devices has no free bodies)
+    _advance_bodies_from_load!(ex, parts, eq, time, dt, moments!)
+    return nothing
+end
+# The one part of a whole state: the moments of its stage buffer (a state split over devices sums the parts' partial
+# moments, BlockDevices.jl)
+function _advance_bodies_from_load!(::_NoExchange, parts, eq, time, dt, moments!::F) where {F}
+    pt = only(parts)
     advance_bodies!(eq, pt.pg, time, dt, out -> moments!(out, parent(_part_stage(pt, 1))))
     return nothing
 end
