@@ -296,12 +296,12 @@ const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M,
 @inline _stage_array(sb::_Stages, i::Int) = i > sb.num_stages ? sb.rho_cand : sb.Y_stages[i]
 
 # The declaration of the buffers by sizing class (see `StageBuffers`)
-# The right-hand sides are those a step writes (`_explicit_rhs_used`, `_implicit_rhs_written`): ARS222 never writes `K_E[3]` nor
+# The right-hand sides are those a step writes (`_explicit_rhs_written`, `_implicit_rhs_written`): ARS222 never writes `K_E[3]` nor
 # `K_I[1]`, an explicit tableau without implicit sources no `K_I`; their buffers are not sized (they are passed to the
 # predictor, which reads no stage with a zero coefficient). `implicit`: the stepper has implicit sources (a bare
 # `StageBuffers` does not know: all of them)
 _state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
-    (sb.rho_n, sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_used(sb, i), sb.K_E_stages)...,
+    (sb.rho_n, sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_written(sb, i), sb.K_E_stages)...,
      _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)...)
 _written(f::F, bufs::Tuple) where {F} = Tuple(bufs[i] for i in eachindex(bufs) if f(i))
 _implicit_rhs_written(sb::_Stages, i::Int, implicit::Bool) =
@@ -312,7 +312,7 @@ _has_implicit_terms(ts::GeneralRKTimeStepper) = _has_implicit(ts)
 # checks), a buffer the step never writes replaced by `rho_n` (never read: its coefficient is zero): a block launch makes
 # the view of every block of every array argument, which a buffer of length zero fails under bounds checks
 _written_rhs(sb::_Stages, ::Val{:E}) =
-    ntuple(i -> _explicit_rhs_used(sb, i) ? sb.K_E_stages[i] : sb.rho_n, Val(length(sb.K_E_stages)))
+    ntuple(i -> _explicit_rhs_written(sb, i) ? sb.K_E_stages[i] : sb.rho_n, Val(length(sb.K_E_stages)))
 _written_rhs(sb::_Stages, ::Val{:I}, implicit::Bool) =
     ntuple(i -> _implicit_rhs_written(sb, i, implicit) ? sb.K_I_stages[i] : sb.rho_n, Val(length(sb.K_I_stages)))
 _substep_buffers(sb::_Stages) = _checks_substeps(sb) ? (sb.rho_sub,) : ()
@@ -554,10 +554,10 @@ function _step_parts!(ex, parts, eq, time::Real, dt::T, body_moments! = nothing)
             _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
             moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
         end
-        if _explicit_rhs_used(sb1, i)
+        if _explicit_rhs_written(sb1, i)
             _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
         else
-            _parts_gather!(ex, parts, eq, i, true)                  # (the side effects of the skipped pass)
+            _parts_gather!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)   # (the pass without its right-hand side)
         end
     end
     _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
@@ -570,12 +570,29 @@ end
 # tableau below the diagonal, and its final weight; the implicit part evaluated explicitly at a stage without a diagonal
 # entry: column `i` from the diagonal down), or the Euler substeps MOOD checks. A stiffly accurate IMEX tableau has
 # neither for its last explicit stage (ARS222: `b̃₃ = 0`) nor for the explicit evaluation of its first implicit stage
-# (`a[:, 1] = b₁ = 0`): those passes (a flux pass, a reduction of the sources and their evaluation, a third of the
-# transport of a step) computed what the predictor skips (`_stage_sum` adds no term with a zero coefficient, and so do
-# the implicit terms of the MOOD checks, `_implicit_sum`). What the pass leaves behind besides the right-hand side is still
-# done (`_parts_gather!`: the orders a moving grid caps, the gradients MOOD reads): every result, order, MOOD flag and
-# diagnostic is bit for bit that of the full evaluation.
+# (`a[:, 1] = b₁ = 0`): those flux passes (a third of the transport of a step) computed what the predictor skips
+# (`_stage_sum` adds no term with a zero coefficient, and so do the implicit terms of the MOOD checks, `_implicit_sum`).
 _explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a_t, sb.tableau.b_t, i, i + 1)
+# Whether the explicit evaluation of stage `i` runs in full (`_parts_rhs!`, writing `K_E[i]`) or without the launches whose
+# only output is that right-hand side (`_parts_gather!`). The outputs of the full evaluation, who reads them, and what a
+# skipped evaluation does with them:
+# - `K_E[i]` with the explicit sources' terms (and `K_X[i]`, `K_V[i]` of a moving grid): the predictor, if
+#   `_explicit_rhs_used`. Omitted (the flux pass, the boundary rows, the sources' launches).
+# - the orders a starved neighbourhood caps (the scheme's pre-pass): the flux passes, MOOD, adaptivity, the next step, the
+#   caller. Kept: the pre-pass runs as in the full pass, the first stage included.
+# - the scheme's gradient cache (`cached_gradients`), the block pipeline's slot scratch with the limiter extrema: MOOD's
+#   flag pass, the caller. Kept, as the full pass leaves them.
+# - the frame velocities of a moving grid (block pipeline, `grid_w`): the flux pass, the caller. Kept.
+# - the parameters of the explicit block sources (their reduction): the sources' launch, the caller. Kept.
+# - wall faces (`WallFaces`, `_flux_side_outputs`): the residuals, closure factors and counters, the emission, written by
+#   the flux pass itself and read by the next closure and the diagnostics. Not skippable: the evaluation runs in full (and
+#   its `K_E[i]` is sized, `_state_buffers`).
+# So a skip changes no result, order, MOOD flag or counter, adaptivity decision or cache against the full evaluation
+# (the tests compare it with `_STAGE_SKIP[] = false`); it saves the flux pass and nothing else.
+_explicit_rhs_written(sb::_Stages, i::Int) = !_STAGE_SKIP[] || _explicit_rhs_used(sb, i) || _flux_side_outputs(sb.divergence_interpolator)
+_flux_side_outputs(interp) = _scheme_flux(interp) isa WallFaces
+# (internal switch: `false` evaluates every stage in full, the reference of the tests of the skip)
+const _STAGE_SKIP = Ref(true)
 _implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)
 function _column_used(A, b, i::Int, from::Int)
     iszero(b[i]) || return true
@@ -639,7 +656,7 @@ function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
             copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
             expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
         end
-        _explicit_rhs_used(sb1, i - 1) ? _parts_rhs!(ex, parts, eq, i - 1, t_prev, false) : _parts_gather!(ex, parts, eq, i - 1, false)
+        _explicit_rhs_written(sb1, i - 1) ? _parts_rhs!(ex, parts, eq, i - 1, t_prev, false) : _parts_gather!(ex, parts, eq, i - 1, t_prev, false)
         full = false
     end
 end
@@ -884,11 +901,10 @@ function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i
     compute_explicit_rhs!(ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
     return nothing
 end
-# What a stage whose right-hand side nothing reads keeps of it (`_explicit_rhs_used`): the pre-pass, whose order caps and
-# gradient cache outlive the pass. MOOD's flag pass at the next checkpoint reads the gradients (MOODu2/u3/k, ShockOnly),
-# the next step, adaptivity and the caller read the orders (a moving grid caps them at the stage's neighbourhood), and
-# `cached_gradients` is public: all as after the full evaluation, bit for bit, at the cost of the pre-pass.
-function _parts_gather!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, full::Bool)
+# A stage whose right-hand side nothing reads (`_explicit_rhs_written`): the pass without its flux launch, i.e. the pre-pass,
+# whose order caps and gradient cache outlive the pass (the flux pass, with the explicit point sources inside it, writes
+# only `K_E[i]`, `K_X[i]`, `K_V[i]`; wall faces never get here). At the cost of the pre-pass.
+function _parts_gather!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, full::Bool)
     pt = only(parts)
     _explicit_gather!(pt.ts, pt.pg, pt.ts.Y_stages[i], full)
     return nothing

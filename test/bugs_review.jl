@@ -28,6 +28,67 @@ HyperCloudCore.order_reach(g::_RvEPD2Scheme, s::EPD2) = order_reach(g.muscl, s)
 HyperCloudCore.update_content!(g::_RvEPD2Scheme, i, u, nb, pg, U, ib) = update_content!(g.muscl, i, u, nb, pg, U, ib)
 @inline (g::_RvEPD2Scheme)(eq, i, u, nb, pg, U, ib, s::EPD2) = g.muscl(eq, i, u, nb, pg, U, ib, s)
 
+# One step of a 1-D transport (`B`: the block pipeline) with the stage skip on, and what it leaves for the next readers:
+# the checkpoint (state, orders), MOOD's flags, counters and diagnostics, the gradient cache (standard: `cached_gradients`;
+# blocks: the launch slots' scratch), the frame velocities, and adaptivity's events and decisions after the step.
+# `stationary`: zero speeds and a middle particle starved of one of its quadratic neighbours (its order is capped).
+function _rv_stage_case(::Val{B}, mover, mood, bt; stationary::Bool = false) where {B}
+    n  = 30
+    dx = 1 / n
+    speed = stationary ? 0.0 : 1.0
+    eq = B ? DiscreteTransport(Val(2), [(speed,) for _ in 1:6]) : LinearAdvection(((speed,),), Float64)
+    W  = B ? 2 : 1
+    pg = ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true), (dx,), ExponentialWeightFunction(1.0, 3.5dx), W;
+                      mover, randomness = (0.12dx,), rng = MersenneTwister(14))
+    pg.core.positions[2] = pg.core.positions[1] + SVector(0.15dx)
+    if stationary
+        mid = argmin(i -> abs(pg.core.positions[i][1] - 0.5), 1:pg.meta.N)
+        for (o, x) in zip((-3, -2, -1, 1, 2, 3), (0.27, 0.31, 0.36, 0.57, 0.63, 0.65))
+            pg.core.positions[mid + o] = SVector(x)
+        end
+    end
+    pg.neighbor(pg)
+    update_volumes!(pg, ShepardVolumes())
+    u(x) = 2 + 0.3sinpi(2x[1]) + 0.4sinpi(6x[1])
+    interp = MUSCL(Float64, 1, W, 3, BarthJespersenLimiter(), RusanovFlux(); streamed = true)
+    if B
+        bs = BlockState(eq, pg)
+        set_block_states!((x, b) -> SVector(u(x) + 0.1b, u(x) - 0.1b), bs, pg)
+        ts = BlockTimeStepper(eq, interp, mood, (), bt; full_search_per_stage = true, blocks_per_launch = 2)
+        ts(eq, pg, bs, 0.0, 0.5dx)
+        ck = checkpoint_state(pg, bs)
+        scratch = parent(ts.grad_scratch)[1:(2 * pg.meta.N)]    # (both launch slots: 3 blocks in chunks of 2, the last one short)
+        frame = mover isa NoGridMover ? nothing : copy(parent(ts.grid_w)[1:pg.meta.N])
+    else
+        set_ic!(pg, x -> u(x))
+        ts = GeneralRKTimeStepper(eq, interp, mood, bt; full_search_per_stage = true)
+        ts(eq, pg, 0.0, 0.5dx)
+        ck = checkpoint_state(pg)
+        scratch = copy(cached_gradients(interp)[1:pg.meta.N])
+        frame = nothing
+    end
+    d = mood_diagnostics(ts)
+    diag = d === nothing ? nothing : (; mood_diagnostic_fields(d)..., checks = d.checks[], steps = d.steps[],
+                                       per_component = [mood_component_field(d, k) for k in 1:(d.nb[] * d.W)])
+    flags = copy(mood_flags(ts)[1:pg.meta.N])
+    ad = ParticleAdaptivity(Float64; max_events = 1)
+    events = length(HyperCloudCore._detect_events(pg, ad, 3))
+    rep = B ? adapt_particles!(pg, ad, 3, bs) : adapt_particles!(pg, ad, 3)
+    after = B ? checkpoint_state(pg, bs) : checkpoint_state(pg)
+    return (; ck, diag, flags, inadmissible = mood_inadmissible(ts), scratch, frame, events, rep, after)
+end
+# The same case with the skip and with every stage evaluated in full (`_STAGE_SKIP[] = false`)
+function _rv_skip_vs_full(args...; kw...)
+    skip = _rv_stage_case(args...; kw...)
+    HyperCloudCore._STAGE_SKIP[] = false
+    full = try
+        _rv_stage_case(args...; kw...)
+    finally
+        HyperCloudCore._STAGE_SKIP[] = true
+    end
+    return skip, full
+end
+
 @testset "Review of the performance branch" begin
     @testset "A stage evaluation nothing reads still caps the orders of a moving grid (both pipelines)" begin
         # ARS222 never reads the explicit right-hand side of its third stage, and the step skipped that pass, with it the
@@ -144,6 +205,60 @@ HyperCloudCore.update_content!(g::_RvEPD2Scheme, i, u, nb, pg, U, ib) = update_c
             rhs = only.(ts.stages.K_E_stages[1][1:N])
             @test all(isfinite, rhs)
             @test rhs[p] ≈ expected rtol = 1.0f-5
+        end
+    end
+
+    @testset "A skipped first stage evaluation caps the orders of a static block grid" begin
+        # An implicit-only tableau (no explicit coefficient) never reads `K_E[1]`: the skipped first pass assumed the orders
+        # were capped already, and a starved particle kept order 3 (main: 2); adaptivity then refined around it, 40 -> 38
+        # particles (main: 40)
+        eq = DiscreteTransport(Val(2), [(0.0,), (0.0,), (0.0,), (0.0,)])
+        pg = ParticleGrid(get_rectangular_domain(Float64, (0.0,), (4.0,); is_periodic = true), (0.1,), ExponentialWeightFunction(1.0, 0.25), 2)
+        near(o) = argmin(i -> abs(pg.core.positions[i][1] - 2 - o), 1:pg.meta.N)
+        for (i, o) in zip(near.((-0.2, -0.1, 0.1, 0.2)), (-0.32, -0.24, 0.27, 0.32))
+            pg.core.positions[i] = SVector(2 + o)
+        end
+        pg.neighbor(pg)
+        update_volumes!(pg, ShepardVolumes())
+        p = near(0.0)
+        @test length(pg.neighbor.ranges[p]) == 1
+        bs = BlockState(eq, pg)
+        set_block_states!((x, b) -> SVector(2 + 0.12sinpi(x[1]), 2 + 0.12sinpi(x[1])), bs, pg)
+        bt = IMEXButcherTableau(reshape([1.0], 1, 1), zeros(1, 1), [1.0], [0.0], [1.0], [0.0])
+        ts = BlockTimeStepper(eq, MUSCL(Float64, 1, 2, 3, NoLimiter(), RusanovFlux()), (), bt)
+        ts(eq, pg, bs, 0.0, 0.01)
+        @test pg.core.particle_orders[p] == 2
+        before = pg.meta.N
+        adapt_particles!(pg, ParticleAdaptivity(Float64; max_events = 1), 3, bs)
+        @test pg.meta.N == before
+    end
+
+    @testset "A skipped stage evaluation leaves everything as the full evaluation (every built-in tableau)" begin
+        # Every built-in tableau in both pipelines, on a static and a moving grid, with and without MOOD: the orders, MOOD's
+        # flags, counters and diagnostics, the caches, the frame velocities, adaptivity's decisions and the state are those
+        # of the run that evaluates every stage in full. (Before: ARS222 / IMEX Euler left the block scratch and the frame
+        # velocities of an earlier stage.)
+        mover = PrescribedMover((x, t) -> SVector(0.13 + 0.09cospi(2x[1]) + 4t))
+        for ctor in (IMEX_ARS222_Tableau, IMEX_Euler_Tableau, IMEX_ARS233_Tableau, RK1_Euler_Tableau, RK2_SSP_Tableau,
+                     RK2_Ralston_Tableau, RK3_SSP_Tableau, RK4_Classical_Tableau, RK4_SSP_Tableau),
+            b in (false, true), mv in (NoGridMover(), mover), with_mood in (false, true)
+            mood = with_mood ? MOOD(EPD2(), MOODu2(2e-4; plateau = 0.0); diagnostics = true) : MOOD()
+            skip, full = _rv_skip_vs_full(Val(b), mv, mood, ctor(Float64))
+            same = all(f -> isequal(getproperty(skip, f), getproperty(full, f)), keys(skip))
+            same || @info "stage skip differs from the full evaluation" ctor b mv with_mood filter(f -> !isequal(getproperty(skip, f), getproperty(full, f)), keys(skip))
+            @test same
+        end
+        # the reviewer's two stationary cases: an implicit-only tableau (the first pass skipped; standard and block) and an
+        # Euler tableau that uses only the second flux column with only MOOD (the first pass skipped; drops 59, not 60)
+        implicit_only = IMEXButcherTableau(reshape([1.0], 1, 1), zeros(1, 1), [1.0], [0.0], [1.0], [0.0])
+        late_euler = IMEXButcherTableau([0.0 0.0; 0.0 1.0], zeros(2, 2), [0.0, 1.0], [0.0, 0.0], [0.0, 1.0], [0.0, 1.0])
+        for b in (false, true)
+            skip, full = _rv_skip_vs_full(Val(b), NoGridMover(), MOOD(), implicit_only; stationary = true)
+            @test all(f -> isequal(getproperty(skip, f), getproperty(full, f)), keys(skip))
+            @test count(==(2), skip.ck.particle_orders) == 1
+            skip, full = _rv_skip_vs_full(Val(b), NoGridMover(), MOOD(EPD2(), OnlyMOOD(); diagnostics = true), late_euler; stationary = true)
+            @test all(f -> isequal(getproperty(skip, f), getproperty(full, f)), keys(skip))
+            @test sum(skip.diag.drops) == 59
         end
     end
 end

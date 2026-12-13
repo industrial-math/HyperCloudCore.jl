@@ -1386,31 +1386,48 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     end
     return nothing
 end
-# What the parts keep of the right-hand side of a stage nothing reads (see the standard part's method): the orders a
-# moving grid caps at the stage's neighbourhood, from the pre-pass of the first chunk of blocks (the cap depends on the
-# neighbour count only, not on the block). The gradients are per launch slot and read by nothing after the pass (the flag
-# pass of MOOD gathers its own), and a static grid caps nothing a full pass at its first stage did not: nothing to do
-# there. A partial pass (a MOOD re-form) caps nothing new either: the geometry is that of the full one.
-function _parts_gather!(ex, parts, eq, i::Int, full::Bool)
+# A stage whose right-hand side nothing reads (`_explicit_rhs_written`, where the outputs of the full evaluation are
+# listed): `_parts_rhs!` without the launches whose only output is `K_E[i]` (`K_X[i]`, `K_V[i]`): the zero rows of the
+# boundary particles, the flux pass and the explicit sources' launches. Everything else runs as in the full pass: the
+# frame velocities of a moving grid (also on a partial pass), the reductions of the explicit sources (on a full pass), and
+# the scheme's pre-pass, whose outputs are the orders a starved neighbourhood caps (the same for every block: the cap
+# depends on the neighbour count only) and the gradients with the limiter extrema in the launch slots' scratch, which
+# every chunk of blocks overwrites: the last chunk (and the one before it when the last is shorter) leaves the scratch as
+# the full pass does. Wall faces never get here (they have outputs of their own).
+function _parts_gather!(ex, parts, eq, i::Int, t_i, full::Bool)
     p1 = first(parts)
-    (full && _is_moving(p1.pg)) || return nothing
     N  = p1.pg.meta.N
+    _is_moving(p1.pg) && _frame_velocity!(ex, parts, eq, i, t_i)
     _foreach_part(pt -> _launch_gather!(pt.ts, pt.pg, i, N, _num_local(pt.ts)), parts)
+    if full
+        for n in eachindex(p1.ts.explicit_sources)
+            _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
+        end
+    end
     return nothing
 end
 function _launch_gather!(ts::BlockTimeStepper, pg, i::Int, N::Int, nb::Int)
+    nb == 0 && return nothing
     stages  = ts.stages
     interp  = stages.divergence_interpolator
     backend = get_backend()
     prepare_geometry!(interp, pg)
-    blocks  = first(_launch_chunks(ts, nb))
-    args    = (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, _slot_stride(stages, pg)),
+    nc      = _launch_width(ts, nb)
+    b_last  = 1 + nc * div(nb - 1, nc)              # the first block of the last chunk of `_launch_chunks`
+    stride  = _slot_stride(stages, pg)
+    off     = _block_offset(ts)
+    sf      = _SLOTS_GATHER[] && stride == 0
+    args    = (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride),
                PerSlot((interp, ts.grad_scratch), N), pg, stages.work.changed, true)
-    _split_paths(interp, backend) ?
-        _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = _block_offset(ts)) :
-        foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = _block_offset(ts))
+    # (a short last chunk leaves the slots after its own as the chunk before it wrote them)
+    nb - b_last + 1 < nc && b_last > 1 && _gather_chunk!(backend, interp, N, (b_last - nc):(b_last - 1), args, off, sf)
+    _gather_chunk!(backend, interp, N, b_last:nb, args, off, sf)
     return nothing
 end
+_gather_chunk!(backend, interp, N::Int, blocks, args::Tuple, off::Int, sf::Bool) =
+    _split_paths(interp, backend) ?
+        _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = off, slots_fastest = sf) :
+        foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = off, slots_fastest = sf)
 # The frame velocity of every particle at the stage state `i` from the part's blocks (the stepper of a whole state; the
 # movers that do not read the state); a Lagrangian mover on a split state exchanges its partials (`BlockDevices.jl`)
 _frame_velocity!(::_NoExchange, parts, eq, i::Int, t_i) = _local_frame_velocity!(parts, eq, i, t_i)
