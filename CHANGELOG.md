@@ -35,9 +35,10 @@ changelog.
   the Euler equations (standard pipeline) are unchanged. Results agree to round-off (largest relative difference of a
   final state 2e-14 in Float64), the Euler run bit for bit. The device numbers predate the corrections after review
   (the pre-pass of skipped evaluations, wall faces evaluated in full, the range of the upwind loop): on a CPU (local
-  measurements, 4 threads) the skip now saves 7 % of a 2-D BGK wave step instead of 26 % (the pre-pass is most of a
-  skipped pass there), conservative walls lose it (+15 % on a lid cavity), and in the standard pipeline the pre-pass
-  takes back the skip's 5–11 %.
+  measurements, 4 threads) they cost 25 % of a 2-D BGK wave step (the skip saves 7 % instead of 26 %: the pre-pass is
+  most of a skipped pass there), 30 % of a lid cavity with conservative walls (which lose the skip) and 4 % of the
+  orifice and the 3-D cube, whose steps are still 2.0–2.2 times as fast as without these changes (the conservative
+  cavity 1.56 times); in the standard pipeline the pre-pass takes back the skip's 5–11 %.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.
