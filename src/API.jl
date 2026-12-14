@@ -4,6 +4,7 @@ export shock_sensor, has_shock_sensor
 export stress_moments_type, stress_moments, block_stress_moments, wall_traction
 export evaluate_source, implicit_solve
 export update_size!, update_content!, prepare_geometry!, uses_slot_buffers, scheme_order, divergence_degree, order_reach
+export can_skip_stage_rhs
 export cached_gradients
 
 # =========================================================================
@@ -384,6 +385,17 @@ since the last call. Defaults to a no-op.
 `MUSCL`), so the stepper does not allocate them.
 """
 @inline uses_slot_buffers(::DivergenceInterpolator) = true
+
+"""
+    can_skip_stage_rhs(interp::DivergenceInterpolator) -> Bool
+    can_skip_stage_rhs(flux::NumericalFluxFunction) -> Bool
+
+Opt in to omitting the flux evaluation at a Runge–Kutta stage whose right-hand side is never read.
+Defaults to `false`. Return `true` only if the flux evaluation has no required effects beyond
+computing the right-hand side and writing scratch used only by that evaluation. The scheme's pre-pass
+still runs. Built-in schemes that use a numerical flux also require its opt-in. Host-only.
+"""
+can_skip_stage_rhs(::Union{DivergenceInterpolator, NumericalFluxFunction}) = false
 
 """
     scheme_order(interp::DivergenceInterpolator) -> Int

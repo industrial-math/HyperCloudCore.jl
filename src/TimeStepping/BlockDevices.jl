@@ -284,8 +284,10 @@ end
 # scratch `get(pt)`): every part gathers its blocks' rows into its own arrays (concurrently on several devices), then
 # copies the other parts' rows from theirs, device to device (`nb × ghosts` states per part and scratch; through host
 # buffers these were a download and `nb × ghosts` uploads per part, the largest host cost of a split step). Both
-# scratches of a wall go in the same two phases.
-function _gather_ghost_rows!(devs::BlockDevices, tag, N::Int, slots::Tuple)
+# scratches of a wall go in the same two phases. (A name of its own: a method of `_gather_ghost_rows!` with the slot
+# and the scratch as arguments was ambiguous with the one below for a single tag, an `Int`: every split step with a wall
+# that runs alone failed.)
+function _gather_rows_slots!(devs::BlockDevices, tag, N::Int, slots::Tuple)
     list = _ghost_list!(devs, tag, N)
     ng   = length(list)
     nb   = num_blocks(devs.pde)
@@ -325,7 +327,7 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 
 # The reduction of source `n` (explicit or implicit) at the stage array of index `i`: the partials over every part's
 # blocks, the sum, the parameters on every part
-function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff)
+function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff, mask::Nothing = nothing)
     N  = first(parts).pg.meta.N
     P  = _contribution_type(block_partial, (_part_source(first(parts), which, n).term, eq), eq)
     _foreach_part(parts) do pt
@@ -348,7 +350,7 @@ end
 # the parts and given to every part
 function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
     rows = (1, pt -> parent(pt.ts.ghost_scratch))
-    _gather_ghost_rows!(devs, tag, N, wall_state ? (rows, (4, pt -> parent(pt.ts.ghost_scratch_w))) : (rows,))
+    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> parent(pt.ts.ghost_scratch_w))) : (rows,))
     return nothing
 end
 function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)

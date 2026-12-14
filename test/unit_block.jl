@@ -1296,6 +1296,13 @@ using HyperCloudCore: kernel_ir_findings
         # (the two walls are one condition (equal immutable objects): one wall pass over the ghosts of both tags on the
         # split state too, the ghost rows gathered for the group, bit for bit the single stepper above)
         @test haskey(devs.ghosts, (1, 2)) && !haskey(devs.ghosts, 1)
+        # walls of two conditions: each tag runs alone (an `Int` tag; its row gather was a method ambiguity)
+        bcv() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(ReflectOp()), 2 => MirrorBC(ReflectOp(); bounded = false))
+        devv = split(eq2, [1:2, 3:4], () -> grid(N, 2; bcs = bcv()), box)
+        tsv, pgv, bsv = single(eq2, () -> grid(N, 2; bcs = bcv()), box)
+        advance!((t, d) -> (devv(t, d); tsv(eq2, pgv, bsv, t, d)), 0.1, dt)
+        @test host_state(devv) == collect(view(parent(bsv.data), 1:(4 * bsv.N[])))
+        @test haskey(devv.ghosts, 1) && haskey(devv.ghosts, 2)
         # the stage buffers of a stepper, and the builder of a block stepper
         @test ts1.stages isa HyperCloudCore.StageBuffers && !hasproperty(ts1, :inner)
         ctx = Dict{Symbol, Any}(:Equation => eq2, :Scheme => interp(2), :MOOD => MOOD(NoMOOD()), :Tableau => RK3_SSP_Tableau(Float64))

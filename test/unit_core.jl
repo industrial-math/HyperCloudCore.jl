@@ -2724,7 +2724,9 @@ HyperCloudCore.implicit_solve(s::_GrowthSource, U_in, γ::Real, i::Int, pg, t::R
         @test length(ars.K_I_stages) == s
         for i in 1:s
             Kp, cp = HyperCloudCore._mood_implicit_parts(ars, i, 0.1, true)
-            @test Kp === ars.K_I_stages && all(j -> cp[j] ≈ (j <= i ? 0.1 * bt.a[i, j] : 0.0), 1:s)
+            # (a stage buffer the step never writes, ARS222's `K_I[1]`, is handed as `rho_n`: its coefficient is zero)
+            @test all(j -> Kp[j] === (HyperCloudCore._implicit_rhs_written(ars, j, true) ? ars.K_I_stages[j] : ars.rho_n), 1:s) &&
+                  all(j -> cp[j] ≈ (j <= i ? 0.1 * bt.a[i, j] : 0.0), 1:s)
         end
         @test all(j -> HyperCloudCore._mood_implicit_parts(ars, s + 1, 0.1, true)[2][j] ≈ 0.1 * bt.b[j], 1:s)
         @test HyperCloudCore._mood_implicit_parts(ars, 2, 0.1, false) === nothing                       # no implicit sources

@@ -727,11 +727,11 @@ end
         @test est.fixed == sizeof(Int) * (length(pg.bins.cell_start) + length(pg.bins.cell_count)) +
                            sizeof(eltype(pg.bins.bin_neighbors)) * length(pg.bins.bin_neighbors) + sizeof(UnitRange{Int})
         g = memory_estimate(pg)
-        # Stepper: rho_n, rho_cand, 3 stages × (Y, K_E, K_I) = 11 states, plus the Euler substep MOOD checks with an SSP
-        # tableau (rho_sub) if MOOD is on; 5 Bool masks, 1 Int snapshot; per slot df_flux, df_scratch, mask. No position
-        # buffers on a static grid.
+        # Stepper: rho_n, rho_cand, 3 stages × (Y, K_E) = 8 states (without implicit sources no K_I is written, and none
+        # is sized), plus the Euler substep MOOD checks with an SSP tableau (rho_sub) if MOOD is on; 5 Bool masks, 1 Int
+        # snapshot; per slot df_flux, df_scratch, mask. No position buffers on a static grid.
         @test memory_estimate(pg, ts).per_particle - g.per_particle ==
-              (11 + HyperCloudCore._checks_substeps(ts)) * S + 5 + sizeof(Int)
+              (8 + HyperCloudCore._checks_substeps(ts)) * S + 5 + sizeof(Int)
         @test memory_estimate(pg, ts).per_slot - g.per_slot == F + S + 1
         # MUSCL3: gradients SVector{2, State} + the reconstruction cache (SMatrix{2,2} + Bool) + the divergence
         # cache (degree 3 with a constant term: SMatrix{4,4} + Bool)
@@ -748,7 +748,7 @@ end
         # A moving grid adds x_n, x_cand and 3 stages × (X, K_X): 8 position buffers, and the same 8 volume buffers
         pgm = make_pg_1d(N; mover = LagrangianMover())
         tsm = GeneralRKTimeStepper(eq, interp, MOOD(), RK3_SSP_Tableau(Float64))
-        @test memory_estimate(pgm, tsm).per_particle - memory_estimate(pgm).per_particle == 11S + 5 + sizeof(Int) + 8 * sizeof(Space{1, Float64}) + 8 * sizeof(Float64)
+        @test memory_estimate(pgm, tsm).per_particle - memory_estimate(pgm).per_particle == 8S + 5 + sizeof(Int) + 8 * sizeof(Space{1, Float64}) + 8 * sizeof(Float64)
         @test memory_estimate(pg, ts, interp; particles = 2N, slots = 3).bytes == 2N * est.per_particle + 3 * est.per_slot + est.fixed
     end
 

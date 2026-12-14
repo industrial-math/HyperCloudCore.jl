@@ -12,6 +12,33 @@ changelog.
 
 ### Changed
 
+- Performance of the step: the flux pass of a stage evaluation a tableau never reads is skipped (ARS222: one flux pass
+  and one source evaluation per step less). A skipped evaluation omits only the launches whose sole output is that
+  right-hand side; the rest of the pass runs as in the full evaluation, in both pipelines and at the first stage too
+  (the scheme's pre-pass with its order caps and limited gradients, the frame velocities of a moving grid, the
+  reductions of explicit sources). Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
+  without an opt-in run in full. Tests comparing the skip to full evaluations found bitwise identical orders, MOOD
+  flags, counters and diagnostics, cached gradients, adaptivity decisions and results for built-in MUSCL with every
+  built-in tableau in both pipelines, on static and moving grids, with and without MOOD. The
+  bounding limiters take φ of the largest increment per sign (Barth–Jespersen bit for bit unchanged, Venkatakrishnan
+  to round-off: φ may differ by at most 2 ulp, and a reconstruction may overshoot the neighbour bound by a few ulp, up
+  to 3 ulp measured in Float32); ghost fits clamp in the fitting pass; blocks with tabulated transport speeds use an
+  upwind flux loop (round-off, at most 1e-15 relative per step, with the range of the general loop in Float32; it
+  rounds a difference of a few ulp between neighbouring states to zero in under 1 % of such pairs); EPD2 takes its
+  interface orders from a table per flux pass of the built-in MUSCL (other schemes get `EPD2` at their interpolator
+  call as before); MOOD re-forms the candidates of the dirty particles only; right-hand sides a step never writes take
+  no memory (two state arrays fewer with ARS222: −13 to −14 % peak device memory, a 3-D cube of 24³ particles with 16³
+  velocities in Float64 now fits a 16 GB V100; with wall faces one array fewer); host index lists and launch arguments
+  are reused per geometry version. Seconds per step with Float64 and block width 8, on a B200 (a V100): 2-D BGK wave
+  512² 0.106 → 0.047 (0.287 → 0.142), He–Ar orifice 166×110 0.191 → 0.106 (0.461 → 0.251), lid cavity 448² with
+  conservative walls 0.113 → 0.069 (0.275 → 0.177), 3-D cube 24³ 0.699 → 0.281 (cube 20³ on the V100: 1.64 → 0.68);
+  the Euler equations (standard pipeline) are unchanged. Results agree to round-off (largest relative difference of a
+  final state 2e-14 in Float64), the Euler run bit for bit. The device numbers predate the corrections after review
+  (the pre-pass of skipped evaluations, wall faces evaluated in full, the range of the upwind loop): on a CPU (local
+  measurements, 4 threads) they cost 25 % of a 2-D BGK wave step (the skip saves 7 % instead of 26 %: the pre-pass is
+  most of a skipped pass there), 30 % of a lid cavity with conservative walls (which lose the skip) and 4 % of the
+  orifice and the 3-D cube, whose steps are still 2.0–2.2 times as fast as without these changes (the conservative
+  cavity 1.56 times); in the standard pipeline the pre-pass takes back the skip's 5–11 %.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.
