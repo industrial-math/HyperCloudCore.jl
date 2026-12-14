@@ -12,11 +12,10 @@ changelog.
 
 ### Changed
 
-- Performance of the step: the flux pass of a stage evaluation a tableau never reads is skipped (ARS222: one flux pass
-  and one source evaluation per step less). A skipped evaluation omits only the launches whose sole output is that
-  right-hand side; the rest of the pass runs as in the full evaluation, in both pipelines and at the first stage too
-  (the scheme's pre-pass with its order caps and limited gradients, the frame velocities of a moving grid, the
-  reductions of explicit sources). Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
+- A stage can skip an unread right-hand side. With ARS222 this can omit the last explicit flux pass and the explicit
+  evaluation of the first implicit RHS. The explicit path keeps the scheme's pre-pass, the block frame velocities on
+  moving grids and the reductions of explicit block sources. A skipped final implicit stage still reduces its block
+  sources so callers can read their final parameters. Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
   without an opt-in run in full. Tests comparing the skip to full evaluations found bitwise identical orders, MOOD
   flags, counters and diagnostics, cached gradients, adaptivity decisions and results for built-in MUSCL with every
   built-in tableau in both pipelines, on static and moving grids, with and without MOOD. The
@@ -66,8 +65,8 @@ changelog.
   on a V100 0.108 → 0.073 s for one gas and 0.230 → 0.170 s for a mixture). Bit for bit unchanged.
 - `free_body`: the lattice loop of the body's surface and mass moments is inferred (2.7 s → 0.02 s for the default
   two million samples; the same values bit for bit).
-- Docs: `memory_estimate` prices reserved buffers; buffers that grow on demand carry 25 % headroom on top
-  (`reserve!` / `set_memory_limit!` make the estimate exact).
+- `memory_estimate` reports exact sizing for the registered buffers in `bytes` and accounts for growth headroom in
+  `allocated`. `reserve!` and HyperCloud's `set_memory_limit!` reserve the registered buffers without that headroom.
 - GPU: MUSCL's rare path (the particles without a cached fit) inlines its order dispatchers in the gather pass
   and in the buffered block flux: 0.3 kB of local memory per work item instead of 2.2–2.8 kB. CPU code and
   results are unchanged. (#88)

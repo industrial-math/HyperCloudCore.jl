@@ -1,7 +1,8 @@
 # Execution backends and the GPU roadmap
 
 HyperCloudCore runs every parallel per-particle loop as a *kernel body* `body(i, args...)` launched with
-`foreach_particle(body, backend, N, args)` (see `src/Backend.jl`). The backend is a global setting:
+`foreach_particle(body, backend, N, args)` (see `src/Backend.jl`). The same backend also runs listed particles and
+(particle, block) pairs. The backend is a global setting:
 
 ```julia
 set_backend!(PolyesterBackend())            # default: Polyester `@batch per=core`
@@ -90,13 +91,11 @@ ts(eq, dg, t, dt)
 
 ## Memory budget
 
-A `Growable` that runs out of capacity is reallocated, and for a moment the old and the new array exist at
-the same time: on a device that is short of memory this is where a run dies, typically in the neighbour
-search, whose slot arrays are by far the largest buffers. `reserve!` removes the surprise. Every growable
-buffer of a run is either per particle or per neighbour slot, or has a size that depends on neither (the cell
-list of the bins, the slot ranges, the block stepper's per-block scratch: the fixed cost), so `memory_estimate`
-prices a run from the element types of the buffers alone, and `reserve!` sizes them once, to the largest particle
-capacity that fits a byte limit after the fixed cost, and freezes them:
+When a `Growable` outgrows its capacity, the old and new arrays coexist during reallocation. Large arrays such as
+neighbour slots can then exceed the memory available on a device. `memory_estimate` prices the registered buffers
+from their element types and capacities. The capacities follow the particle count, the neighbour slots, or a fixed
+size. The ghost-fit weight arrays also depend on the fit stencil. `reserve!` sizes and freezes the buffers for the
+largest particle capacity that fits the byte limit after the fixed costs.
 
 ```julia
 dg     = device_grid(ROCArray, pg)
@@ -121,9 +120,9 @@ What a block step holds besides the grid and the scheme (a 3-D cube with 16³ ve
 - the stage arrays of the storage plan (`_storage_plan`): the arrays `Y_i`, `K_E[i]`, `K_I[i]` and the final combination
   share a buffer where their lifetimes in a step (from the tableau's coefficients and MOOD) do not overlap. ARS222
   without MOOD: 4 buffers (its final combination is the last stage's predictor plus `Δt γ K_I[3]`, a stiffly accurate
-  tableau); with MOOD 6;
-- the mirrored fits and wall-point states of the kinetic walls, `nb` rows per ghost (`_ghost_rows!`), and the
-  donor stencil weights. On a growable grid a reservation budgets for the largest stencil its particle and
+  tableau); with MOOD 6, or 7 with MOOD and wall faces, which require every explicit RHS;
+- the mirrored states of the kinetic walls, and wall-point states for operators that use them. Each scratch holds
+  one state per (ghost, block). The fit also uses donor indices, degrees and stencil weights. On a growable grid a reservation budgets for the largest stencil its particle and
   neighbour capacities can hold;
 - the gradient cache of the blocks of a launch (`blocks_per_launch`), the CFL per (particle, block).
 
@@ -245,21 +244,21 @@ the particles along the warp. How these were found and what they gained is on th
 
 | pass | kernel body | file |
 |---|---|---|
-| neighbour gather + scheme caches. The MUSCL rare gather inlines the reconstruction-order dispatcher to avoid a local copy of the kernel arguments. The unsplit CPU gather keeps the dispatcher as a call. | `_rhs_gather!` | `TimeStepping/TimeSteppers.jl` |
-| flux divergence + explicit sources. In the block pipeline, the rare buffered MUSCL flux inlines the divergence-order dispatcher. | `_rhs_flux!` | `TimeStepping/TimeSteppers.jl` |
+| Scheme pre-pass (gradients, limiter extrema and order caps). The standard pipeline includes ghosts on full passes. The pre-pass still runs when the step skips an unread RHS. On a KA backend the MUSCL rare gather inlines the reconstruction-order dispatcher. | `_rhs_gather!` | `TimeStepping/TimeSteppers.jl` |
+| Flux divergence and explicit point sources in the standard pipeline. The block pipeline uses a separate kernel for explicit block sources. Its rare buffered MUSCL flux inlines the divergence-order dispatcher. | `_rhs_flux!` | `TimeStepping/TimeSteppers.jl` |
 | stage assembly, implicit solve, implicit RHS; the final combination of a stiffly accurate tableau from the last stage's predictor (the storage plan of the block stepper); the Euler substep MOOD checks with an SSP tableau; the count of the candidates accepted although not admissible. Only the first block of each part writes its positions and volumes. | `_stage_predictor!`, `_stiff_final_body!`, `_stage_implicit_step!`, `_stage_implicit_rhs!`, `_substep_body!`, `_inadmissible_body!` | `TimeStepping/TimeSteppers.jl` |
 | cloud-quality check (moving grids) | `_closest_neighbour!` | `TimeStepping/TimeSteppers.jl` |
-| block pipeline: every pass in one launch over the (particle, block) pairs (`foreach_block`, a two-dimensional launch through `foreach_pairs`: the stage kernels of the standard stepper on the views of the blocks; the passes with per-particle scratch over `blocks_per_launch` blocks at a time); passes that only some particles do run over a list of them (`foreach_listed`, `foreach_block(…; list)`: the flux pass over the interior particles, the ghost fits and walls over the ghosts of a tag or of a group of tags with the same condition); the driver issues same-storage copies between the block state and the stage buffers | `BlockTimeStepper`, `_block_pairs_body!`, `_listed_pairs_body!`, `_listed_body!`, `_pairs_linear_body!` (the pairs as one linear launch: the CPU backends, and a second dimension beyond 65535 on a `KABackend`), `_boundary_rhs_body!` | `TimeStepping/BlockStepper.jl`, `Backend.jl` |
+| block pipeline: every pass in one launch over the (particle, block) pairs (`foreach_block`, a two-dimensional launch through `foreach_pairs`: the stage kernels of the standard stepper on the views of the blocks; the passes with per-particle scratch over `blocks_per_launch` blocks at a time); passes that only some particles do run over a list of them (`foreach_listed`, `foreach_block(…; list)`: the flux pass over the interior particles, the ghost fits and walls over the ghosts of a tag or of a group of tags with the same condition); the driver aliases the block state as its step-start reference and copies out the final combination | `BlockTimeStepper`, `_block_pairs_body!`, `_listed_pairs_body!`, `_listed_body!`, `_pairs_linear_body!` (the pairs as one linear launch: the CPU backends, and a second dimension beyond 65535 on a `KABackend`), `_boundary_rhs_body!` | `TimeStepping/BlockStepper.jl`, `Backend.jl` |
 | block pipeline: the reduction of a block source over the blocks of a particle (`block_reduce`: the sum of the blocks' `block_partial`, then `finalize_reduction`), the per-block source and implicit solve, the cross-block admissibility flag and count of MOOD (the count's kernel takes the cross-block check as an argument: in the kernel for a whole state, from the exchanged partials on a split one), the regather of a block's gradients before its `MOODu2` / `MOODu3` / `MOODk` flag pass (the standard `_rhs_gather!`) | `_block_reduce_body!`, `_block_explicit_source!`, `_block_implicit_step!`, `_block_implicit_rhs!`, `_block_admissible_flag!`, `_block_inadmissible_body!` | `TimeStepping/BlockStepper.jl` |
 | block pipeline, a state split over devices (the step driver of both pipelines over the parts, `_step_parts!`, with the exchanges where a phase reduces over all blocks): the partial reductions of a part (the sums over its blocks of the sources' `block_partial`, of the equation's `block_moments` for the frame velocity and the admissibility, of a user's per-block contribution for `host_reduction`) and their finalization from the exchanged sums, the gather of the mirrored ghost rows of a wall or of a group of walls (the wall's reduction and application then run on them as on one device); the exchange of the partial sums and flags is host-side, the ghost rows are copied device to device (both scratches of a wall in one gather and one copy round); the parts run concurrently, one task per part and phase, whose launches do not synchronise one by one (the task synchronises its device once at the end of the phase) | `_block_partial_body!`, `_block_finalize_body!`, `_velocity_partial_body!`, `_velocity_finalize_body!`, `_admissible_partial_body!`, `_admissible_finalize_body!`, `_host_reduction_body!`, `_gather_rows_body!` | `TimeStepping/BlockDevices.jl` |
-| block pipeline: the frame velocity of every particle on a moving grid, the wall reduction per ghost and the wall application over the (ghost, block) pairs; the outflow condition's donor passes once per tag and the copy per block; the ghost fits of a block state with the geometry per ghost (the fit as weights of the donor stencil's states) and the fit per (ghost, block) as a weighted sum; the CFL step over the pairs | `_block_velocity_body!`, `_block_wall_reduce_body!`, `_block_wall_apply_body!`, `_outflow_donor_pass!`, `_outflow_copy!`, `_ghost_geometry_body!`, `_ghost_apply_body!` | `TimeStepping/BlockStepper.jl`, `Grid/BoundaryConditions.jl` |
+| block pipeline: the frame velocity of every particle on a moving grid, the wall reduction per ghost and the wall application over the (ghost, block) pairs; the outflow condition's donor passes once per tag and the copy per block; the ghost fits of a block state with the geometry per ghost (the fit as weights of the donor stencil's states) and the fit per (ghost, block) as a weighted sum | `_block_velocity_body!`, `_block_wall_reduce_body!`, `_block_wall_apply_body!`, `_outflow_donor_pass!`, `_outflow_copy!`, `_ghost_geometry_body!`, `_ghost_apply_body!` | `TimeStepping/BlockStepper.jl`, `Grid/BoundaryConditions.jl` |
 | walls that close their pairs ([Wall Faces](@ref)): the roles of the particles, the partners' face vectors and the tag of the moving wall next to a particle, once per cloud; before the flux pass, over the layer, the half mass fluxes of every layer particle (block pipeline: reduced over its blocks, and the local face and those in the frame of a moving wall in a launch of their own), with the run's numerical flux; the flux pass of the band and the layer with the slots of the ghosts of closing walls skipped and the residual of the interior pairs (a hook of the flux body); the wall pairs of the layer after it, a kernel of their own over the layer (the density of the emission of a pair, the pair's flux difference, what the particle sends and the residual of the pairs that cannot be closed); the factors (three passes over the particles); the emission pass over the layer (the slots of the ghosts of closing walls only); the wall pairs and the emission split like the flux pass on a device (cached / dynamic slot weights); block pipeline: the residuals of a launch's blocks gathered per species, over the band and the layer (the lists are built on the host, once per cloud; the motion of the moving pieces is a host table of one entry per tag, refreshed before every pass) | `_wall_layer_body!`, `_wall_band_body!`, `_wall_tag_layer_body!`, `_wall_tag_band_body!`, `_wall_rev_body!`, `_wall_zz_body!`, `_wall_handover_body!`, `_wall_mu_body!`, `_wall_pair_body!`, `_wall_emit_body!`, `_wall_pre_body!`, `_wall_reset_body!`, `_wall_half_body!`, `_wall_local_block_body!`, `_wall_gather_body!` | `Interpolation/WallFaces.jl` |
 | MOOD candidate check, decrement, forcing, mask expansion; the scale of every particle's state for `MOODk` (over the blocks of a block state; the maximum over the parts of a split state is exchanged host-side); the neighbourhood minimum of the orders for the interface orders of `EPD2`, once per flux pass | `_mood_flag!`, `_mood_drop!`, `_mood_force!`, `_expand_body!`, `_scale_body!`, `_levels_body!` | `TimeStepping/MOOD.jl` |
 | MOOD diagnostics (only with `MOOD(…; diagnostics = true)`): the record of a rejection inside the candidate check, the counters of the decrement, the edge orders at the end of a step | `_record!` (in `_mood_flag!`), `_count_drop!` (in `_mood_drop!`), `_edge_level_body!`, `_edge_count_body!` | `TimeStepping/MOODDiagnostics.jl` |
 | geometry refresh (moving grids) | `_refresh_slots!` | `TimeStepping/GridMovers.jl` |
 | inverse MLS moment matrices | `_moment_body!` | `Interpolation/Interpolators.jl` |
 | Shepard volumes | `_shepard_sums!`, `_shepard_sweep!` | `Grid/Volumes.jl` |
-| CFL estimate (from the cached per-slot weights of the scheme, or assembled per particle) | `_cfl_weights_body!`, `_cfl_body!` | `Grid/ParticleGrids.jl` |
+| CFL estimate. The kernel uses cached per-slot weights when available and otherwise assembles weights per particle. The block pipeline runs the same bodies over (particle, block) pairs. | `_cfl_weights_body!`, `_cfl_body!` | `Grid/ParticleGrids.jl`, `TimeStepping/BlockStepper.jl` |
 | per-slot divergence weights (streamed divergence, `AlignedRusanovFlux`; with the divergence cache) | `_weights_body!` | `Interpolation/MUSCL.jl` |
 | per-slot moment-correction weights (first-order `moment_correction`; with the divergence cache) | `_mweights_body!` | `Interpolation/MUSCL.jl` |
 | cell list (bin histogram, scatter, per-bin sort) | `_bin_count!`, `_bin_scatter!`, `_bin_sort!` | `Grid/NeighborLogic.jl` |

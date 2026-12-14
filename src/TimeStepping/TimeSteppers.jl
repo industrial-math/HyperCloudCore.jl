@@ -273,7 +273,7 @@ _stiff_final(bt::IMEXButcherTableau, s::Int) =
 # THE TIME STEPPER
 # =========================================================================
 """
-    GeneralRKTimeStepper{D, M, T, PDE, G, MO, EST, IST} <: TimeStepper
+    GeneralRKTimeStepper{D, M, T, PDE, G, MO, EST, IST, SB} <: TimeStepper
     GeneralRKTimeStepper(pde, div_interp, mood, sources::Tuple, tableau; kwargs...)
     GeneralRKTimeStepper(pde, div_interp, mood, tableau; kwargs...)
     (ts::GeneralRKTimeStepper)(eq, pg, time, dt::T)
@@ -297,8 +297,9 @@ Orders start at the interpolator's maximum consistency order. For each stage `i`
    substeps of an SSP tableau, else `Uⁿ`, see below):
    flagged particles drop an order, only the affected part of `K_E[i-1]` (set `C ⊕ order_reach`)
    is recomputed, `Y_i` is re-formed, until nothing is flagged.
-3. Switch the grid geometry to `X_i`, then compute `K_E[i]` (and `K_X[i] = w`) for all interior
-   particles.
+3. Switch the grid geometry to `X_i`, then run the scheme's pre-pass and evaluate `K_E[i]` (and
+   `K_X[i] = w`) for all interior particles. When the RHS is unread and the scheme opts in through
+   [`can_skip_stage_rhs`](@ref), the pre-pass alone updates the caches and order caps.
 The final combination is checked the same way; the final positions are written back and a full
 neighbour search is run. The step is the one-part case of the step driver it shares with `BlockTimeStepper` (and a block
 state split over devices): one stage loop and MOOD fixed point over parts, the standard stepper's part launching its
@@ -1080,7 +1081,7 @@ function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i
 end
 # A stage whose right-hand side nothing reads (`_explicit_rhs_written`): the pass without its flux launch, i.e. the pre-pass,
 # whose order caps and gradient cache outlive the pass (the flux pass, with the explicit point sources inside it, writes
-# only `K_E[i]`, `K_X[i]`, `K_V[i]`; wall faces never get here). At the cost of the pre-pass.
+# only `K_E[i]`, `K_X[i]`, `K_V[i]`). Wall faces always use the full pass.
 function _parts_gather!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, full::Bool)
     pt = only(parts)
     _explicit_gather!(pt.ts, pt.pg, pt.ts.Y_stages[i], full)
@@ -1095,8 +1096,9 @@ scheme's pre-pass (cached gradients) and the flux pass at the CURRENT grid geome
 `K_E = -div(F − w ρ) + S_expl` (the PDE wrapped in the moving frame, `_moving_frame`; the explicit point sources added
 in the flux pass), `K_X = w` when the grid moves, and `K_V = V div w` (the volume rate the Lagrangian frame writes for
 the stage volumes `V_k`). The passes read neighbour states straight from `Y`.
-`full = true` covers all interior particles; otherwise gradients are recomputed on `work.changed`
-and fluxes on `work.dirty`. (The block pipeline runs the same kernel bodies over its blocks, `_launch_flux!`.)
+With `full = true`, the pre-pass gathers gradients on interior and boundary particles and the flux
+pass evaluates the interior RHS. A partial pass recomputes gradients on `work.changed` and fluxes on
+`work.dirty`. The block pipeline uses the same kernel bodies over its blocks (`_launch_flux!`).
 """
 function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K_X, K_V, V_k, Y, t, full::Bool) where {D, M, T}
     N       = pg.meta.N
@@ -1122,7 +1124,7 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
 end
 
 # The scheme's pre-pass of `compute_explicit_rhs!` alone (no flux pass): the cached gradients of `Y` and the orders a
-# starved neighbourhood caps (MUSCL), on all interior particles or on `work.changed` (`full = false`). Also what is left
+# starved neighbourhood caps (MUSCL), on all particles or on `work.changed` (`full = false`). Also what is left
 # of the right-hand side of a stage the tableau never reads (`_parts_gather!`).
 function _explicit_gather!(ts::GeneralRKTimeStepper, pg, Y, full::Bool)
     N       = pg.meta.N
