@@ -90,14 +90,15 @@ function _rv_stage_case(::Val{B}, mover, mood, bt; stationary::Bool = false) whe
 end
 # The same case with the skip and with every stage evaluated in full (`_STAGE_SKIP[] = false`)
 function _rv_skip_vs_full(args...; kw...)
-    skip = _rv_stage_case(args...; kw...)
-    HyperCloudCore._STAGE_SKIP[] = false
-    full = try
-        _rv_stage_case(args...; kw...)
-    finally
+    previous = HyperCloudCore._STAGE_SKIP[]
+    try
         HyperCloudCore._STAGE_SKIP[] = true
+        skip = _rv_stage_case(args...; kw...)
+        HyperCloudCore._STAGE_SKIP[] = false
+        return skip, _rv_stage_case(args...; kw...)
+    finally
+        HyperCloudCore._STAGE_SKIP[] = previous
     end
-    return skip, full
 end
 
 @testset "Review of the performance branch" begin

@@ -3,6 +3,30 @@
 # stage, streamed divergence, CFL estimate, MOODPAD, memory budget, moving grids, volumes, adaptivity.
 # =========================================================================
 
+# Measure a row of the first-order RHS by applying it to each neighbour's unit state.
+function _aligned_coefficients(pg, eq, m, tableau, particles; prepare = identity)
+    N, nb = pg.meta.N, pg.neighbor
+    ts = GeneralRKTimeStepper(eq, m, MOOD(), tableau)
+    HyperCloudCore.update_size!(ts, N, length(nb.indices), false)
+    HyperCloudCore.update_size!(m, N)
+    orders = view(pg.core.particle_orders, 1:N)
+    rhos = view(pg.rhos, 1:N)
+    fill!(orders, 1)
+    HyperCloudCore.prepare_geometry!(m, pg)
+    prepare(m)
+    coefficients = Float64[]
+    for i in particles
+        fill!(orders, 1)
+        for k in nb.ranges[i]
+            fill!(rhos, zero(State{1, Float64}))
+            rhos[nb.indices[k]] = State{1, Float64}(1.0)
+            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
+            push!(coefficients, parent(ts.K_E_stages[1])[i][1])
+        end
+    end
+    return coefficients
+end
+
 @testset "Aligned dissipation: non-negative first-order coefficients with high-degree weights" begin
     # Linear advection with constant reconstructions (order 1 everywhere) and a fixed degree-3 divergence:
     # the RHS is linear, K_i = Σ_j a_ij (u_j - u_i), and a unit state at neighbour j returns a_ij directly.
@@ -14,24 +38,12 @@
     pg   = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(1.0, 3.5dx), 1; randomness = (0.2dx, 0.2dx), rng = MersenneTwister(9))
     N    = pg.meta.N
     eq   = LinearAdvection(((1.0,), (0.7,)), Float64)
-    nb   = pg.neighbor
-    function coefficients(flux, i)
-        m  = MUSCL(Float64, 2, 1, 3, NoLimiter(), flux; div_order = 3)
-        ts = GeneralRKTimeStepper(eq, m, MOOD(), RK3_SSP_Tableau(Float64))
-        HyperCloudCore.update_size!(ts, N, length(nb.indices), false); HyperCloudCore.update_size!(m, N)
-        fill!(view(pg.core.particle_orders, 1:N), 1)
-        a = Float64[]
-        for k in nb.ranges[i]
-            j = nb.indices[k]
-            fill!(view(pg.rhos, 1:N), zero(State{1, Float64})); pg.rhos[j] = State{1, Float64}(1.0)
-            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
-            push!(a, parent(ts.K_E_stages[1])[i][1])
-        end
-        return a
-    end
     particles = (1, N ÷ 4, N ÷ 2, N)
-    a_aligned = vcat((coefficients(AlignedRusanovFlux(), i) for i in particles)...)
-    a_geo     = vcat((coefficients(RusanovFlux(), i) for i in particles)...)
+    tableau = RK3_SSP_Tableau(Float64)
+    aligned = MUSCL(Float64, 2, 1, 3, NoLimiter(), AlignedRusanovFlux(); div_order = 3)
+    geometric = MUSCL(Float64, 2, 1, 3, NoLimiter(), RusanovFlux(); div_order = 3)
+    a_aligned = _aligned_coefficients(pg, eq, aligned, tableau, particles)
+    a_geo = _aligned_coefficients(pg, eq, geometric, tableau, particles)
     @test length(a_aligned) > 100 && minimum(a_aligned) >= -1e-12
     @test minimum(a_geo) < -1e-6                                       # the geometric sorting is not monotone here
     @test length(MUSCL(Float64, 2, 1, 3, NoLimiter(), AlignedRusanovFlux(); div_order = 3).dweights) == 0   # filled by prepare_geometry!
@@ -46,23 +58,11 @@ end
     pg   = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(1.0, 2.5dx), 1; randomness = (0.2dx, 0.2dx), rng = MersenneTwister(9))
     N    = pg.meta.N
     eq   = LinearAdvection(((1.0,), (0.7,)), Float64)
-    nb   = pg.neighbor
-    function coefficients(flux, i)
-        m  = MUSCL(Float64, 2, 1, 1, NoLimiter(), flux)
-        ts = GeneralRKTimeStepper(eq, m, MOOD(), RK2_SSP_Tableau(Float64))
-        HyperCloudCore.update_size!(ts, N, length(nb.indices), false); HyperCloudCore.update_size!(m, N)
-        fill!(view(pg.core.particle_orders, 1:N), 1)
-        a = Float64[]
-        for k in nb.ranges[i]
-            j = nb.indices[k]
-            fill!(view(pg.rhos, 1:N), zero(State{1, Float64})); pg.rhos[j] = State{1, Float64}(1.0)
-            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
-            push!(a, parent(ts.K_E_stages[1])[i][1])
-        end
-        return a
-    end
-    a_aligned = vcat((coefficients(AlignedRusanovFlux(), i) for i in 1:N)...)
-    a_geo     = vcat((coefficients(RusanovFlux(), i) for i in 1:N)...)
+    tableau = RK2_SSP_Tableau(Float64)
+    aligned = MUSCL(Float64, 2, 1, 1, NoLimiter(), AlignedRusanovFlux())
+    geometric = MUSCL(Float64, 2, 1, 1, NoLimiter(), RusanovFlux())
+    a_aligned = _aligned_coefficients(pg, eq, aligned, tableau, 1:N)
+    a_geo = _aligned_coefficients(pg, eq, geometric, tableau, 1:N)
     @test minimum(a_aligned) >= -1e-12
     @test count(<(-1e-12), a_geo) > 0                                  # geometric sorting: some negative coefficients
 end
@@ -72,22 +72,7 @@ end
     # come from the cached full-degree weights anyway (G1: the safeguard lowers the degree; G3: coupled mode), or
     # was geometric without a cached factorisation (G2). First-order coefficients a_ij as above, with every
     # particle lowered to order 1 so that the aligned orientation is active on every edge.
-    function coefficients(pg, eq, make_muscl, i; prepare = identity)
-        N, nb = pg.meta.N, pg.neighbor
-        m  = make_muscl()
-        ts = GeneralRKTimeStepper(eq, m, MOOD(), RK3_SSP_Tableau(Float64))
-        HyperCloudCore.update_size!(ts, N, length(nb.indices), false); HyperCloudCore.update_size!(m, N)
-        fill!(view(pg.core.particle_orders, 1:N), 1)
-        HyperCloudCore.prepare_geometry!(m, pg); prepare(m)
-        a = Float64[]
-        for k in nb.ranges[i]
-            j = nb.indices[k]
-            fill!(view(pg.rhos, 1:N), zero(State{1, Float64})); pg.rhos[j] = State{1, Float64}(1.0)
-            HyperCloudCore.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1], pg.rhos, 0.0, true)
-            push!(a, parent(ts.K_E_stages[1])[i][1])
-        end
-        return a
-    end
+    tableau = RK3_SSP_Tableau(Float64)
     eq1 = make_advection_1d()
 
     @testset "G1: safeguard-lowered degree (1-D, R = 2.5Δx, div_order = 3), $(jit ? "jittered" : "lattice"), streamed = $streamed" for
@@ -97,7 +82,7 @@ end
         pg = ParticleGrid(geom, (dx,), ExponentialWeightFunction(1.0, 2.5dx), 1; randomness = (jit ? 0.2dx : 0.0,), rng = MersenneTwister(4))
         N = pg.meta.N
         mk = () -> MUSCL(Float64, 1, 1, 3, NoLimiter(), AlignedRusanovFlux(); div_order = 3, streamed = streamed)
-        a = vcat((coefficients(pg, eq1, mk, i) for i in 1:N)...)
+        a = _aligned_coefficients(pg, eq1, mk(), tableau, 1:N)
         @test minimum(a) >= -1e-12
     end
 
@@ -108,8 +93,8 @@ end
         eq2 = LinearAdvection(((1.0,), (0.7,)), Float64)
         mk = () -> MUSCL(Float64, 2, 1, 1, NoLimiter(), AlignedRusanovFlux(); streamed = streamed)
         idx = 1:3:pg.meta.N
-        a_cached  = vcat((coefficients(pg, eq2, mk, i) for i in idx)...)
-        a_dynamic = vcat((coefficients(pg, eq2, mk, i; prepare = m -> fill!(m.div_weights.ok, false)) for i in idx)...)
+        a_cached = _aligned_coefficients(pg, eq2, mk(), tableau, idx)
+        a_dynamic = _aligned_coefficients(pg, eq2, mk(), tableau, idx; prepare = m -> fill!(m.div_weights.ok, false))
         @test minimum(a_dynamic) >= -1e-12
         @test a_dynamic ≈ a_cached rtol = 1e-10                  # the dynamic fit of the same degree, solved per slot
     end
@@ -120,7 +105,7 @@ end
         pg = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(1.0, 2.5dx), 1; randomness = (0.2dx, 0.2dx), rng = MersenneTwister(5))
         eq2 = LinearAdvection(((1.0,), (0.7,)), Float64)
         mk = () -> MUSCL(Float64, 2, 1, 4, NoLimiter(), AlignedRusanovFlux())
-        a = vcat((coefficients(pg, eq2, mk, i) for i in 1:5:pg.meta.N)...)
+        a = _aligned_coefficients(pg, eq2, mk(), tableau, 1:5:pg.meta.N)
         @test minimum(a) >= -1e-12
     end
 end
