@@ -262,11 +262,15 @@ function _mark_exact!(pg::ParticleGrid, objs...)
     moving = _is_moving(pg)
     pg.neighbor.ranges.exact = true
     for o in (pg, objs...)
-        foreach(_set_exact!, particle_buffers(o, moving))
-        foreach(_set_exact!, slot_buffers(o))
-        foreach(gn -> _set_exact!(first(gn)), fixed_buffers(o))
-        _mark_exact_extra!(o)
+        _mark_exact_buffers!(o, moving)
     end
+    return nothing
+end
+function _mark_exact_buffers!(o, moving)
+    foreach(_set_exact!, particle_buffers(o, moving))
+    foreach(_set_exact!, slot_buffers(o))
+    foreach(gn -> _set_exact!(first(gn)), fixed_buffers(o))
+    _mark_exact_extra!(o)
     return nothing
 end
 _set_exact!(g::Growable) = (g.exact = true; nothing)

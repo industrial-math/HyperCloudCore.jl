@@ -56,7 +56,9 @@ end
 _storage(pt::BlockPart) = typeof(parent(pt.bs.data)).name.wrapper
 function _part_scratch!(pt::BlockPart, ::Type{P}, n::Int) where {P}
     g = get!(pt.scratch, P) do
-        Growable{P}(_storage(pt))
+        scratch = Growable{P}(_storage(pt))
+        scratch.exact = _exact_run(pt.pg)
+        scratch
     end::Growable{P}
     ensure_capacity!(g, n)
     return g

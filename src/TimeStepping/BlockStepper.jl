@@ -1546,7 +1546,10 @@ function get_time_step(pg::ParticleGrid{D, W, T}, eq::HyperbolicPDE{D, W, T}, ma
     buf = parent(bs.cfl)
     fill!(view(buf, 1:(nb * N)), T(Inf))
     nbr = pg.neighbor
-    cached_weights && prepare_geometry!(main_grad, pg)
+    if cached_weights
+        _exact_run(pg) && _mark_exact_buffers!(main_grad, false)
+        prepare_geometry!(main_grad, pg)
+    end
     sw = cached_weights ? _cfl_slot_weights(main_grad, pg) : nothing
     Y  = parent(bs.data)
     if sw === nothing
