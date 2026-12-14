@@ -116,7 +116,12 @@ function _ghost_rows_buffer(ts, g::Growable, nb::Int, moving::Bool)
     return (moving || N <= 0) ? _Blocked(g, nb) : _GhostShare(g, nb, ng, N)
 end
 _element_bytes(b::_GhostShare) = cld(b.nb * b.ng * _element_bytes(b.g), b.N)
-_reserve!(b::_GhostShare, n::Int) = _reserve!(b.g, max(b.nb * cld(n * b.ng, b.N), 1))
+
+struct _GhostFitWeights{G <: Growable}
+    g::G
+    stride::Int
+end
+_element_bytes(b::_GhostFitWeights) = b.stride * _element_bytes(b.g)
 # The scratch of the scheme (the interaction buffer, the gradient cache) is replicated for the blocks of one launch
 function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     sb, nb = ts.stages, length(ts.blocks)
@@ -130,9 +135,8 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
             (_scheme_flux(sb.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(sb.divergence_interpolator).slot, nc),) : ())...,
             (_has_ghost_geom(ts) ? _scratch_buffers(ts.ghost_geom) : ())...,
-            # (the fits' weights, `max_nb + 1` per particle and array; not on a moving grid, whose stencils grow)
-            (_has_ghost_geom(ts) && !moving && ts.ghost_rows[][4] > 0 ? (_Blocked(ts.ghost_geom.wt, ts.ghost_rows[][4]),
-                                                                        _Blocked(ts.ghost_geom.wt_w, ts.ghost_rows[][4])) : ())...,
+            (_has_ghost_geom(ts) ? (_GhostFitWeights(ts.ghost_geom.wt, ts.ghost_rows[][4]),
+                                   _GhostFitWeights(ts.ghost_geom.wt_w, ts.ghost_rows[][4])) : ())...,
             (length(parent(ts.ghost_map)) > 0 || ts.ghost_map.fixed ? (ts.ghost_map,) : ())...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
@@ -143,6 +147,19 @@ particle_buffers(bs::BlockState, ::Bool) = (_Blocked(bs.data, bs.nb), _Blocked(b
 _array_bytes(a::AbstractArray) = length(a) * sizeof(eltype(a))
 _element_bytes(b::AbstractArray) = sizeof(eltype(b))
 _element_bytes(b::_Blocked) = b.nb * _element_bytes(b.g)
+
+_buffer(g::Growable) = g
+_buffer(b::Union{_Blocked, _GhostShare, _GhostFitWeights}) = b.g
+_capacity(::Growable, n) = n
+_capacity(b::_Blocked, n) = b.nb * n
+_capacity(b::_GhostShare, n) = max(b.nb * cld(n * b.ng, b.N), 1)
+_particle_capacity(b, n, slots, layout) = _capacity(b, n)
+_particle_capacity(b::_GhostFitWeights, n, slots, ::Nothing) = n * b.stride
+# Fit storage is dense at the longest stencil. On a growable grid the neighbour reservation
+# bounds its length: N times that stencil in slot-major, possibly only one long row in row-major.
+# Each stencil adds its donor to the neighbours (at most N distinct particles in the fit).
+_particle_capacity(::_GhostFitWeights, n, slots, ::Type{SlotMajorSlots}) = min(n * n, n + slots)
+_particle_capacity(::_GhostFitWeights, n, slots, ::Type{RowMajorSlots}) = n * min(n, slots + 1)
 
 """
     slots_per_particle(pg::ParticleGrid) -> Float64
@@ -167,48 +184,55 @@ end
 """
     memory_estimate(pg::ParticleGrid, objs...; particles = pg.meta.N, slots = _slots_needed(pg)) -> NamedTuple
 
-Bytes the growable buffers of the grid `pg` and of the time stepper and interpolators `objs` take for
-`particles` particles and `slots` neighbour slots, from the element types of the buffers:
-
-    bytes = particles * per_particle + slots * per_slot + fixed
-
-`fixed` includes the cell list of the bins and the block stepper's per-block scratch. `allocated` is what the buffers
-take when they grow to that size on their own: `bytes` on a run that cannot grow them (`_exact_sizes!`, the block form of
-HyperCloud on a static grid without adaptivity) or after a reservation, up to `GROWTH_HEADROOM` (1.25) times their
-bytes otherwise. The moving-grid
-position buffers of a time stepper count when the grid has a mover. The estimate prepares buffers
-that are created lazily, so it can allocate, for example when it builds the tag lists and wall
-parameter buffers of a fresh block stepper. Returns
+Prices registered grid, stepper and interpolator buffers for the current layout. Supplying `particles`
+or `slots` prices a reservation of those capacities. For grids that can change, this budgets ghost-fit
+weights for the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
+describe the current stencil and ghost share. The total `bytes` prices the integer ghost rows and, for a
+reservation, the full stencil allowance. It includes `fixed` bytes for such arrays as the cell list and
+per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
+The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
-The estimate is what the buffers occupy after [`reserve!`](@ref) (exactly the reserved capacities). Without a
-reservation a buffer that grew holds up to 25 % more (the headroom of `ensure_capacity!`) unless the run cannot grow it:
-`allocated` (on a device also the pool's cache and the context, which no estimate prices). Size a run that is to fill a
-device with a reservation.
+The estimate covers registered array payloads. Runtime overhead and the separate exchange scratch and
+gathered rows of a `BlockDevices` run are outside the per-stepper estimate.
 """
-function memory_estimate(pg::ParticleGrid, objs...; particles::Int = pg.meta.N, slots::Int = _slots_needed(pg))
+function memory_estimate(pg::ParticleGrid, objs...; particles::Union{Int, Nothing} = nothing, slots::Union{Int, Nothing} = nothing)
+    reservation = particles !== nothing || slots !== nothing
+    particles = something(particles, pg.meta.N)
+    slots = slots === nothing ? _slots_needed(pg) : slots
+    particles >= 0 && slots >= 0 || throw(ArgumentError("particles and slots must be non-negative"))
+    budget = _budget_layout(pg, objs)
+    exact = _exact_run(pg)
+    layout = reservation && !exact ? eltype(pg.neighbor.ranges) : nothing
+    bytes = Int(_budget_bytes(budget, big(particles), big(slots), layout, true))
+    allocated = Int(_budget_bytes(budget, big(particles), big(slots), layout, exact))
+    return (; bytes, budget.per_particle, budget.per_slot, budget.fixed, particles, slots, allocated)
+end
+
+function _budget_layout(pg, objs)
     foreach(o -> _prepare_budget!(o, pg), objs)
     moving = _is_moving(pg)
     all = (pg, objs...)
-    ranges       = _element_bytes(pg.neighbor.ranges)                    # `ranges` holds N + 1 entries
-    per_particle = sum(_element_bytes, Iterators.flatten(particle_buffers(o, moving) for o in all); init = 0) + ranges
-    per_slot     = sum(_element_bytes, Iterators.flatten(slot_buffers(o) for o in all); init = 0)
-    fixed        = sum(_array_bytes, Iterators.flatten(fixed_arrays(o) for o in all); init = 0) + ranges
-    for o in all, (g, n) in fixed_buffers(o)
-        fixed += n * _element_bytes(g)
-    end
-    bytes = particles * per_particle + slots * per_slot + fixed
-    # what the buffers take when they grow to that size on their own: the headroom of every buffer that is neither exact nor
-    # reserved (`ensure_capacity!`)
-    exact = _exact_run(pg)
-    grown(b) = _growth(b, exact) * _element_bytes(b)
-    allocated = ceil(Int, particles * (sum(grown, Iterators.flatten(particle_buffers(o, moving) for o in all); init = 0 // 1) +
-                                       _growth(pg.neighbor.ranges, exact) * ranges) +
-                          slots * sum(grown, Iterators.flatten(slot_buffers(o) for o in all); init = 0 // 1)) + fixed
-    return (; bytes, per_particle, per_slot, fixed, particles, slots, allocated)
+    particles = collect(Iterators.flatten(particle_buffers(o, moving) for o in all))
+    slots = collect(Iterators.flatten(slot_buffers(o) for o in all))
+    buffers = collect(Iterators.flatten(fixed_buffers(o) for o in all))
+    ranges = pg.neighbor.ranges
+    per_particle = sum(_element_bytes, particles; init = 0) + _element_bytes(ranges)
+    per_slot = sum(_element_bytes, slots; init = 0)
+    fixed = sum(_array_bytes, Iterators.flatten(fixed_arrays(o) for o in all); init = 0) + _element_bytes(ranges)
+    fixed += sum(gn -> last(gn) * _element_bytes(first(gn)), buffers; init = 0)
+    return (; particles, slots, buffers, ranges, per_particle, per_slot, fixed)
+end
+
+function _budget_bytes(budget, n, slots, layout, exact::Bool)
+    priced(g, count) = ceil(BigInt, count * _growth(g, exact)) * _element_bytes(g)
+    particle_bytes = sum(b -> priced(_buffer(b), _particle_capacity(b, n, slots, layout)), budget.particles; init = 0)
+    slot_bytes = sum(b -> priced(_buffer(b), _capacity(b, slots)), budget.slots; init = 0)
+    # `fixed` already includes the extra range sentinel.
+    range_bytes = priced(budget.ranges, n + 1) - _element_bytes(budget.ranges)
+    return budget.fixed + particle_bytes + slot_bytes + range_bytes
 end
 _growth(g::Growable, exact::Bool) = (g.fixed || g.exact || exact) ? 1 // 1 : GROWTH_HEADROOM
-_growth(b, exact::Bool) = _growth(b.g, exact)
 
 # Whether the run on the grid `pg` cannot grow its buffers (`_exact_sizes!`): its state buffer says so
 _exact_run(pg::ParticleGrid) = pg.rhos.exact
@@ -277,30 +301,31 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
                   slots_per_particle::Real = _slots_per_particle(pg))
     0 <= tolerance < 1 || throw(ArgumentError("tolerance must be in [0, 1), got $tolerance"))
     slots_per_particle >= 0 || throw(ArgumentError("slots_per_particle must be non-negative, got $slots_per_particle"))
-    foreach(o -> _prepare_budget!(o, pg), objs)
-    est    = memory_estimate(pg, objs...; particles = 0, slots = 0)
+    budget = _budget_layout(pg, objs)
     N, needed = pg.meta.N, _slots_needed(pg)
     # The usable bytes and the slot demand in exact arithmetic (a float tolerance or ratio as the exact rational it is):
     # in floats, `limit (1 − 2^-60)` rounded up to `limit`, and a Float16 ratio overflowed at 65 504 slots
     tol    = _exact(tolerance)
     ratio  = _exact(slots_per_particle)
-    budget = Int(fld(limit * (1 - tol), 1)) - est.fixed
-    # (zero bytes beyond the fixed buffers are enough for an empty grid without neighbour slots)
-    (budget > 0 || (budget == 0 && N == 0 && needed == 0)) ||
-        throw(ArgumentError("a limit of $limit bytes does not even hold the fixed buffers ($(est.fixed) bytes)"))
-    # A fractional slots-per-particle allowance rounds up to whole slots. Find the largest capacity
-    # that fits with that rounding: n * slots_per_particle <= max_slots iff ceil(n * slots_per_particle) <= max_slots.
-    particles, upper = 0, div(budget, est.per_particle)
+    allowed = Int(fld(limit * (1 - tol), 1))
+    layout = _exact_run(pg) ? nothing : eltype(pg.neighbor.ranges)
+    min_bytes = _budget_bytes(budget, big(0), big(0), layout, true)
+    allowed >= min_bytes ||
+        throw(ArgumentError("a limit of $limit bytes does not even hold the minimum layout ($min_bytes bytes)"))
+    # Search using the same integer buffer capacities used for the allocation.
+    slots_for(n) = cld(n * ratio, 1)
+    bytes_for(n) = _budget_bytes(budget, big(n), slots_for(n), layout, true)
+    # Each candidate needs at least one neighbour range per particle.
+    particles, upper = 0, div(allowed - budget.fixed, _element_bytes(budget.ranges))
     while particles < upper
         n = upper - (upper - particles) ÷ 2
-        max_slots = div(budget - n * est.per_particle, est.per_slot)
-        if n * ratio <= max_slots
+        if bytes_for(n) <= allowed
             particles = n
         else
             upper = n - 1
         end
     end
-    slots = particles == 0 ? 0 : Int(cld(particles * ratio, 1))
+    slots = Int(slots_for(particles))
     particles >= N || throw(ArgumentError(
         "a limit of $limit bytes holds $particles particles at $slots_per_particle slots each, the grid has $N " *
         "(the current layout needs $(memory_estimate(pg, objs...).bytes) bytes)"))
@@ -308,17 +333,18 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
         "the reservation holds $slots neighbour slots, the current neighbour lists need $needed: " *
         "raise `slots_per_particle` (now $slots_per_particle, the lists occupy $(_slots_per_particle(pg)))"))
 
-    moving = _is_moving(pg)
+    bytes = Int(bytes_for(particles))
     _reserve_ranges!(pg.neighbor, particles)            # N + 1 entries, the new tail marked empty
-    for o in (pg, objs...)
-        foreach(b -> _reserve!(b, particles), particle_buffers(o, moving))
-        foreach(b -> _reserve!(b, slots), slot_buffers(o))
-        for (g, n) in fixed_buffers(o)
-            _reserve!(g, n)
-        end
+    for b in budget.particles
+        _reserve!(_buffer(b), Int(_particle_capacity(b, big(particles), big(slots), layout)))
     end
-    # Every buffer now has exactly the reserved length, so the estimate is what they occupy.
-    return (; particles, slots, bytes = memory_estimate(pg, objs...; particles, slots).bytes, limit = Int(limit))
+    for b in budget.slots
+        _reserve!(_buffer(b), _capacity(b, slots))
+    end
+    for (g, n) in budget.buffers
+        _reserve!(g, n)
+    end
+    return (; particles, slots, bytes, limit = Int(limit))
 end
 
 # A real number as the exact rational it is (a float too: every float is a dyadic rational), for the host-side arithmetic
@@ -328,7 +354,6 @@ _exact(x::Rational) = Rational{BigInt}(x)
 _exact(x::AbstractFloat) = (isfinite(x) || throw(ArgumentError("expected a finite number, got $x")); Rational{BigInt}(x))
 _exact(x::Real) = Rational{BigInt}(x)
 
-_reserve!(b::_Blocked, n::Int) = _reserve!(b.g, b.nb * n)
 # Exactly `n` elements (no headroom; a buffer that is larger, e.g. from the 25 % headroom of a growth or
 # of the host grid a device grid was copied from, is shrunk), then fixed.
 function _reserve!(g::Growable, n::Int)
