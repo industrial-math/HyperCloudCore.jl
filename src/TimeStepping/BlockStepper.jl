@@ -483,20 +483,30 @@ end
     return nothing
 end
 
-# Kernel bodies of the block wall (see Backend.jl): the reduction over the mirrored blocks of a ghost and the application
-# The mirrored blocks `S` (and the wall-point blocks `Sw`) are block-major with the stride `N`, the ghost `g` at the row
-# `_row(rows, g)`: the ghost rows of the stepper's scratch (`rows` the map particle → row, `N` the ghost count) or the rows
-# of a split state (`rows = nothing`: indexed by the particle)
-@inline _row(::Nothing, g) = g
-@inline _row(rows, g) = @inbounds rows[g]
-@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw, rows)
+# The compact mirrored or wall-point rows seen as a block-major array with the full particle stride.
+struct _GhostRows{A, M}
+    rows::A
+    gmap::M
+    N::Int
+    ng::Int
+end
+@inline function Base.getindex(x::_GhostRows, i::Int)
+    b = (i - 1) ÷ x.N + 1
+    g = (i - 1) % x.N + 1
+    return @inbounds x.rows[(b - 1) * x.ng + x.gmap[g]]
+end
+Base.eltype(::Type{_GhostRows{A, M}}) where {A, M} = eltype(A)
+Adapt.adapt_structure(to, x::_GhostRows) = _GhostRows(adapt(to, x.rows), adapt(to, x.gmap), x.N, x.ng)
+
+# The wall hooks see the original particle indices in both whole and split states.
+@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw)
     (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing      # (tag 0: a group of walls, every listed ghost)
-    params[g] = _wall_reduce(op, eq, S, N, nb, _row(rows, g), _ghost_wall_point(g, pos, normals, wdist, curvs, gm), Sw)
+    params[g] = _wall_reduce(op, eq, S, N, nb, g, _ghost_wall_point(g, pos, normals, wdist, curvs, gm), Sw)
     return nothing
 end
-@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, rows)
+@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag)
     (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing
-    Y_b[g] = block_wall_apply(op, eq, S_b[g], b, params[g], _ghost_wall_point(g, pos, normals, wdist, curvs, gm), S, N, nb, _row(rows, g))
+    Y_b[g] = block_wall_apply(op, eq, S_b[g], b, params[g], _ghost_wall_point(g, pos, normals, wdist, curvs, gm), S, N, nb, g)
     return nothing
 end
 
@@ -1048,8 +1058,6 @@ function _launch_wall_fit!(ts::BlockTimeStepper, bc::MirrorBC{Q, F, B}, pg, stag
                               Val(true), Val(B), 1:nb, ts.ghost_geom; block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
     return nothing
 end
-# The wall-point scratch an operator's reduction reads (`nothing` for one that does not take it)
-_wall_scratch_w(ts::BlockTimeStepper, bc::MirrorBC) = uses_wall_state(bc.op) ? parent(ts.ghost_scratch_w) : nothing
 # The row of every boundary particle in the ghost scratches (0 for an interior one) and the number of them, made from host
 # copies of the flags when the geometry changed (as the tag lists)
 function _ghost_rows!(ts::BlockTimeStepper, pg::ParticleGrid)
@@ -1067,18 +1075,15 @@ function _ghost_rows!(ts::BlockTimeStepper, pg::ParticleGrid)
     ts.ghost_rows[] = (v, N, ng, pg.meta.max_nb + 1)
     return (ts.ghost_map, ng)
 end
-# The application per (ghost, block) from the reduced parameters; `S_all = (S, stride, rows)` is what the operator reads
-# the other blocks of the ghost from (the ghost rows of the scratch of a whole state, or the gathered rows of a split one,
-# see `_wall_rows`)
+# The application per (ghost, block) from the reduced parameters and the rows of all blocks (`_wall_rows`).
 function _launch_wall_apply!(ts::BlockTimeStepper{D, W, T}, bc::MirrorBC, pg, stage::Growable, tag, eq, t, N::Int, nb::Int,
-                             params::Growable, S_all) where {D, W, T}
+                             params::Growable, S) where {D, W, T}
     gm = _wall_motion(pg, _first_tag(tag), t)
     c  = pg.core
     gmap, ng = _ghost_rows!(ts, pg)
-    S, NS, rows = S_all
     foreach_block(_block_wall_apply_body!, get_backend(), N, 1:nb,
-        (PerBlock(stage), PerBlockRows(ts.ghost_scratch, gmap, ng), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S, NS, num_blocks(ts.pde),
-         c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag), rows); block_offset = _block_offset(ts),
+        (PerBlock(stage), PerBlockRows(ts.ghost_scratch, gmap, ng), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S, N, num_blocks(ts.pde),
+         c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag)); block_offset = _block_offset(ts),
         list = _tag_list!(ts, pg, tag))
     return nothing
 end
@@ -1402,24 +1407,25 @@ function _parts_mirror!(ex, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
     _gather_ghost_rows!(ex, parts, tag, N, uses_wall_state(bc.op))
     nb = num_blocks(eq)
     _foreach_part(parts) do pt
-        S, S_w, NS, rows = _wall_rows(ex, pt, bc, tag, N)
+        S, S_w = _wall_rows(ex, pt, bc, tag, N)
         params = _wall_params!(pt.ts, bc, _first_tag(tag), eq)
         ensure_capacity!(params, N)
         gm = _wall_motion(pt.pg, _first_tag(tag), t)
         c  = pt.pg.core
         foreach_listed(_block_wall_reduce_body!, get_backend(), _tag_list!(pt.ts, pt.pg, tag)...,
-            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, NS, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
-             _body_tag(tag), S_w, rows))
-        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, (S, NS, rows))
+            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
+             _body_tag(tag), S_w))
+        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, S)
     end
     return nothing
 end
 # The mirrored ghost rows of a whole state are the stepper's scratch: nothing to gather
 _gather_ghost_rows!(::_NoExchange, parts, tag, N::Int, wall_state::Bool) = nothing
-# (the ghost rows of the scratches: stride the ghost count, the row of a ghost from the map)
 function _wall_rows(::_NoExchange, pt, bc::MirrorBC, tag, N::Int)
     gmap, ng = _ghost_rows!(pt.ts, pt.pg)
-    return (parent(pt.ts.ghost_scratch), _wall_scratch_w(pt.ts, bc), ng, parent(gmap))
+    S = _GhostRows(parent(pt.ts.ghost_scratch), parent(gmap), N, ng)
+    S_w = uses_wall_state(bc.op) ? _GhostRows(parent(pt.ts.ghost_scratch_w), parent(gmap), N, ng) : nothing
+    return (S, S_w)
 end
 
 # The right-hand side of stage `i` on every part: the frame velocity of a moving grid (also on a partial pass: the stage

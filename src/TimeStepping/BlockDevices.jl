@@ -234,21 +234,6 @@ end
     finalize_admissible(eq, sums[p]) || (triggered[p] = true)
     return nothing
 end
-# The gathered mirrored ghost rows of all blocks of a wall tag (`rows[(b − 1) ng + j]`: block `b` of the `j`-th ghost)
-# seen as the block-major scratch of the whole state (`x[(b − 1) N + g]`, `gmap[g] = j`); a bits kernel argument
-struct _GhostRows{A, M}
-    rows::A
-    gmap::M
-    N::Int
-    ng::Int
-end
-@inline function Base.getindex(x::_GhostRows, i::Int)
-    b = (i - 1) ÷ x.N + 1
-    g = (i - 1) % x.N + 1
-    return @inbounds x.rows[(b - 1) * x.ng + x.gmap[g]]
-end
-Base.eltype(::Type{_GhostRows{A, M}}) where {A, M} = eltype(A)
-Adapt.adapt_structure(to, x::_GhostRows) = _GhostRows(adapt(to, x.rows), adapt(to, x.gmap), x.N, x.ng)
 # (`off`: the place of the part's first block in the rows of all blocks)
 @inline function _gather_rows_body!(q, rows, S, ghost_idx, N, ng, off)
     b = (q - 1) ÷ ng + 1
@@ -359,7 +344,7 @@ function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state:
 end
 function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)
     ng = length(devs.ghosts[tag][1])
-    return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing, N, nothing)
+    return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing)
 end
 
 # The frame velocity of a Lagrangian mover from the exchanged moments (`block_moments`); the other movers do not read the
