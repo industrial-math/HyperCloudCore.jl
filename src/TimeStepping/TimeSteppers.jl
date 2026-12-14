@@ -612,6 +612,7 @@ end
 # part's (particle, block) pairs (`foreach_block`, BlockStepper.jl). `_per(pt, x)` marks an array with one entry per
 # entry of the launch (`PerBlock` on a block part); a plain argument is per particle.
 @inline _per(::_StandardPart, x) = x
+@inline _geometry_writer(::_StandardPart) = true
 _part_launch(body::F, pt::_StandardPart, args::Tuple) where {F} = foreach_particle(body, get_backend(), pt.pg.meta.N, args)
 
 # The step of the parts from `time` to `time + dt` (see `GeneralRKTimeStepper` for the algorithm): the stages with the
@@ -792,8 +793,8 @@ _exchange_or!(::_NoExchange, get::F, N::Int) where {F} = nothing
 # -------------------------------------------------------------------------
 # The phases shared by the part types
 # -------------------------------------------------------------------------
-# The predictor of stage `i` (the final combination for `i == s + 1`) of a part (the positions and volumes of a moving
-# grid are per particle: on a block part every block's work-item writes the same value). Without implicit sources nothing
+# The predictor of stage `i` (the final combination for `i == s + 1`) of a part. One work item per particle writes its
+# geometry, including when a block part launches over several blocks. Without implicit sources nothing
 # writes the stage buffers `K_I` (`_parts_form_candidate!`): their terms are left out. (Read as they were, an IMEX
 # tableau added whatever the buffers held, anything in pooled device memory, to every stage of the block pipeline; the
 # standard stepper used to write zeros into them in a pass of its own.)
@@ -825,7 +826,7 @@ function _part_launch_predictor!(pt::_StepPart, target, i::Int, dt, mask)
         (per(target), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, _written_rhs(sb, Val(:E))),
          map(per, _written_rhs(sb, Val(:I), _has_implicit(pt.ts))),
          (sb.K_X_stages, sb.K_V_stages, sb.V_stages), per(sb.rho_n), pg.core.is_boundary, coef, dt, moving, _content_form(pt.ts, pg),
-         zero(dt), _zero_space(sb), mask))
+         zero(dt), _zero_space(sb), mask, _geometry_writer(pt)))
     return nothing
 end
 
@@ -842,21 +843,22 @@ function _part_stiff_final!(pt::_StepPart, dt)
     per = x -> _per(pt, x)
     _part_launch(_stiff_final_body!, pt,
         (per(sb.rho_cand), per(sb.acc), per(_written_rhs(sb, Val(:I), _has_implicit(pt.ts))[s]), per(sb.rho_n), pg.core.is_boundary,
-         (sb.x_cand, sb.v_cand, sb.x_n, sb.v_n), (sb.K_X_stages, sb.K_V_stages), coef, _is_moving(pg), dt, dt * c, c))
+         (sb.x_cand, sb.v_cand, sb.x_n, sb.v_n), (sb.K_X_stages, sb.K_V_stages), coef, _is_moving(pg), dt, dt * c, c, _geometry_writer(pt)))
     return nothing
 end
-@inline function _stiff_final_body!(p, target, acc, K_I, rhos, is_boundary, xv, KXV, coef, moving, dt, dtc, c)
+@inline function _stiff_final_body!(p, target, acc, K_I, rhos, is_boundary, xv, KXV, coef, moving, dt, dtc, c, geometry_writer)
     @inbounds begin
         x_cand, v_cand, x_n, v_n = xv
+        write_geometry = moving && geometry_writer
         if is_boundary[p]
             target[p] = rhos[p]
-            moving && (x_cand[p] = x_n[p]; v_cand[p] = v_n[p])
+            write_geometry && (x_cand[p] = x_n[p]; v_cand[p] = v_n[p])
             return nothing
         end
         Y = acc[p]
         c != zero(c) && (Y += dtc * K_I[p])
         target[p] = Y
-        if moving
+        if write_geometry
             X, V = _position_sum(x_n[p], v_n[p], p, coef, KXV[1], KXV[2], dt)
             x_cand[p] = X
             v_cand[p] = V
@@ -890,23 +892,25 @@ function _stage_coefficients(bt::IMEXButcherTableau{T}, i::Int, n_prev::Int, is_
 end
 
 @inline function _stage_predictor!(p, target, xv_target, U_n, xv_n, K_E, K_I, K_XVV, rhos, is_boundary, coef, dt, moving, content,
-                                   zero_T, zero_space, mask)
+                                    zero_T, zero_space, mask, geometry_writer)
     x_target, v_target = xv_target          # positions and volumes move together (packed: 20 arguments at most)
     x_n, v_n = xv_n
     K_X, K_V, V_st = K_XVV
+    write_geometry = moving && geometry_writer
     if is_boundary[p]
         target[p] = rhos[p]
-        moving && (x_target[p] = x_n[p]; v_target[p] = v_n[p])
+        write_geometry && (x_target[p] = x_n[p]; v_target[p] = v_n[p])
         return nothing
     end
     _masked_out(mask, p) && return nothing          # (a MOOD re-form: the particle's candidate is unchanged)
-    X  = moving ? x_n[p] : zero_space
-    V0 = moving ? v_n[p] : zero_T
+    evolve_geometry = write_geometry || content
+    X  = evolve_geometry ? x_n[p] : zero_space
+    V0 = evolve_geometry ? v_n[p] : zero_T
     Y  = content ? V0 * U_n[p] : U_n[p]     # the content, or the point value
-    Y, X, V = _stage_sum(Y, X, V0, p, coef[1], coef[2], K_E, K_I, K_X, K_V, V_st, dt, moving, content, zero_T)
+    Y, X, V = _stage_sum(Y, X, V0, p, coef[1], coef[2], K_E, K_I, K_X, K_V, V_st, dt, evolve_geometry, content, zero_T)
     content && (V = _floor_volume(V, V0))
     target[p] = content ? Y / V : Y
-    moving && (x_target[p] = X; v_target[p] = V)
+    write_geometry && (x_target[p] = X; v_target[p] = V)
     return nothing
 end
 # The stage terms of `_stage_predictor!`, stage by stage through the tuples (static positions: `first`/`tail`), in the

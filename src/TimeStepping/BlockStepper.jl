@@ -1324,6 +1324,9 @@ end
 @inline _part_state(pt::_BlockStepPart) = parent(pt.bs.data)
 # The launches of a block part run over its (particle, block) pairs (see `_part_launch` in TimeSteppers.jl)
 @inline _per(::_BlockStepPart, x) = PerBlock(x)
+struct _FirstBlock end
+@inline _block_arg(::_FirstBlock, b, c, N, off) = b == 1
+@inline _geometry_writer(::_BlockStepPart) = _FirstBlock()
 _part_launch(body::F, pt::_BlockStepPart, args::Tuple) where {F} =
     foreach_block(body, get_backend(), pt.pg.meta.N, 1:_num_local(pt.ts), args)
 
