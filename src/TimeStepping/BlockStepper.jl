@@ -499,13 +499,13 @@ Base.eltype(::Type{_GhostRows{A, M}}) where {A, M} = eltype(A)
 Adapt.adapt_structure(to, x::_GhostRows) = _GhostRows(adapt(to, x.rows), adapt(to, x.gmap), x.N, x.ng)
 
 # The wall hooks see the original particle indices in both whole and split states.
-@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw)
-    (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing      # (tag 0: a group of walls, every listed ghost)
+@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw, donor)
+    (is_boundary[g] && (tag == 0 || tags[g] == tag) && donor[g] != 0) || return nothing
     params[g] = _wall_reduce(op, eq, S, N, nb, g, _ghost_wall_point(g, pos, normals, wdist, curvs, gm), Sw)
     return nothing
 end
-@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag)
-    (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing
+@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, donor)
+    (is_boundary[g] && (tag == 0 || tags[g] == tag) && donor[g] != 0) || return nothing
     Y_b[g] = block_wall_apply(op, eq, S_b[g], b, params[g], _ghost_wall_point(g, pos, normals, wdist, curvs, gm), S, N, nb, g)
     return nothing
 end
@@ -1083,7 +1083,8 @@ function _launch_wall_apply!(ts::BlockTimeStepper{D, W, T}, bc::MirrorBC, pg, st
     gmap, ng = _ghost_rows!(ts, pg)
     foreach_block(_block_wall_apply_body!, get_backend(), N, 1:nb,
         (PerBlock(stage), PerBlockRows(ts.ghost_scratch, gmap, ng), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S, N, num_blocks(ts.pde),
-         c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag)); block_offset = _block_offset(ts),
+         c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag),
+         ts.ghost_geom.donor); block_offset = _block_offset(ts),
         list = _tag_list!(ts, pg, tag))
     return nothing
 end
@@ -1417,7 +1418,7 @@ function _parts_mirror!(ex, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
         c  = pt.pg.core
         foreach_listed(_block_wall_reduce_body!, get_backend(), _tag_list!(pt.ts, pt.pg, tag)...,
             (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
-             _body_tag(tag), S_w))
+             _body_tag(tag), S_w, pt.ts.ghost_geom.donor))
         _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, S)
     end
     return nothing

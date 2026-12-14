@@ -639,9 +639,13 @@ end
                                     wrap, gm, tag, op, eq, mirror::Val{MIRROR}, bounded::Val) where {MIRROR}
     @inbounds begin
         (isb[i] && (tag == 0 || tags[i] == tag)) || return nothing
-        j = gs.donor[i]
-        j == 0 && return nothing
         buf, out, out_w = bufs
+        j = gs.donor[i]
+        if j == 0
+            # The in-place fit leaves the ghost alone. An exchanged row must still contain initialized data.
+            _init_ghost_row!(out, out_w, i, buf)
+            return nothing
+        end
         S    = wrap[4]
         # (the wall-point state too: into its own scratch, the fit pass of a block wall, or for the operator applied here)
         wall = out_w !== nothing || (MIRROR && _uses_wall_state(op))
@@ -654,6 +658,14 @@ end
                           bounded, range)
         end
     end
+    return nothing
+end
+
+@inline _init_ghost_row!(out, out_w, i, buf) = nothing
+@inline function _init_ghost_row!(out::_RowsOf, out_w, i, buf)
+    U = @inbounds buf[i]
+    @inbounds out[i] = U
+    _store_wall_state!(out_w, i, U)
     return nothing
 end
 
