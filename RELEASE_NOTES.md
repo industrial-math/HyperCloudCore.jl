@@ -1,0 +1,69 @@
+# Release notes
+
+Short notes for each release: what to check before upgrading and what is new. The [changelog](CHANGELOG.md) has the
+full list with measurements and the reasoning; the physics package
+[HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
+break.
+
+## Unreleased (planned 0.11.0)
+
+**Check before upgrading**
+
+- **Free bodies:** the load is now the traction of the wall ghosts' states instead of a fit of the gas, so every
+  free-body run changes (a body in a drifting gas now receives about 90 % of the momentum the gas loses; it was
+  31–83 %). The clearance against a prescribed moving piece uses the piece's pose at the end of the step. (#94)
+- **MOODu3:** the stage tolerance follows the stage's explicit abscissa for RK4, ARS222, ARS233, PRSSP3 and SSP2332
+  stages; the final combination is unchanged.
+- **Stricter inputs:** a static obstacle that cuts a periodic seam without its image, a misspelled limiter mode,
+  grid mover or mover option, and grid movers other than the four built-in ones in the block pipeline now raise an
+  error (wrap a state-independent `f(x, t)` in `PrescribedMover`). A legacy `Grid_*` domain key warns.
+- **Round-off:** Venkatakrishnan limiting, the upwind flux loop and the ghost fits change at round-off (a few ulp).
+  Barth–Jespersen limiting and the Euler runs are unchanged bit for bit.
+- **Memory reservations:** `reserve!` and `set_memory_limit!` are now exact, so the particle count a byte limit
+  admits changes.
+
+**New**
+
+- `can_skip_stage_rhs`: opt-in trait for skipping stage evaluations a tableau never reads. Schemes and fluxes
+  outside Core run in full unless they opt in. (#99)
+- `memory_estimate` also returns `allocated`; `MirrorBC` operators can have a kernel form (`kernel_tables`).
+
+**Faster and smaller (kinetic block pipeline)**
+
+- Unread stage evaluations are skipped; flux loops, ghost fits and MOOD re-forming are faster. (#99)
+- Stage arrays share buffers by lifetime and a static run without adaptivity allocates exactly: ARS222 holds 4 stage
+  buffers instead of 10 arrays, and a 3-D cube with 16³ velocities needs 6.0 instead of 15.6 state arrays per
+  particle. (#100)
+- Several devices: ghost rows are copied device to device and synchronised once per phase; two B200 run the 2-D
+  orifice 1.07–1.46 times as fast as one. (#95, #96)
+
+**Fixed**
+
+- A stepper reused on another grid used the old grid's cached weights.
+- MOOD checks the particles next to conservative walls again.
+- Neighbour lists on lattices with R an exact multiple of the spacing include every pair at distance R.
+- Ghosts at box corners get the same face tag in Float32 and Float64.
+- A zero-length step no longer gives NaN with stiff sources.
+- Adaptive runs and checkpoints with a reservation no longer throw `CapacityError`; custom wall callbacks see the
+  same ghost indices on whole and split states; a donorless ghost no longer reads stale scratch. (#90, #99, #100)
+
+## 0.10.1 (2026-12-08)
+
+- New: `kernel_tables` (equation tables as arrays on the stepper's storage) and `kernel_ir_findings` (host-side check
+  of the GPU kernel rules).
+- Conservative walls on GPUs use small dedicated kernels: a He–Ar lid cavity on a V100 costs 1.32 times the ordinary
+  walls per step instead of 2.4. Results change at round-off (at most 5e-14).
+
+## 0.10.0 (2026-12-08)
+
+A breaking release that simplifies the API contracts; the migration table is in the
+[changelog](CHANGELOG.md#0100---2026-12-08).
+
+- `velocity` becomes the scalar `wave_speed`; `has_entropy` splits into `has_specific_entropy` and
+  `has_entropy_density`; `max_eigenvalue(eq, U, d, shift)` is the one wave-speed bound.
+- Block equations give moments per block (`block_moments`) instead of additive reductions; `block_data` and the
+  four-argument `block_flux` give way to `transport_speeds`; the wall-face hooks are reduced to `wall_emission` and
+  `wall_local_face`.
+- `ts.inner`, `GeneralIMEXTimeStepper`, `reset_orders_per_stage` and the separate-state step call are removed;
+  `nc_jump` and `pre_solve_update!` are gone.
+- The standard and block pipelines share one step driver; first-run compilation is about 150 s shorter.

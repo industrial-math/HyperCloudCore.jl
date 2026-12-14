@@ -93,6 +93,10 @@ backend-specific code elsewhere. Kernel bodies must work on every backend:
   accuracy check: state the observed order or error before and after in the PR.
 - Commit subjects follow the repo style: `Area: what changed`
   (e.g. `MOOD: drop orders per particle`, `Docs: zero-sum divergence weights`).
+- Every user-visible change gets a line in `CHANGELOG.md` (the full discussion, measurements) and, if a user has to
+  act on it or would notice it (breaking change, changed results, stricter inputs, new API, big speed or memory
+  change), a short line in `RELEASE_NOTES.md` under "Unreleased". At a release (the bump PR, on the user's request)
+  that section becomes the version's heading. Keep the notes short; link to the changelog for details.
 
 ## Orchestration
 
