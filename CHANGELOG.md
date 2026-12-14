@@ -16,10 +16,10 @@ changelog.
   and one source evaluation per step less). A skipped evaluation omits only the launches whose sole output is that
   right-hand side; the rest of the pass runs as in the full evaluation, in both pipelines and at the first stage too
   (the scheme's pre-pass with its order caps and limited gradients, the frame velocities of a moving grid, the
-  reductions of explicit sources), and a scheme whose flux pass has outputs of its own (wall faces: residuals, closure
-  factors and counters, the emission) is always evaluated in full. So the orders, MOOD's flags, counters and
-  diagnostics, the cached gradients, what adaptivity decides and the results are those of the full evaluation, bit for
-  bit (tested for every built-in tableau in both pipelines, on static and moving grids, with and without MOOD). The
+  reductions of explicit sources). Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
+  without an opt-in run in full. Tests comparing the skip to full evaluations found bitwise identical orders, MOOD
+  flags, counters and diagnostics, cached gradients, adaptivity decisions and results for built-in MUSCL with every
+  built-in tableau in both pipelines, on static and moving grids, with and without MOOD. The
   bounding limiters take φ of the largest increment per sign (Barth–Jespersen bit for bit unchanged, Venkatakrishnan
   to round-off: φ may differ by at most 2 ulp, and a reconstruction may overshoot the neighbour bound by a few ulp, up
   to 3 ulp measured in Float32); ghost fits clamp in the fitting pass; blocks with tabulated transport speeds use an

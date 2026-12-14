@@ -700,3 +700,10 @@ include("Conservation.jl")
 include("Upwind.jl")
 
 include("WENO.jl")
+
+can_skip_stage_rhs(::Union{CentralDivergence, WENO}) = true
+can_skip_stage_rhs(::Union{UpwindFlux, RusanovFlux, AlignedRusanovFlux}) = true
+can_skip_stage_rhs(interp::UpwindDivergence{D, M, T, O, Q, B, I, A}) where
+    {D, M, T, O, Q, B, I, A <: Union{ClassicAlgorithm, TiwariAlgorithm, PraveenAlgorithm, NonLinearPraveenAlgorithm}} =
+    can_skip_stage_rhs(interp.flux)
+can_skip_stage_rhs(interp::MUSCL) = can_skip_stage_rhs(interp.flux)

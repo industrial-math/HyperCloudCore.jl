@@ -584,13 +584,9 @@ _explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(s
 #   flag pass, the caller. Kept, as the full pass leaves them.
 # - the frame velocities of a moving grid (block pipeline, `grid_w`): the flux pass, the caller. Kept.
 # - the parameters of the explicit block sources (their reduction): the sources' launch, the caller. Kept.
-# - wall faces (`WallFaces`, `_flux_side_outputs`): the residuals, closure factors and counters, the emission, written by
-#   the flux pass itself and read by the next closure and the diagnostics. Not skippable: the evaluation runs in full (and
-#   its `K_E[i]` is sized, `_state_buffers`).
-# So a skip changes no result, order, MOOD flag or counter, adaptivity decision or cache against the full evaluation
-# (the tests compare it with `_STAGE_SKIP[] = false`); it saves the flux pass and nothing else.
-_explicit_rhs_written(sb::_Stages, i::Int) = !_STAGE_SKIP[] || _explicit_rhs_used(sb, i) || _flux_side_outputs(sb.divergence_interpolator)
-_flux_side_outputs(interp) = _scheme_flux(interp) isa WallFaces
+# - effects of the scheme or flux itself, e.g. wall face residuals, closure factors, counters and emission:
+#   the full evaluation runs unless the scheme opts in via `can_skip_stage_rhs`.
+_explicit_rhs_written(sb::_Stages, i::Int) = !_STAGE_SKIP[] || _explicit_rhs_used(sb, i) || !can_skip_stage_rhs(sb.divergence_interpolator)
 # (internal switch: `false` evaluates every stage in full, the reference of the tests of the skip)
 const _STAGE_SKIP = Ref(true)
 _implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)

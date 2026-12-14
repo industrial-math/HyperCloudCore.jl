@@ -103,6 +103,7 @@ context `(p, pg, t)` comes last, after the state (and the stage coefficient `dt_
 | `update_content!(interp, i, f_i, nb_slice, pg, U, ib)` | optional | pre-gather pass, e.g. cache gradients (default: no-op) |
 | `prepare_geometry!(interp, pg)` | optional | refresh geometry-dependent caches before a right-hand side (default: no-op) |
 | `uses_slot_buffers(interp) -> Bool` | optional | `false` if the scheme never writes the per-slot flux buffers (default `true`) |
+| `can_skip_stage_rhs(interp) -> Bool` | optional | `true` if the flux evaluation can be omitted when a tableau never reads the stage's RHS (default `false`) |
 | `divergence_degree(interp) -> Int` | optional | MLS degree for the CFL estimate (default: the order) |
 | `order_reach(interp, strategy) -> Int` | optional | hops over which fluxes depend on neighbours' orders (default 0) |
 | `cached_gradients(interp)` | optional (default `nothing`: no cache) | enables `MOODu2`'s curvature test and the tolerance of `MOODu3`; the second differences of `MOODu3` and `MOODk` are taken against the linear reconstruction |
@@ -113,6 +114,8 @@ Inside the functor:
 - `U` is the stage state vector (`f_i == U[i]`). Neighbour states are `neighbour_states(U, pg)[k]` and the differences to `f_i` are `neighbour_differences(U, pg, f_i)[k]` for a slot `k ∈ nb_slice`; `pg.neighbor.indices[k]` is the neighbour's particle index.
 - Write per-neighbour scratch only to slots `k ∈ nb_slice` of `ib` (`ib.df_flux`, `ib.df_scratch`, `ib.mask`; they are disjoint between particles, which makes the passes thread-safe).
 - If the scheme caches per-particle data in `update_content!`, `order_reach` must cover how far that data is read: MUSCL reads neighbours' gradients, so its reach is at least 1.
+- Keep any order updates or other effects needed outside the flux evaluation in the pre-pass before opting in to
+  [`can_skip_stage_rhs`](@ref). For a custom numerical flux used by MUSCL or Upwind, opt in on the flux itself.
 
 Define the optional hooks **after** the scheme's type, next to the scheme; the time-stepping files only refer to the abstract type.
 
