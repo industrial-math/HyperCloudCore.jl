@@ -375,6 +375,21 @@ struct PerSlotEntry{A}
     a::A
 end
 Adapt.adapt_structure(to, x::PerBlock) = PerBlock(adapt(to, x.a))
+# A block-major array that holds the rows of some particles only (the ghosts: `ng` rows per block, the row of particle `i`
+# at `gmap[i]`): the body gets the rows of block `b` indexed by the particle (`_RowsOf`)
+struct PerBlockRows{A, M}
+    a::A
+    gmap::M
+    ng::Int
+end
+Adapt.adapt_structure(to, x::PerBlockRows) = PerBlockRows(adapt(to, x.a), adapt(to, x.gmap), x.ng)
+struct _RowsOf{A, M}
+    rows::A
+    gmap::M
+end
+Adapt.adapt_structure(to, x::_RowsOf) = _RowsOf(adapt(to, x.rows), adapt(to, x.gmap))
+Base.@propagate_inbounds Base.getindex(x::_RowsOf, i::Int) = x.rows[x.gmap[i]]
+Base.@propagate_inbounds Base.setindex!(x::_RowsOf, v, i::Int) = (x.rows[x.gmap[i]] = v; x)
 Adapt.adapt_structure(to, x::PerBlockEq) = PerBlockEq(adapt(to, x.eq), adapt(to, x.table))
 Adapt.adapt_structure(to, x::PerSlot) = PerSlot(adapt(to, x.x), x.stride)
 Adapt.adapt_structure(to, x::PerSlotEntry) = PerSlotEntry(adapt(to, x.a))
@@ -383,6 +398,7 @@ Adapt.adapt_structure(to, x::PerSlotEntry) = PerSlotEntry(adapt(to, x.a))
 # objects are defined with them (`BlockStepper.jl`)
 @inline _block_arg(x, b, c, N, off) = x
 @inline _block_arg(x::PerBlock, b, c, N, off) = @inbounds view(x.a, ((b - 1) * N + 1):(b * N))
+@inline _block_arg(x::PerBlockRows, b, c, N, off) = _RowsOf((@inbounds view(x.a, ((b - 1) * x.ng + 1):(b * x.ng))), x.gmap)
 @inline _block_arg(x::Tuple, b, c, N, off) = map(y -> _block_arg(y, b, c, N, off), x)
 @inline _block_arg(::PerBlockIndex, b, c, N, off) = b + off
 @inline _block_arg(x::PerSlot, b, c, N, off) = _slot_view(x.x, (c - 1) * x.stride, x.stride)

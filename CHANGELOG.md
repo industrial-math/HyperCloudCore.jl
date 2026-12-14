@@ -39,6 +39,17 @@ changelog.
   most of a skipped pass there), 30 % of a lid cavity with conservative walls (which lose the skip) and 4 % of the
   orifice and the 3-D cube, whose steps are still 2.0–2.2 times as fast as without these changes (the conservative
   cavity 1.56 times); in the standard pipeline the pre-pass takes back the skip's 5–11 %.
+- Memory of the block stepper: its stage arrays share buffers where their lifetimes in a step do not overlap (a
+  storage plan from the tableau and MOOD), its reference state is the state itself, and a stiffly accurate tableau
+  (ARS222, IMEX Euler) without MOOD forms its final combination from the last stage's predictor: ARS222 holds 4 stage
+  buffers instead of 10 arrays (6 with MOOD; 7 with MOOD and wall faces, which write every right-hand side). The
+  mirrored ghost states of the kinetic walls are held per ghost, not per particle. A run marked as one that cannot
+  grow (`_exact_sizes!`: a static grid without adaptivity) sizes its buffers exactly instead of with 25 % headroom
+  (`GROWTH_HEADROOM`), and `memory_estimate` returns `allocated` too. The measured device peaks exceeded it by
+  0.1–0.2 % for the 3-D cubes, 0.9 % for the static 2-D BGK wave and 1.9 % for the static conservative lid cavity.
+  A 3-D cube with 16³ velocities holds 6.0 instead of 15.6 state arrays per particle. With 64³ particles in Float64 it
+  runs in 65 GiB on a B200, and at 24³ particles it takes 5.7 GiB instead of 13.7 GiB. The 2-D kinetic cases take
+  50–63 % less memory. In the performance comparisons the results matched bit for bit and step times were similar.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.
