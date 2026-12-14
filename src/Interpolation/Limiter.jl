@@ -117,12 +117,6 @@ end
     return abs(recon) > tol ? min(phi, limiter_phi(strategy, (bound - f) / recon)) : phi
 end
 
-# The bounding coefficient of every equation tightened with one reconstructed interface increment (the bound it points to)
-@inline _update_phi(strategy, phi::State{M, T}, delta_recon::State{M, T}, f_i::State{M, T}, u_max::State{M, T},
-                    u_min::State{M, T}) where {M, T} =
-    State{M, T}(ntuple(@inline(m -> _side_phi(strategy, phi[m], delta_recon[m], f_i[m], delta_recon[m] > zero(T) ? u_max[m] : u_min[m])),
-                       Val(M)))
-
 # Bounding coefficient per equation over all interfaces of the neighbourhood: `min_j φ(r_j)` with
 # `r_j = (bound − u_i) / δ_j` over the reconstructed increments `δ_j` of the interfaces, capped at 1. Every increment
 # towards the same bound has the same numerator, so the smallest ratio is that of the largest increment, and `φ` grows
@@ -164,7 +158,7 @@ end
 Applies the specified slope limiter strategy to the raw gradient of a target particle.
 
 # Details
-- For `BarthJespersen` and `Venkatakrishnan`, it evaluates local maxima and minima, reconstructs the interface state using the raw gradient, and computes a limiting coefficient `phi` for each target equation.
+- For `BarthJespersen` and `Venkatakrishnan`, it uses the local bounds and the largest interface increment of each sign to compute the limiting coefficient `phi` per equation.
 - For `Minmod` and `Superbee`, it computes left and right finite difference slopes based on neighbor distances and limits the gradient strictly along a 1D stencil.
 - Returns a limited gradient vector where specific polynomial basis terms are scaled by the bounding coefficient `phi`.
 - Runs inside the MUSCL pre-gather kernel: all per-equation scratch is static (`SVector`), nothing is allocated.
