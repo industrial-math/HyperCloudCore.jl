@@ -1,6 +1,6 @@
 # Particle Volumes and Adaptivity
 
-Collocation particles carry no mass. To define a discrete conserved quantity, and to make inserting and merging particles exactly conservative, every interior particle gets a positive weight $V_i$ (stored in `pg.core.volumes`; the ghost particles outside $\Omega$ get none) with
+Collocation particles carry no mass. To define a discrete conserved quantity, and to make inserting and merging particles exactly conservative, every interior particle gets a nonnegative weight $V_i$ (stored in `pg.core.volumes`). Ghost particles outside $\Omega$ carry zero volume. The interior weights satisfy
 
 ```math
 \sum_i V_i = |\Omega|, \qquad \sum_i V_i\, f(x_i) \approx \int_\Omega f\,\mathrm dx .
@@ -21,7 +21,7 @@ The orders are those of $\sum_i V_i f(x_i) \to \int_\Omega f$ over the interior 
 
 $S_i$ is a lattice sum over a fixed number of neighbours, which is not proportional to the local particle density when the spacing varies. On a moving (stretched) cloud the Shepard quadrature therefore has a bias that depends on the local stretch and does **not** shrink with the resolution, while MLS volumes of degree 2 converge ([Verification](@ref "Particle volumes")). Mass errors measured with Shepard volumes on a moving grid contain that bias.
 
-**MLS** evaluates, at every lattice point $y$, the shape functions $\phi_i(y) = w_i\, p_i^{\mathsf T} a$ with $\big(\sum_k w_k p_k p_k^{\mathsf T}\big) a = e_1$ and the full basis $p_k = (1, \text{monomials}(x_k - y))$. Because $\sum_i \phi_i(y)\, q(x_i) = q(y)$ for polynomials $q$ of degree $\le P$, the volumes integrate such polynomials exactly (up to the lattice's midpoint error). `P = 0` is the lattice-integrated Shepard partition. Shape functions of degree $\ge 1$ can be negative; a volume that comes out negative (rare without ghosts in the partition) is clamped before the final renormalisation. The lattice sweep is a serial host loop: as the per-step re-estimation of a moving grid it costs about 3 (1-D, 1600 particles) to 21 (2-D, $141^2$) explicit MUSCL2/RK2 steps on 8 threads, so it is not the default. On a device grid it runs on a host copy (only the volumes are copied back).
+**MLS** evaluates, at every lattice point $y$, the shape functions $\phi_i(y) = w_i\, p_i^{\mathsf T} a$ with $\big(\sum_k w_k p_k p_k^{\mathsf T}\big) a = e_1$ and the full basis $p_k = (1, \text{monomials}(x_k - y))$. Because $\sum_i \phi_i(y)\, q(x_i) = q(y)$ for polynomials $q$ of degree $\le P$, the volumes integrate such polynomials exactly (up to the lattice's midpoint error). `P = 0` is the lattice-integrated Shepard partition. Shape functions of degree $\ge 1$ can be negative. A volume that comes out negative is clamped to zero before the final renormalisation. The lattice sweep is a serial host loop: as the per-step re-estimation of a moving grid it costs about 3 (1-D, 1600 particles) to 21 (2-D, $141^2$) explicit MUSCL2/RK2 steps on 8 threads, so it is not the default. On a device grid it runs on a host copy (only the volumes are copied back).
 
 ```julia
 pg = ParticleGrid(geom, dx, wf, M; volume_estimator = MLSVolumes(2))   # at construction

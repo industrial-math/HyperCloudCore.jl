@@ -102,7 +102,10 @@ Decided findings of the bug hunt (inputs that were silently wrong now raise an e
   clamps negative weights to zero, e.g. for the row behind a piece's ghost shell): the first sweep of a free body at
   rest removed them, refilled the holes in up to 17 insertion rounds (about 400 particles at 448², 0.8 s on top of a
   1.2 s step on the CPU, 3.6 times a step on a V100) and warned that particles had been inside the moving piece. The
-  warning counts only particles that were inside a piece.
+  warning counts only particles that were inside a piece. When a covered share exceeds a particle's available
+  volume, the sweep redistributes the excess among particles with volume left around the covered quadrature points.
+  This preserves the signed volume change when the participating particles have enough volume.
+- Boundary-tag ownership and boundary-condition warnings use the settled cloud, including any static ghosts it adds.
 
 Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
 
