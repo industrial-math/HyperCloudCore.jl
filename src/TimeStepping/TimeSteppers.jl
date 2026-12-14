@@ -180,7 +180,7 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     # the stage arrays: one buffer each, or (`low_storage`) the buffers of the storage plan, shared by arrays whose lifetimes
     # in a step do not overlap
     mood_on   = !(mood.criterion isa NoMOOD)
-    plan      = low_storage ? _storage_plan(tableau, s, mood_on, mood_on && ratio > zero(T), _flux_side_outputs(div_interp)) : nothing
+    plan      = low_storage ? _storage_plan(tableau, s, mood_on, mood_on && ratio > zero(T), !can_skip_stage_rhs(div_interp)) : nothing
     slots     = plan === nothing ? nothing : [states() for _ in 1:plan.slots]
     stage_buf = (k, i) -> (plan === nothing || plan[k][i] == 0) ? states() : slots[plan[k][i]]
     Ys, KEs, KIs = ntuple(i -> stage_buf(:Y, i), s), ntuple(i -> stage_buf(:E, i), s), ntuple(i -> stage_buf(:I, i), s)
@@ -209,10 +209,9 @@ end
 # stepper of the stage buffers is not known here: without them the `K_I` buffers are never written nor sized).
 # - `K_E[i]` is read by the predictors of the later stages and the final combination with a non-zero coefficient (`a_t`,
 #   `b_t`); `K_I[i]` likewise (`a`, `b`), and written at `F_i`; an array a step never writes (`_explicit_rhs_written`,
-#   `_implicit_rhs_written`) gets no interval (a buffer of its own that is never sized). A scheme whose flux pass has
-#   outputs of its own (`walls`, wall faces: `_flux_side_outputs`) evaluates every stage in full, so it writes every
-#   `K_E[i]` at `R_i` (read by nothing where the column is unused); with `_STAGE_SKIP[] = false` an array without an
-#   interval is written into its own buffer, which `_state_buffers` then sizes.
+#   `_implicit_rhs_written`) gets no interval. A scheme that requires full flux evaluations writes every
+#   `K_E[i]` at `R_i`. With `_STAGE_SKIP[] = false`, `_state_buffers` also sizes the private buffers
+#   of the RHS arrays without intervals.
 # - `Y_i` is read by the right-hand side of its stage, also where that is skipped (a skipped evaluation keeps the
 #   pre-pass, the frame velocities and the explicit sources' reductions, which read it, `_parts_gather!`), and with MOOD
 #   through checkpoint `i + 1` (the reference of a
@@ -224,7 +223,7 @@ end
 #   a copy of it), and its final combination reads `acc` and `K_I[s]` only.
 # ARS222 without MOOD: `Y_1`, `Y_2`, `acc`; `K_E[1]`, `Y_3`; `K_I[2]`, `K_I[3]`; `K_E[2]` and the final combination: 4
 # buffers instead of 9. Returns `(; Y, E, I, cand, acc, stiff, slots)`, the buffer of every array (0: none).
-function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Bool, walls::Bool = false)
+function _storage_plan(bt::IMEXButcherTableau{T}, s::Int, mood::Bool, substeps::Bool, full_flux::Bool = false) where {T}
     stiff = !mood && _stiff_final(bt, s)
     # (three events per stage: the predictor, the rest of the form (a stiff final's last stage: its solve on a copy of the
     # predictor), the right-hand side; event 0 the load of free bodies)
@@ -232,8 +231,8 @@ function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Boo
     F(i) = (stiff && i == s) ? 3i - 1 : 3i - 2
     R(i) = 3i
     fin, stop = 3s + 1, 3s + 2
-    used_E(i) = walls || substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)     # (written: `_explicit_rhs_written`)
-    used_I(i) = abs(bt.a[i, i]) > 1e-14 || substeps || _column_used(bt.a, bt.b, i, i)
+    used_E(i) = full_flux || substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)     # (written: `_explicit_rhs_written`)
+    used_I(i) = abs(bt.a[i, i]) > T(1e-14) || substeps || _column_used(bt.a, bt.b, i, i)
     # the last event that reads column `j` of a part of the tableau (the predictors of the later stages, the final)
     function last_read(A, b, j)
         e = (iszero(b[j]) || (stiff && j < s)) ? 0 : fin       # (a stiff final reads the stages before the last through `acc`)
@@ -382,7 +381,7 @@ const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M,
 
 # The declaration of the buffers by sizing class (see `StageBuffers`)
 # The right-hand sides are those a step writes (`_explicit_rhs_written`, `_implicit_rhs_written`): ARS222 never writes `K_E[3]` nor
-# `K_I[1]`, an explicit tableau without implicit sources no `K_I`; their buffers are not sized (they are passed to the
+# `K_I[1]`, an explicit tableau without implicit sources no `K_I`; those buffers are not sized when skipping (they are passed to the
 # predictor, which reads no stage with a zero coefficient). `implicit`: the stepper has implicit sources (a bare
 # `StageBuffers` does not know: all of them)
 # (with the storage plan the arrays that share a buffer give it once, and `rho_n` is the part's state: no buffer)
@@ -392,8 +391,8 @@ _state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
 _distinct(acc::Tuple, ::Tuple{}) = acc
 _distinct(acc::Tuple, t::Tuple) = _distinct(any(x -> x === first(t), acc) ? acc : (acc..., first(t)), Base.tail(t))
 _written(f::F, bufs::Tuple) where {F} = Tuple(bufs[i] for i in eachindex(bufs) if f(i))
-_implicit_rhs_written(sb::_Stages, i::Int, implicit::Bool) =
-    implicit && (abs(sb.tableau.a[i, i]) > 1e-14 || _implicit_rhs_used(sb, i))   # (the rule of `_parts_form_candidate!`)
+_implicit_rhs_written(sb::_Stages{D, M, T}, i::Int, implicit::Bool) where {D, M, T} =
+    !_STAGE_SKIP[] || (implicit && (abs(sb.tableau.a[i, i]) > T(1e-14) || _implicit_rhs_used(sb, i)))
 _has_implicit_terms(::StageBuffers) = true
 _has_implicit_terms(ts::GeneralRKTimeStepper) = _has_implicit(ts)
 # The right-hand sides of the stages for the kernels that combine them (the predictor, the implicit terms of the MOOD
@@ -672,13 +671,9 @@ _explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(s
 #   flag pass, the caller. Kept, as the full pass leaves them.
 # - the frame velocities of a moving grid (block pipeline, `grid_w`): the flux pass, the caller. Kept.
 # - the parameters of the explicit block sources (their reduction): the sources' launch, the caller. Kept.
-# - wall faces (`WallFaces`, `_flux_side_outputs`): the residuals, closure factors and counters, the emission, written by
-#   the flux pass itself and read by the next closure and the diagnostics. Not skippable: the evaluation runs in full (and
-#   its `K_E[i]` is sized, `_state_buffers`).
-# So a skip changes no result, order, MOOD flag or counter, adaptivity decision or cache against the full evaluation
-# (the tests compare it with `_STAGE_SKIP[] = false`); it saves the flux pass and nothing else.
-_explicit_rhs_written(sb::_Stages, i::Int) = !_STAGE_SKIP[] || _explicit_rhs_used(sb, i) || _flux_side_outputs(sb.divergence_interpolator)
-_flux_side_outputs(interp) = _scheme_flux(interp) isa WallFaces
+# - effects of the scheme or flux itself, e.g. wall face residuals, closure factors, counters and emission:
+#   the full evaluation runs unless the scheme opts in via `can_skip_stage_rhs`.
+_explicit_rhs_written(sb::_Stages, i::Int) = !_STAGE_SKIP[] || _explicit_rhs_used(sb, i) || !can_skip_stage_rhs(sb.divergence_interpolator)
 # (internal switch: `false` evaluates every stage in full, the reference of the tests of the skip)
 const _STAGE_SKIP = Ref(true)
 _implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)
@@ -708,9 +703,12 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real; masked
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
         implicit = abs(a_ii) > T(1e-14)
-        # (a stage without an implicit diagonal only evaluates the sources, into `K_I[i]`: not where nothing reads it)
-        (implicit || _implicit_rhs_used(sb1, i)) &&
+        # A zero-diagonal stage can omit the unused RHS. Keep the final block source parameters.
+        if _implicit_rhs_written(sb1, i, true)
             _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, implicit, mask)          # (Δt > 0 here, see `_step_parts!`)
+        elseif i == sb1.num_stages
+            _parts_reduce_implicit!(ex, parts, eq, i, t_i, zero(T), mask)
+        end
     end
     _parts_apply_bcs!(ex, parts, eq, i, t_i)
     return t_i
@@ -1145,6 +1143,9 @@ end
     K_E[p] = -div_F + evaluate_sources(sources, fi, p, pg, t)
     return nothing
 end
+
+# Only block sources expose a separate reduction.
+_parts_reduce_implicit!(::_NoExchange, ::Tuple{_StandardPart}, eq, i, t_i, dt_coeff, mask) = nothing
 
 # The implicit point sources of stage `i` in one pass over the particles: with an implicit diagonal (`implicit`) the
 # solve and its right-hand side, else their explicit evaluation into `K_I[i]`

@@ -28,6 +28,17 @@ HyperCloudCore.order_reach(g::_RvEPD2Scheme, s::EPD2) = order_reach(g.muscl, s)
 HyperCloudCore.update_content!(g::_RvEPD2Scheme, i, u, nb, pg, U, ib) = update_content!(g.muscl, i, u, nb, pg, U, ib)
 @inline (g::_RvEPD2Scheme)(eq, i, u, nb, pg, U, ib, s::EPD2) = g.muscl(eq, i, u, nb, pg, U, ib, s)
 
+struct _RvOrderRecordingScheme{G} <: DivergenceInterpolator
+    inner::G
+end
+HyperCloudCore.scheme_order(g::_RvOrderRecordingScheme) = scheme_order(g.inner)
+@inline function (g::_RvOrderRecordingScheme)(eq, i, u, nb, pg, U, ib, s::MOODStrategy)
+    pg.core.particle_orders[i] = min(pg.core.particle_orders[i], max(1, length(nb) - 1))
+    return g.inner(eq, i, u, nb, pg, U, ib, s)
+end
+
+struct _RvUnregisteredFlux <: NumericalFluxFunction end
+
 # One step of a 1-D transport (`B`: the block pipeline) with the stage skip on, and what it leaves for the next readers:
 # the checkpoint (state, orders), MOOD's flags, counters and diagnostics, the gradient cache (standard: `cached_gradients`;
 # blocks: the launch slots' scratch), the frame velocities, and adaptivity's events and decisions after the step.
@@ -90,6 +101,31 @@ function _rv_skip_vs_full(args...; kw...)
 end
 
 @testset "Review of the performance branch" begin
+    @testset "Custom schemes and fluxes opt in to stage skipping" begin
+        dx, dt = 0.1, 0.01
+        bt = IMEX_ARS222_Tableau(Float64)
+        move(x, t) = SVector(t > 0 && abs(x[1] - 2.24) < 1e-8 ? 0.03 / (dt * bt.b_t[2]) : 0.0)
+        pg = ParticleGrid(get_rectangular_domain(Float64, (0.0,), (4.0,); is_periodic = true), (dx,),
+                          ExponentialWeightFunction(1.0, 0.25), 1; mover = PrescribedMover(move))
+        p = argmin(i -> abs(pg.core.positions[i][1] - 2), 1:pg.meta.N)
+        donor = argmin(i -> abs(pg.core.positions[i][1] - 2.2), 1:pg.meta.N)
+        pg.core.positions[donor] = SVector(2.24)
+        pg.neighbor(pg)
+        update_volumes!(pg, ShepardVolumes())
+        set_ic!(pg, x -> 2 + 0.12sinpi(x[1]))
+        eq = LinearAdvection(((1.0,),), Float64)
+        central = CentralDivergence(Float64, 1, 1, 3)
+        interp = _RvOrderRecordingScheme(central)
+        @test can_skip_stage_rhs(central)
+        @test !can_skip_stage_rhs(interp)
+        @test !can_skip_stage_rhs(MUSCL(Float64, 1, 1, 3, NoLimiter(), _RvUnregisteredFlux()))
+        @test !can_skip_stage_rhs(UpwindDivergence(Float64, 1, 1, 1, :Classic, _RvUnregisteredFlux()))
+        ts = GeneralRKTimeStepper(eq, interp, MOOD(), bt; full_search_per_stage = true)
+        ts(eq, pg, 0.0, dt)
+        @test pg.core.particle_orders[p] == 2
+        @test isempty(HyperCloudCore._detect_events(pg, ParticleAdaptivity(Float64; max_events = 1), 3))
+    end
+
     @testset "A stage evaluation nothing reads still caps the orders of a moving grid (both pipelines)" begin
         # ARS222 never reads the explicit right-hand side of its third stage, and the step skipped that pass, with it the
         # order cap of the pre-pass: a particle that lost a neighbour at stage 3 kept order 3 (main caps it at 2), and
@@ -239,7 +275,8 @@ end
         # of the run that evaluates every stage in full. (Before: ARS222 / IMEX Euler left the block scratch and the frame
         # velocities of an earlier stage.)
         mover = PrescribedMover((x, t) -> SVector(0.13 + 0.09cospi(2x[1]) + 4t))
-        for ctor in (IMEX_ARS222_Tableau, IMEX_Euler_Tableau, IMEX_ARS233_Tableau, RK1_Euler_Tableau, RK2_SSP_Tableau,
+        for ctor in (IMEX_ARS222_Tableau, IMEX_Euler_Tableau, IMEX_ARS233_Tableau, IMEX_PRSSP3_Tableau, IMEX_SSP2332_Tableau,
+                     RK1_Euler_Tableau, RK2_SSP_Tableau,
                      RK2_Ralston_Tableau, RK3_SSP_Tableau, RK4_Classical_Tableau, RK4_SSP_Tableau),
             b in (false, true), mv in (NoGridMover(), mover), with_mood in (false, true)
             mood = with_mood ? MOOD(EPD2(), MOODu2(2e-4; plateau = 0.0); diagnostics = true) : MOOD()
