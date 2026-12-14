@@ -1334,7 +1334,7 @@ _part_launch(body::F, pt::_BlockStepPart, args::Tuple) where {F} =
 _part_begin!(pt::_BlockStepPart, eq, time, dt) = _block_step_begin!(pt.ts, eq, pt.pg, pt.bs, time, dt)
 
 # Preserve the last stage's reductions even when its zero-diagonal implicit RHS is unused.
-function _parts_reduce_implicit!(ex, parts::Tuple{Vararg{_BlockStepPart}}, eq, i, t_i, dt_coeff, mask)
+function _parts_reduce_implicit!(ex, parts, eq, i, t_i, dt_coeff, mask)
     for n in eachindex(first(parts).ts.implicit_sources)
         _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, dt_coeff, mask)
     end
