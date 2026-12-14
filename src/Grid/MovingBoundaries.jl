@@ -121,7 +121,9 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
     # The boxes locate changed quadrature points. Their donors come from the full
     # search ball, which can extend across a periodic seam beyond those boxes.
     δV = hg.shared.float_buffer
+    covered = hg.shared.float_buffer2
     fill!(view(δV, 1:N), zero(T))
+    fill!(view(covered, 1:N), zero(T))
     idx, dvec = Int[], Space{D, T}[]
     for (y, in_new) in changed
         n = _collect_near!(hg, y, R_sq, idx, dvec)
@@ -134,9 +136,22 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
         @inbounds for k in 1:n
             j = idx[k]
             isb[j] && continue
-            δV[j] += sgn * ω * wf(sum(abs2, dvec[k])) / S
+            share = sgn * ω * wf(sum(abs2, dvec[k])) / S
+            δV[j] += share
+            in_new || (covered[j] -= share)
         end
     end
+    # Keep the original shares wherever they fit. Pool any unfulfilled debit over neighbours of
+    # the covered samples, in proportion to their original covered shares and within their available volume.
+    excess = zero(T)
+    for j in 1:N
+        available = V[j] + δV[j]
+        available >= zero(T) && continue
+        excess -= available
+        δV[j] = -V[j]
+    end
+    excess > zero(T) && _redistribute_covered_volume!(δV, covered, V, N, excess)
+
     emptied = Int[]
     for j in 1:N
         iszero(δV[j]) && continue
@@ -146,6 +161,28 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
         V[j] = zero(T)                               # nothing (keeping the old volume put region that no longer exists
     end                                              # back onto its neighbours)
     return emptied
+end
+
+function _redistribute_covered_volume!(δV, covered, V, N, excess::T) where {T}
+    weight = sum(j -> V[j] + δV[j] > zero(T) ? covered[j] : zero(T), 1:N)
+    while excess > zero(T) && weight > zero(T)
+        remaining, remaining_weight = zero(T), zero(T)
+        for j in 1:N
+            covered[j] > zero(T) || continue
+            available = V[j] + δV[j]
+            available > zero(T) || continue
+            debit = excess * (covered[j] / weight)
+            if debit >= available
+                δV[j] = -V[j]
+                remaining += debit - available
+            else
+                δV[j] -= debit
+                V[j] + δV[j] > zero(T) && (remaining_weight += covered[j])
+            end
+        end
+        excess, weight = remaining, remaining_weight
+    end
+    return nothing
 end
 
 """
@@ -164,8 +201,10 @@ its state (the sweep rewrote it, as the volume-weighted blend with the reconstru
 and the scheme amplified the perturbations into an error behind a receding face that did not converge). First the
 **region**: on a lattice with `samples_per_dx` points per spacing, the points a piece has covered since the last
 sweep (`pg.meta.sweep_time`) leave the volumes of the interior particles that shared them and the points it has
-uncovered join them, so that the particle volumes follow the region (the interior volumes sum to its volume up to
-the quadrature). Then the **topology**: each removal and insertion is the remap of the adaptivity on the new region
+uncovered join them. If a particle runs out of volume, its remaining covered share goes to neighbours of the
+covered points that still have volume. The interior volumes follow the change in region volume up to the
+quadrature when those neighbours have enough volume. Then the **topology**: each removal and insertion is the remap
+of the adaptivity on the new region
 (`_remap_event!` with `point_values = true`): a removed particle's remaining share of the region goes to its
 neighbours, an inserted particle takes its share from them and its state is the limited linear reconstruction of
 its neighbourhood averaged over that share, clipped to the old states within `R`; the states of the others stay.

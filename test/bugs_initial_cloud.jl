@@ -59,6 +59,54 @@ _ic_snapshot(pg) = (copy(pg.core.positions[1:pg.meta.N]), copy(pg.core.is_bounda
     end
 end
 
+@testset "A sweep redistributes covered volume when donors run out" begin
+    for T in (Float32, Float64)
+        volumes = T[0, 0.25, 2, 5]
+        changes = T[0, -0.125, -0.125, 0]
+        covered = T[1, 0.125, 0.125, 0]
+        HyperCloudCore._redistribute_covered_volume!(changes, covered, volumes, length(volumes), one(T))
+        @test changes == T[0, -0.25, -1, 0]
+    end
+end
+
+@testset "Closed wall motion balances the signed volume quadrature" begin
+    n = 32
+    h = 1 / n
+    box = Cuboid((0.0, 0.0), (1.0, 1.0); open = true)
+    L = _ic_piece(:L, Float64, :static)
+    displacement = (4 * 0.0009394618709008354) * SVector(0.55, -0.37)
+    rotation = SMatrix{2, 2, Float64, 4}(I)
+    motion(t) = RigidMotion(displacement * ((1 - cospi(t)) / 2), rotation,
+                            displacement * (π / 2 * sinpi(t)), zero(rotation))
+    geom = GeometricDomain(box - Moving(L, motion); mins = (0.0, 0.0), maxs = (1.0, 1.0), is_periodic = true)
+    pg = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 1;
+                      randomness = (0.2h, 0.2h), rng = MersenneTwister(10), volume_estimator = MLSVolumes(2))
+    fill!(pg.rhos, SVector(1.0))
+    volume() = sum(view(pg.core.volumes, 1:pg.meta.N))
+    sampled(t) = count(CartesianIndices((2n, 2n))) do ij
+        geom.is_interior(SVector((ij[1] - 0.5) * h / 2, (ij[2] - 0.5) * h / 2), t)
+    end
+    @test any(i -> !pg.core.is_boundary[i] && iszero(pg.core.volumes[i]), 1:pg.meta.N)
+    v0 = volume()
+    before = _ic_snapshot(pg)
+    rest = @test_logs sweep_boundaries!(pg, 0.0, 0.0, 1)
+    @test (rest.inserted, rest.removed) == (0, 0)
+    @test _ic_snapshot(pg) == before
+    for (from, to) in ((0.0, 1.0), (1.0, 2.0))
+        place_ghosts!(pg, pg.core.positions, from, to)
+        pg.neighbor(pg)
+        old_volume = volume()
+        res = sweep_boundaries!(pg, from, to, 1)
+        @test (res.inserted, res.removed) == (0, 0)
+        expected = (sampled(to) - sampled(from)) * (h / 2)^2
+        @test !iszero(expected)
+        @test isapprox(volume() - old_volume, expected; atol = 8eps(v0), rtol = 0)
+    end
+    @test sampled(0.0) == sampled(2.0)
+    @test isapprox(volume(), v0; atol = 8eps(v0), rtol = 0)
+    @test isapprox(interior_mass(pg)[1], v0; atol = 8eps(v0), rtol = 0)
+end
+
 # A moving plate of thickness `thick` spacings whose lower face is `off` spacings above a lattice row; the plate's
 # faces carry the tags 11 ... 10 + 2D
 function _ic_plate(::Type{T}, D, thick, off; n = 16, jitter = 0.0, seed = 1) where {T}
