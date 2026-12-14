@@ -107,6 +107,30 @@ end
     @test isapprox(interior_mass(pg)[1], v0; atol = 8eps(v0), rtol = 0)
 end
 
+@testset "Settling validates the boundary tags of new static ghosts" begin
+    h = 1 / 16
+    box = Tagged(Cuboid((0.0,), (1.0,)), 1)
+    moving = Moving(Tagged(Cuboid((0.5 + 3h,), (0.5 + 5h,)), 7), translating((1.0,)))
+    function build(static_tag, bc_tags)
+        obstacle = Tagged(Cuboid((0.5 - 0.6h,), (0.5 + 0.6h,)), static_tag)
+        bc = Dict{Int, AbstractBoundaryCondition}(tag => MirrorBC(; degree = 1) for tag in bc_tags)
+        geom = GeometricDomain(box - obstacle - moving; bc_map = bc)
+        return ParticleGrid(geom, (h,), ExponentialWeightFunction(1.0, 2.5h), 1;
+                            randomness = (0.2h,), rng = MersenneTwister(1))
+    end
+    pg = @test_logs build(8, (1, 7, 8))
+    static = findall(i -> pg.core.is_boundary[i] && pg.core.tags[i] == 8, 1:pg.meta.N)
+    @test length(static) == 1
+    @test pg.geometry.piece_of_tag[8 + 1] == 0
+    before = pg.core.positions[static]
+    @test before == [SVector(0.5)]
+    place_ghosts!(pg, pg.core.positions, 0.0, 0.005)
+    @test pg.core.positions[static] == before
+
+    @test_logs (:warn, r"boundary particles with tag\(s\) \[8\] have no condition") build(8, (1, 7))
+    @test_throws "boundary tag 7 belongs to a moving piece and to another piece" build(7, (1, 7))
+end
+
 # A moving plate of thickness `thick` spacings whose lower face is `off` spacings above a lattice row; the plate's
 # faces carry the tags 11 ... 10 + 2D
 function _ic_plate(::Type{T}, D, thick, off; n = 16, jitter = 0.0, seed = 1) where {T}
