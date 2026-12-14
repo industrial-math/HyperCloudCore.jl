@@ -787,7 +787,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
         throw(ArgumentError("BlockTimeStepper: the blocks $blocks are not within 1:$(num_blocks(eq))"))
     # (a reservation of the stage buffers for one block (a reserved standard stepper) is too small for all blocks: the first
     # step failed with a CapacityError)
-    sb.rho_n.fixed && throw(ArgumentError("BlockTimeStepper: the stages stepper has a memory reservation (`reserve!`); build " *
+    sb.rho_n.fixed && throw(ArgumentError("BlockTimeStepper: the supplied stage buffers have a memory reservation (`reserve!`); build " *
                                           "it without one and reserve with the block stepper (`reserve!(pg, ts, …; limit)`)"))
     for st in sources
         _contribution_type(block_partial, (st.term, eq), eq) === nothing &&
@@ -880,7 +880,7 @@ function _tag_list!(ts::BlockTimeStepper, pg::ParticleGrid, tag::Union{Int, Tupl
     host = ts.ghost_list_host
     isb, tgs = _tag_list_inputs!(host, pg, v, N)
     # (tag 0: every interior particle, tag −1: every boundary particle, the flux pass (`_launch_flux!`); a tuple of tags:
-    # the ghosts of all of them, a group of walls with the same condition (`_block_apply_bcs!`))
+    # the ghosts of all of them, a group of walls with the same condition (`_parts_apply_bcs!`))
     sel = if tag isa Tuple
         i -> isb[i] && tgs[i] in tag
     elseif tag == 0
@@ -1160,12 +1160,10 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     walls = _scheme_flux(interp)
     walls isa WallFaces && _wall_before_flux!(walls, keq, table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
     for blocks in _launch_chunks(ts, nb)
-        args = (PerBlock(stages.Y_stages[i]), isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), pg,
-                stages.work.changed, true)
-        # (the pre-pass of a scheme without per-slot buffers with the blocks of a particle along the warp, see `foreach_pairs`)
+        gather_args = _block_gather_args(ts, pg, i, N, stride)
+        # With no per-slot buffers the pre-pass can put the blocks of a particle along the warp.
         sf = _SLOTS_GATHER[] && stride == 0
-        split ? _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = off, slots_fastest = sf) :
-                foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = off, slots_fastest = sf)
+        _gather_chunk!(backend, N, blocks, gather_args, off, sf, split)
         args = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), stages.K_X_stages[i], stages.K_V_stages[i],
                 stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N),
                 _flux_strategy(stages.mood.strategy, stages.work, pg),
@@ -1477,15 +1475,20 @@ function _launch_gather!(ts::BlockTimeStepper, pg, i::Int, N::Int, nb::Int)
     stride  = _slot_stride(stages, pg)
     off     = _block_offset(ts)
     sf      = _SLOTS_GATHER[] && stride == 0
-    args    = (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride),
-               PerSlot((interp, ts.grad_scratch), N), pg, stages.work.changed, true)
-    # (a short last chunk leaves the slots after its own as the chunk before it wrote them)
-    nb - b_last + 1 < nc && b_last > 1 && _gather_chunk!(backend, interp, N, (b_last - nc):(b_last - 1), args, off, sf)
-    _gather_chunk!(backend, interp, N, b_last:nb, args, off, sf)
+    args    = _block_gather_args(ts, pg, i, N, stride)
+    split   = _split_paths(interp, backend)
+    # A short last chunk leaves the higher slots as the preceding chunk wrote them.
+    nb - b_last + 1 < nc && b_last > 1 && _gather_chunk!(backend, N, (b_last - nc):(b_last - 1), args, off, sf, split)
+    _gather_chunk!(backend, N, b_last:nb, args, off, sf, split)
     return nothing
 end
-_gather_chunk!(backend, interp, N::Int, blocks, args::Tuple, off::Int, sf::Bool) =
-    _split_paths(interp, backend) ?
+function _block_gather_args(ts::BlockTimeStepper, pg, i::Int, N::Int, stride::Int)
+    stages = ts.stages
+    return (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride),
+            PerSlot((stages.divergence_interpolator, ts.grad_scratch), N), pg, stages.work.changed, true)
+end
+_gather_chunk!(backend, N::Int, blocks, args::Tuple, off::Int, sf::Bool, split::Bool) =
+    split ?
         _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = off, slots_fastest = sf) :
         foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = off, slots_fastest = sf)
 # The frame velocity of every particle at the stage state `i` from the part's blocks (the stepper of a whole state; the
