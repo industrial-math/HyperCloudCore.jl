@@ -617,6 +617,16 @@ _part_launch(body::F, pt::_StandardPart, args::Tuple) where {F} = foreach_partic
 # The step of the parts from `time` to `time + dt` (see `GeneralRKTimeStepper` for the algorithm): the stages with the
 # MOOD checkpoints, in lockstep over the parts
 function _step_parts!(ex, parts, eq, time::Real, dt::T, body_moments! = nothing) where {T}
+    try
+        _advance_parts!(ex, parts, eq, time, dt, body_moments!)
+    catch
+        _foreach_part(_detach_reference!, parts)
+        rethrow()
+    end
+    return nothing
+end
+
+function _advance_parts!(ex, parts, eq, time::Real, dt::T, body_moments!) where {T}
     _foreach_part(pt -> _part_begin!(pt, eq, time, dt), parts)
     # free bodies: the velocities of this step from the load of the fluid at its start (their poses over the step are
     # then a function of time, like those of the pieces with a prescribed motion)
@@ -631,7 +641,10 @@ function _step_parts!(ex, parts, eq, time::Real, dt::T, body_moments! = nothing)
     # activity (the orders at the maximum, the diagnostics' step count). Its stages evaluated the right-hand sides and the
     # implicit solves at Δt = 0, where a stiff source (a finite solve, an infinite rate) made the state 0 · Inf = NaN.
     if iszero(dt)
-        _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
+        _foreach_part(parts) do pt
+            _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order)
+            _detach_reference!(pt)
+        end
         return nothing
     end
     for i in 1:s
@@ -990,10 +1003,18 @@ end
 function _part_end!(pt::_StepPart, eq, time, dt)
     sb, pg = _part_stages(pt), pt.pg
     copyto!(_part_state(pt), 1, parent(sb.rho_cand), 1, _num_local(pt.ts) * pg.meta.N)
-    # (`rho_n` the state of the step: no reference to it beyond the step, which would keep an array the state replaced alive)
-    sb.rho_n_state && (sb.rho_n.data = similar(sb.rho_n.data, 0))
+    _detach_reference!(pt)
     _warn_inadmissible!(sb.work, time, dt)
     _is_moving(pg) && _end_moving_step!(sb, pg, time, dt, _content_form(pt.ts, pg))
+    return nothing
+end
+
+# Release the reference before a remap can replace the state's array.
+function _detach_reference!(pt::_StepPart)
+    sb = _part_stages(pt)
+    if sb.rho_n_state && parent(sb.rho_n) === _part_state(pt)
+        sb.rho_n.data = similar(parent(sb.rho_n), 0)
+    end
     return nothing
 end
 
