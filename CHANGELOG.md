@@ -45,10 +45,11 @@ changelog.
   buffers instead of 10 arrays (6 with MOOD; 7 with MOOD and wall faces, which write every right-hand side). The
   mirrored ghost states of the kinetic walls are held per ghost, not per particle. A run marked as one that cannot
   grow (`_exact_sizes!`: a static grid without adaptivity) sizes its buffers exactly instead of with 25 % headroom
-  (`GROWTH_HEADROOM`), and `memory_estimate` returns `allocated` too (within 0.2 % of the device peak on a static
-  grid; it was 1.25×). A 3-D cube with 16³ velocities: 15.6 → 6.0 state arrays per particle; 64³ particles in Float64
-  run in 65 GiB on a B200 (did not fit 180 GB), 24³ 13.7 → 5.7 GiB; 2-D kinetic cases −50 to −63 %. Results bit for
-  bit unchanged, seconds per step unchanged.
+  (`GROWTH_HEADROOM`), and `memory_estimate` returns `allocated` too. The measured device peaks exceeded it by
+  0.1–0.2 % for the 3-D cubes, 0.9 % for the static 2-D BGK wave and 1.9 % for the static conservative lid cavity.
+  A 3-D cube with 16³ velocities holds 6.0 instead of 15.6 state arrays per particle. With 64³ particles in Float64 it
+  runs in 65 GiB on a B200, and at 24³ particles it takes 5.7 GiB instead of 13.7 GiB. The 2-D kinetic cases take
+  50–63 % less memory. In the performance comparisons the results matched bit for bit and step times were similar.
 - The operator of a `MirrorBC` reaches its kernels in its kernel form (`kernel_tables`, as the equation does): a
   physics package can give a wall operator a form whose type says which parts a wall needs, so the wall's kernels
   compile only those. Nothing changes for operators without such a form.

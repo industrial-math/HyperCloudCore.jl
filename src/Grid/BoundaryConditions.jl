@@ -564,9 +564,8 @@ moment matrix factorised (`-1`: none, the donor's value is used), and the fit as
 value at the target is `Σ_t wt[t] U_t` and at the wall point `Σ_t wt_w[t] U_t` over the donor and its interior
 neighbours (`S = max_nb + 1` entries per particle, at `(i − 1) S`). Every block's fit is then a weighted sum instead of
 the moment sums, the weight function and the triangular solves anew; the standard condition computes the same weights
-and sums them at once (`_ghost_fit_body!`). `Growable` buffers of a storage array type (`_ghost_scratch(T, storage)`),
-on the block stepper; the donor and the degree are per particle and part of the memory budget, the weights are not
-(`S` entries per particle: they grow on demand).
+and sums them at once (`_ghost_fit_body!`). The block stepper holds these in `Growable` buffers on its storage.
+The memory budget includes one donor and degree per particle and both weight arrays.
 """
 struct GhostFitScratch{T, GI <: AbstractVector{Int}, GT <: AbstractVector{T}}
     donor::GI

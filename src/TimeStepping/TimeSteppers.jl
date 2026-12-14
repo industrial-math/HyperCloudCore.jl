@@ -221,7 +221,7 @@ end
 #   `_advance_free_bodies!`: event 0, before every other array is written).
 # - A stiffly accurate tableau (`_stiff_final`) without MOOD keeps the last stage's predictor in `acc` (the stage solves
 #   a copy of it), and its final combination reads `acc` and `K_I[s]` only.
-# ARS222 without MOOD: `Y_1`, `Y_2`, `acc`; `K_E[1]`, `Y_3`; `K_I[2]`, `K_I[3]`; `K_E[2]` and the final combination: 4
+# ARS222 without MOOD: `Y_1`, `Y_2`, `acc`; `K_E[1]`, `Y_3` and the final combination; `K_I[2]`, `K_I[3]`; `K_E[2]`: 4
 # buffers instead of 9. Returns `(; Y, E, I, cand, acc, stiff, slots)`, the buffer of every array (0: none).
 function _storage_plan(bt::IMEXButcherTableau{T}, s::Int, mood::Bool, substeps::Bool, full_flux::Bool = false) where {T}
     stiff = !mood && _stiff_final(bt, s)
