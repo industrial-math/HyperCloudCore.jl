@@ -1410,8 +1410,10 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         end
         eq  = Burgers()
         buf = copy(pg.rhos)
+        probe = MirrorBC(WallProbe(); bounded = false)
+        mirror = MirrorBC(; bounded = false)
         for tag in (1, 2)
-            HyperCloudCore._launch_ghost_fit!(pg, buf, tag, eq, 0.0, Val(1), HyperCloudCore._WallOp(WallProbe()), Val(true), Val(false))
+            probe(pg, buf, tag, nothing, eq, 0.0)
         end
         for i in 1:pg.meta.N
             pg.core.is_boundary[i] || continue
@@ -1421,7 +1423,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         end
         # the plain mirror (no operator) gives the field at the mirror point instead
         buf2 = copy(pg.rhos)
-        HyperCloudCore._launch_ghost_fit!(pg, buf2, 1, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing), Val(true), Val(false))
+        mirror(pg, buf2, 1, nothing, eq, 0.0)
         g1 = findfirst(i -> pg.core.is_boundary[i] && pg.core.tags[i] == 1, 1:pg.meta.N)
         x_m = pg.core.positions[g1][1] - 2 * pg.core.wall_distances[g1] * pg.core.normals[g1][1]
         @test abs(buf2[g1][1] - field(x_m)) < 1e-12 && abs(field(x_m) - field(-1.0)) > 1e-3
@@ -1437,7 +1439,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         end
         # the standard condition is the block fit with one block: the same weights summed in the same order, bit for bit
         buf3 = copy(pg.rhos)
-        HyperCloudCore._launch_ghost_fit!(pg, buf3, 2, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing), Val(true), Val(false))
+        mirror(pg, buf3, 2, nothing, eq, 0.0)
         @test all(i -> !(pg.core.is_boundary[i] && pg.core.tags[i] == 2) || buf3[i] == out[i], 1:pg.meta.N)
         # a block wall with a reduction that takes the wall-point states: the stepper fills the second scratch and prices it
         # (unbounded fits: the clamp of `bounded` would hold the outermost ghost's wall value, 3 Δx from its mirror point,
