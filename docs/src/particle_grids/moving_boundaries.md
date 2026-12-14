@@ -31,7 +31,7 @@ The grid is built with the pieces at their poses at $t = 0$, and it is the cloud
 
 The sweep removes without a remap only the particles its region pass emptied in that call. An interior particle that gets zero volume from the estimator stays when the piece is at rest. This can happen with degree-2 [`MLSVolumes`](@ref), which clamps negative weights to zero, for example behind a piece's ghost shell. Dropping every particle without volume caused about 400 removals and 17 insertion rounds at $448^2$ on the first sweep of a body at rest, along with a warning that the body had moved too far.
 
-When motion covers a quadrature point, each neighbouring interior particle owes a share of its volume. If a particle runs out of volume, the sweep redistributes its unpaid share in proportion to the original covered shares of neighbours of the covered points, up to each particle's available volume. With sufficient volume in those neighbours, the change in total particle volume equals the signed quadrature change to round-off.
+When motion covers a quadrature point, each neighbouring interior particle owes a share of its volume. If a particle runs out of volume, the sweep takes the same fraction of the available volume from each neighbour of the covered points to make up the shortfall. With sufficient volume in those neighbours, the change in total particle volume equals the signed quadrature change to round-off.
 
 A static wall is not built like this: its lattice points within half a spacing outside are snapped onto the wall, and the interior reaches it. The sweep could not keep a particle on a moving wall, and building static walls like moving ones would change every run with a curved static wall, so the two differ on purpose.
 

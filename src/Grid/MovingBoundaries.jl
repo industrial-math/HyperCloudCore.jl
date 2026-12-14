@@ -121,9 +121,9 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
     # The boxes locate changed quadrature points. Their donors come from the full
     # search ball, which can extend across a periodic seam beyond those boxes.
     δV = hg.shared.float_buffer
-    covered = hg.shared.float_buffer2
+    covered = hg.shared.bit_buffer
     fill!(view(δV, 1:N), zero(T))
-    fill!(view(covered, 1:N), zero(T))
+    fill!(view(covered, 1:N), false)
     idx, dvec = Int[], Space{D, T}[]
     for (y, in_new) in changed
         n = _collect_near!(hg, y, R_sq, idx, dvec)
@@ -138,11 +138,11 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
             isb[j] && continue
             share = sgn * ω * wf(sum(abs2, dvec[k])) / S
             δV[j] += share
-            in_new || (covered[j] -= share)
+            share < zero(T) && (covered[j] = true)
         end
     end
-    # Keep the original shares wherever they fit. Pool any unfulfilled debit over neighbours of
-    # the covered samples, in proportion to their original covered shares and within their available volume.
+    # Keep the original shares wherever they fit. Charge any remaining debit as the same fraction
+    # of each covered-point neighbour's available volume, so that small donors do not empty first.
     excess = zero(T)
     for j in 1:N
         available = V[j] + δV[j]
@@ -164,23 +164,12 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
 end
 
 function _redistribute_covered_volume!(δV, covered, V, N, excess::T) where {T}
-    weight = sum(j -> V[j] + δV[j] > zero(T) ? covered[j] : zero(T), 1:N)
-    while excess > zero(T) && weight > zero(T)
-        remaining, remaining_weight = zero(T), zero(T)
-        for j in 1:N
-            covered[j] > zero(T) || continue
-            available = V[j] + δV[j]
-            available > zero(T) || continue
-            debit = excess * (covered[j] / weight)
-            if debit >= available
-                δV[j] = -V[j]
-                remaining += debit - available
-            else
-                δV[j] -= debit
-                V[j] + δV[j] > zero(T) && (remaining_weight += covered[j])
-            end
-        end
-        excess, weight = remaining, remaining_weight
+    available = sum(j -> covered[j] ? V[j] + δV[j] : zero(T), 1:N)
+    available > zero(T) || return nothing
+    fraction = min(excess / available, one(T))
+    for j in 1:N
+        covered[j] || continue
+        δV[j] = fraction == one(T) ? -V[j] : δV[j] - fraction * (V[j] + δV[j])
     end
     return nothing
 end

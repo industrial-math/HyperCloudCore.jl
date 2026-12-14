@@ -63,9 +63,11 @@ end
     for T in (Float32, Float64)
         volumes = T[0, 0.25, 2, 5]
         changes = T[0, -0.125, -0.125, 0]
-        covered = T[1, 0.125, 0.125, 0]
+        covered = [true, true, true, false]
         HyperCloudCore._redistribute_covered_volume!(changes, covered, volumes, length(volumes), one(T))
-        @test changes == T[0, -0.25, -1, 0]
+        @test volumes + changes == T[0, 0.0625, 0.9375, 5]
+        HyperCloudCore._redistribute_covered_volume!(changes, covered, volumes, length(volumes), T(2))
+        @test volumes + changes == T[0, 0, 0, 5]
     end
 end
 
