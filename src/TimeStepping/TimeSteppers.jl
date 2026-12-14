@@ -222,8 +222,8 @@ end
 # - A stiffly accurate tableau (`_stiff_final`) without MOOD keeps the last stage's predictor in `acc` (the stage solves
 #   a copy of it), and its final combination reads `acc` and `K_I[s]` only.
 # ARS222 without MOOD: `Y_1`, `Y_2`, `acc`; `K_E[1]`, `Y_3` and the final combination; `K_I[2]`, `K_I[3]`; `K_E[2]`: 4
-# buffers instead of 9. Returns `(; Y, E, I, cand, acc, stiff, slots)`, the buffer of every array (0: none).
-function _storage_plan(bt::IMEXButcherTableau{T}, s::Int, mood::Bool, substeps::Bool, full_flux::Bool = false) where {T}
+# buffers for 9 live arrays. Returns `(; Y, E, I, cand, acc, stiff, slots)`, the buffer of every array (0: none).
+function _storage_plan(bt::IMEXButcherTableau, s::Int, mood::Bool, substeps::Bool, full_flux::Bool = false)
     stiff = !mood && _stiff_final(bt, s)
     # (three events per stage: the predictor, the rest of the form (a stiff final's last stage: its solve on a copy of the
     # predictor), the right-hand side; event 0 the load of free bodies)
@@ -231,8 +231,6 @@ function _storage_plan(bt::IMEXButcherTableau{T}, s::Int, mood::Bool, substeps::
     F(i) = (stiff && i == s) ? 3i - 1 : 3i - 2
     R(i) = 3i
     fin, stop = 3s + 1, 3s + 2
-    used_E(i) = full_flux || substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)     # (written: `_explicit_rhs_written`)
-    used_I(i) = abs(bt.a[i, i]) > T(1e-14) || substeps || _column_used(bt.a, bt.b, i, i)
     # the last event that reads column `j` of a part of the tableau (the predictors of the later stages, the final)
     function last_read(A, b, j)
         e = (iszero(b[j]) || (stiff && j < s)) ? 0 : fin       # (a stiff final reads the stages before the last through `acc`)
@@ -245,8 +243,10 @@ function _storage_plan(bt::IMEXButcherTableau{T}, s::Int, mood::Bool, substeps::
     for i in 1:s
         next = i < s ? F(i + 1) : fin
         push!(iv, (i == 1 ? 0 : F(i), max(R(i), mood ? next : 0), :Y, i))
-        used_E(i) && push!(iv, (R(i), max(R(i), last_read(bt.a_t, bt.b_t, i), mood ? next : 0), :E, i))
-        used_I(i) && push!(iv, (F(i), max(F(i), last_read(bt.a, bt.b, i), mood ? fin : 0), :I, i))
+        (full_flux || _explicit_rhs_used(bt, i, substeps)) &&
+            push!(iv, (R(i), max(R(i), last_read(bt.a_t, bt.b_t, i), mood ? next : 0), :E, i))
+        _implicit_rhs_used(bt, i, substeps) &&
+            push!(iv, (F(i), max(F(i), last_read(bt.a, bt.b, i), mood ? fin : 0), :I, i))
     end
     stiff && push!(iv, (P(s), fin, :acc, 0))
     push!(iv, (fin, stop, :cand, 0))
@@ -391,8 +391,8 @@ _state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
 _distinct(acc::Tuple, ::Tuple{}) = acc
 _distinct(acc::Tuple, t::Tuple) = _distinct(any(x -> x === first(t), acc) ? acc : (acc..., first(t)), Base.tail(t))
 _written(f::F, bufs::Tuple) where {F} = Tuple(bufs[i] for i in eachindex(bufs) if f(i))
-_implicit_rhs_written(sb::_Stages{D, M, T}, i::Int, implicit::Bool) where {D, M, T} =
-    !_STAGE_SKIP[] || (implicit && (abs(sb.tableau.a[i, i]) > T(1e-14) || _implicit_rhs_used(sb, i)))
+_implicit_rhs_written(sb::_Stages, i::Int, implicit::Bool) =
+    !_STAGE_SKIP[] || (implicit && _implicit_rhs_used(sb.tableau, i, _checks_substeps(sb)))
 _has_implicit_terms(::StageBuffers) = true
 _has_implicit_terms(ts::GeneralRKTimeStepper) = _has_implicit(ts)
 # The right-hand sides of the stages for the kernels that combine them (the predictor, the implicit terms of the MOOD
@@ -655,11 +655,7 @@ function _advance_parts!(ex, parts, eq, time::Real, dt::T, body_moments!) where 
             _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
             moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
         end
-        if _explicit_rhs_written(sb1, i)
-            _parts_rhs!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)
-        else
-            _parts_gather!(ex, parts, eq, i, time + bt.c_t[i] * dt, true)   # (the pass without its right-hand side)
-        end
+        _parts_explicit!(ex, parts, sb1, eq, i, time + bt.c_t[i] * dt, true)
     end
     _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
     _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
@@ -667,13 +663,14 @@ function _advance_parts!(ex, parts, eq, time::Real, dt::T, body_moments!) where 
     return nothing
 end
 
-# Whether the right-hand side of stage `i` enters anything: a later stage or the final combination (column `i` of the
-# tableau below the diagonal, and its final weight; the implicit part evaluated explicitly at a stage without a diagonal
-# entry: column `i` from the diagonal down), or the Euler substeps MOOD checks. A stiffly accurate IMEX tableau has
-# neither for its last explicit stage (ARS222: `b̃₃ = 0`) nor for the explicit evaluation of its first implicit stage
-# (`a[:, 1] = b₁ = 0`): those flux passes (a third of the transport of a step) computed what the predictor skips
-# (`_stage_sum` adds no term with a zero coefficient, and so do the implicit terms of the MOOD checks, `_implicit_sum`).
-_explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a_t, sb.tableau.b_t, i, i + 1)
+# The storage plan and the step share these tests for consumers of a stage RHS: later tableau rows, the final
+# weight, and the Euler substeps MOOD checks. An implicit diagonal may also need the RHS for the solve.
+# A coefficient below the solve threshold can still be a nonzero weight.
+_solves_implicit(a_ii, ::Type{T}) where {T} = abs(a_ii) > T(1e-14)
+_explicit_rhs_used(bt, i::Int, substeps::Bool) = substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)
+_implicit_rhs_used(bt::IMEXButcherTableau{T}, i::Int, substeps::Bool) where {T} =
+    _solves_implicit(bt.a[i, i], T) || substeps || _column_used(bt.a, bt.b, i, i)
+
 # Whether the explicit evaluation of stage `i` runs in full (`_parts_rhs!`, writing `K_E[i]`) or without the launches whose
 # only output is that right-hand side (`_parts_gather!`). The outputs of the full evaluation, who reads them, and what a
 # skipped evaluation does with them:
@@ -687,10 +684,10 @@ _explicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(s
 # - the parameters of the explicit block sources (their reduction): the sources' launch, the caller. Kept.
 # - effects of the scheme or flux itself, e.g. wall face residuals, closure factors, counters and emission:
 #   the full evaluation runs unless the scheme opts in via `can_skip_stage_rhs`.
-_explicit_rhs_written(sb::_Stages, i::Int) = !_STAGE_SKIP[] || _explicit_rhs_used(sb, i) || !can_skip_stage_rhs(sb.divergence_interpolator)
+_explicit_rhs_written(sb::_Stages, i::Int) =
+    !_STAGE_SKIP[] || _explicit_rhs_used(sb.tableau, i, _checks_substeps(sb)) || !can_skip_stage_rhs(sb.divergence_interpolator)
 # (internal switch: `false` evaluates every stage in full, the reference of the tests of the skip)
 const _STAGE_SKIP = Ref(true)
-_implicit_rhs_used(sb::_Stages, i::Int) = _checks_substeps(sb) || _column_used(sb.tableau.a, sb.tableau.b, i, i)
 function _column_used(A, b, i::Int, from::Int)
     iszero(b[i]) || return true
     for j in from:length(b)
@@ -699,9 +696,18 @@ function _column_used(A, b, i::Int, from::Int)
     return false
 end
 
+function _parts_explicit!(ex, parts, sb::_Stages, eq, i::Int, t_i, full::Bool)
+    if _explicit_rhs_written(sb, i)
+        _parts_rhs!(ex, parts, eq, i, t_i, full)
+    else
+        _parts_gather!(ex, parts, eq, i, t_i, full)
+    end
+    return nothing
+end
+
 # Stage `i` of the parts (the final combination for `i == s + 1`): the predictor, the implicit sources (a stage with an
 # implicit diagonal solves them, the others evaluate them explicitly; nothing without implicit sources), the boundary
-# conditions. Positions are not applied to the grid here (`_part_stage_geometry!`). Returns the stage time.
+# conditions. `_part_stage_geometry!` applies the positions to the grid after this.
 # `masked`: a re-form of the MOOD fixed point, after the right-hand side of the previous stage was recomputed on the dirty
 # particles only (`work.dirty`): the candidate of every other interior particle is the one already formed (the same
 # inputs), so the predictor and the implicit sources (reduction and solve) run on the dirty interior particles only and
@@ -716,7 +722,7 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real; masked
     _foreach_part(pt -> _part_predictor!(pt, i, dt, mask), parts)
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
-        implicit = abs(a_ii) > T(1e-14)
+        implicit = _solves_implicit(a_ii, T)
         # A zero-diagonal stage can omit the unused RHS. Keep the final block source parameters.
         if _implicit_rhs_written(sb1, i, true)
             _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, implicit, mask)          # (Δt > 0 here, see `_step_parts!`)
@@ -725,7 +731,7 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real; masked
         end
     end
     _parts_apply_bcs!(ex, parts, eq, i, t_i)
-    return t_i
+    return nothing
 end
 
 # The MOOD checkpoint `i` of the parts: forms the candidate of checkpoint `i` (`Y_i`, or the final state for
@@ -756,7 +762,7 @@ function _parts_checkpoint!(ex, parts, eq, i::Int, dt::T, time::Real) where {T}
             copyto!(parent(work.dirty), 1, parent(work.changed), 1, N)
             expand_mask!(parent(work.dirty), parent(work.scratch), pt.pg, reach)
         end
-        _explicit_rhs_written(sb1, i - 1) ? _parts_rhs!(ex, parts, eq, i - 1, t_prev, false) : _parts_gather!(ex, parts, eq, i - 1, t_prev, false)
+        _parts_explicit!(ex, parts, sb1, eq, i - 1, t_prev, false)
         full = false
     end
 end
