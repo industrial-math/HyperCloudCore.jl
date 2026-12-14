@@ -297,15 +297,15 @@ const _Stages{D, M, T} = Union{StageBuffers{D, M, T}, GeneralRKTimeStepper{D, M,
 
 # The declaration of the buffers by sizing class (see `StageBuffers`)
 # The right-hand sides are those a step writes (`_explicit_rhs_written`, `_implicit_rhs_written`): ARS222 never writes `K_E[3]` nor
-# `K_I[1]`, an explicit tableau without implicit sources no `K_I`; their buffers are not sized (they are passed to the
+# `K_I[1]`, an explicit tableau without implicit sources no `K_I`; those buffers are not sized when skipping (they are passed to the
 # predictor, which reads no stage with a zero coefficient). `implicit`: the stepper has implicit sources (a bare
 # `StageBuffers` does not know: all of them)
 _state_buffers(sb::_Stages, implicit::Bool = _has_implicit_terms(sb)) =
     (sb.rho_n, sb.rho_cand, sb.Y_stages..., _written(i -> _explicit_rhs_written(sb, i), sb.K_E_stages)...,
      _written(i -> _implicit_rhs_written(sb, i, implicit), sb.K_I_stages)...)
 _written(f::F, bufs::Tuple) where {F} = Tuple(bufs[i] for i in eachindex(bufs) if f(i))
-_implicit_rhs_written(sb::_Stages, i::Int, implicit::Bool) =
-    implicit && (abs(sb.tableau.a[i, i]) > 1e-14 || _implicit_rhs_used(sb, i))   # (the rule of `_parts_form_candidate!`)
+_implicit_rhs_written(sb::_Stages{D, M, T}, i::Int, implicit::Bool) where {D, M, T} =
+    !_STAGE_SKIP[] || (implicit && (abs(sb.tableau.a[i, i]) > T(1e-14) || _implicit_rhs_used(sb, i)))
 _has_implicit_terms(::StageBuffers) = true
 _has_implicit_terms(ts::GeneralRKTimeStepper) = _has_implicit(ts)
 # The right-hand sides of the stages for the kernels that combine them (the predictor, the implicit terms of the MOOD
@@ -616,9 +616,12 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real; masked
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
         implicit = abs(a_ii) > T(1e-14)
-        # (a stage without an implicit diagonal only evaluates the sources, into `K_I[i]`: not where nothing reads it)
-        (implicit || _implicit_rhs_used(sb1, i)) &&
+        # A zero-diagonal stage can omit the unused RHS. Keep the final block source parameters.
+        if _implicit_rhs_written(sb1, i, true)
             _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, implicit, mask)          # (Δt > 0 here, see `_step_parts!`)
+        elseif i == sb1.num_stages
+            _parts_reduce_implicit!(ex, parts, eq, i, t_i, zero(T), mask)
+        end
     end
     _parts_apply_bcs!(ex, parts, eq, i, t_i)
     return t_i
@@ -993,6 +996,9 @@ end
     K_E[p] = -div_F + evaluate_sources(sources, fi, p, pg, t)
     return nothing
 end
+
+# Only block sources expose a separate reduction.
+_parts_reduce_implicit!(::_NoExchange, ::Tuple{_StandardPart}, eq, i, t_i, dt_coeff, mask) = nothing
 
 # The implicit point sources of stage `i` in one pass over the particles: with an implicit diagonal (`implicit`) the
 # solve and its right-hand side, else their explicit evaluation into `K_I[i]`

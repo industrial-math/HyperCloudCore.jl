@@ -1286,6 +1286,14 @@ _part_launch(body::F, pt::_BlockStepPart, args::Tuple) where {F} =
 
 _part_begin!(pt::_BlockStepPart, eq, time, dt) = _block_step_begin!(pt.ts, eq, pt.pg, pt.bs, time, dt)
 
+# Preserve the last stage's reductions even when its zero-diagonal implicit RHS is unused.
+function _parts_reduce_implicit!(ex, parts::Tuple{Vararg{_BlockStepPart}}, eq, i, t_i, dt_coeff, mask)
+    for n in eachindex(first(parts).ts.implicit_sources)
+        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, dt_coeff, mask)
+    end
+    return nothing
+end
+
 # The implicit block sources of stage `i` of the parts: per source the reduction over all blocks of every particle (with
 # `dt_coeff = Δt a_ii` at a stage with an implicit diagonal, `implicit`), then the solve per block, or else the explicit
 # evaluation; several implicit sources one after another, their right-hand sides summed into `K_I[i]`
