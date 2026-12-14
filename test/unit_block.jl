@@ -6,6 +6,11 @@
 @isdefined(block_pg_1d) || include("block_helpers.jl")
 using HyperCloudCore: kernel_ir_findings
 
+struct _IndexWallOp end
+HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
+@inline HyperCloudCore.block_wall_reduce(::_IndexWallOp, eq, Y, N, nb, g, wall) = Float64(g)
+@inline HyperCloudCore.block_wall_apply(::_IndexWallOp, eq, U, b, param, wall, Y, N, nb, g) = SVector(param, Float64(N))
+
 @testset "Block pipeline" begin
     @testset "State arrays are passed explicitly: the mass and the time step of a separate array, the BC reference" begin
         eq = Burgers()
@@ -1063,14 +1068,17 @@ using HyperCloudCore: kernel_ir_findings
         @test length(parent(ts.ghost_scratch)) == 4 * cld(r.particles * ng, pg.meta.N)
         @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
         # a run that cannot grow (`_exact_sizes!`: a static grid without adaptivity): the state and the buffers of the
-        # stepper and the scheme take what `memory_estimate` prices (within the rounding of the ghost rows' price), without
-        # the growth headroom; the ghost scratches hold the ghosts' rows
+        # stepper and the scheme use exact capacities, including the scheme's first CFL calculation.
         pg = block_pg_1d(60, 2; bc = bcw())
         HyperCloudCore._exact_sizes!(pg)
         bs = BlockState(eq_b, pg)
         set_block_states!((x, b) -> State{2, Float64}(1 + 0.5 * exp(-30 * x[1]^2), 1.0 + 0.1b), bs, pg)
         sc = interp()
         ts = BlockTimeStepper(eq_b, sc, (BlockSourceTerm(MeanRelaxation(0.1)),), IMEX_ARS222_Tableau(Float64))
+        get_time_step(pg, eq_b, sc, bs)
+        @test length(sc.dweights) == HyperCloudCore._slots_needed(pg)
+        ts(eq_b, pg, bs, 0.0, 0.0)
+        @test isempty(ts.stages.rho_n) && parent(ts.stages.rho_n) !== parent(bs.data)
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.1, dt)
         est = memory_estimate(pg, ts, bs, sc)
         @test est.allocated == est.bytes
@@ -1085,6 +1093,18 @@ using HyperCloudCore: kernel_ir_findings
         ng = count(view(pg.core.is_boundary, 1:pg.meta.N))
         @test length(parent(ts.ghost_scratch)) == 4 * ng && length(parent(bs.data)) == 4 * pg.meta.N
         @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
+        # A fractional ghost share rounds to a whole row of each block when reserving just one more particle.
+        n = pg.meta.N + 1
+        slots = ceil(Int, n * HyperCloudCore._slots_per_particle(pg))
+        limit = memory_estimate(pg, ts, bs, sc; particles = n, slots).bytes
+        r = reserve!(pg, ts, bs, sc; limit, tolerance = 0)
+        objs = (pg, ts, bs, sc)
+        buffers = [pg.neighbor.ranges, (_g(b) for o in objs for b in HyperCloudCore.particle_buffers(o, false))...,
+                   (_g(b) for o in objs for b in HyperCloudCore.slot_buffers(o))...,
+                   (g for o in objs for (g, _) in HyperCloudCore.fixed_buffers(o))...]
+        registered = sum(g -> sizeof(parent(g)), unique(objectid, buffers)) +
+                     sum(sizeof, Iterators.flatten(HyperCloudCore.fixed_arrays(o) for o in objs))
+        @test registered == r.bytes == limit && r.particles == n
         # MOODu2 with a scheme without a gradient cache: the flag pass runs over all blocks at once, and so do its plateau
         # ranges (they were written into a buffer of one launch's blocks)
         pgu = block_pg_1d(60, 2)
@@ -1319,6 +1339,16 @@ using HyperCloudCore: kernel_ir_findings
         advance!((t, d) -> (devs(t, d); ts1(eq2, pg1, bs1, t, d)), 0.3, dt)
         @test host_state(devs) == collect(view(parent(bs1.data), 1:(4 * bs1.N[])))
         @test all(i -> all(isfinite, host_state(devs)[i]), 1:(4 * bs1.N[]))
+        # The custom operator exposes the particle index and stride supplied to both wall callbacks.
+        idx_bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(_IndexWallOp()), 2 => MirrorBC(_IndexWallOp()))
+        idx_grid() = grid(N, 2; bcs = idx_bc)
+        idx_devs = split(eq2, [1:1, 2:4], idx_grid, box)
+        idx_ts, idx_pg, idx_bs = single(eq2, idx_grid, box)
+        idx_ts(eq2, idx_pg, idx_bs, 0.0, dt)
+        idx_devs(0.0, dt)
+        @test host_state(idx_devs) == checkpoint_state(idx_pg, idx_bs).blocks
+        @test all(g -> idx_bs.data[g] == SVector(Float64(g), Float64(idx_pg.meta.N)),
+                  findall(idx_pg.core.is_boundary[1:idx_pg.meta.N]))
         # the host reduction of a user's per-block contribution: the sum of the components of every particle
         tot = host_reduction((U, b) -> sum(U), devs)
         @test all(i -> tot[i] ≈ sum(b -> sum(bs1.data[(b - 1) * bs1.N[] + i]), 1:4), 1:bs1.N[])
