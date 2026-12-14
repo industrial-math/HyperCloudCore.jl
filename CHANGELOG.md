@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
 ### Changed
 
 - Performance of the step: the flux pass of a stage evaluation a tableau never reads is skipped (ARS222: one flux pass
