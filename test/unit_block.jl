@@ -1205,7 +1205,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         e1 = memory_estimate(pg, ts1, bs, sc)
         @test e2.per_slot == 2 * e1.per_slot - memory_estimate(pg, sc).per_slot
         @test e2.per_particle - e1.per_particle == sizeof(eltype(sc.gradients))
-        @test !HyperCloudCore._has_ghost_geom(ts2)                                       # (no fitted condition: no ghost-fit scratch)
+        @test all(g -> isempty(parent(g)) && !g.fixed, HyperCloudCore._scratch_buffers(ts2.ghost_geom))
         r = reserve!(pg, ts2, bs, sc; limit = 2 * e2.bytes)
         @test ts2.grad_scratch.fixed && length(parent(ts2.grad_scratch)) == 2 * r.particles
         advance!((t, d) -> ts2(eq2, pg, bs, t, d), 0.1, 0.3 * (2 / 60) / 2.0)
@@ -1221,8 +1221,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         set_block_states!((x, b) -> State{2, Float64}(box(x[1], 2b - 1), box(x[1], 2b)), bs_g, pg_g)
         ts_g = BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64))
         e_g = memory_estimate(pg_g, ts_g, bs_g, sc)
-        @test HyperCloudCore._has_ghost_geom(ts_g)
         gsc = HyperCloudCore._scratch_buffers(ts_g.ghost_geom)
+        @test all(g -> !isempty(parent(g)), gsc)
         @test sum(g -> sizeof(eltype(parent(g))), gsc) == 2 * sizeof(Int)
         @test memory_estimate(pg_g, bs_g).per_particle - memory_estimate(pg_g).per_particle == 4 * (sizeof(State{2, Float64}) + 8)
         @test get_time_step(pg_g, eq2, sc, bs_g) == minimum(get_time_step(pg_g, BlockOf(eq2, b), sc; U = block_view(bs_g, b)) for b in 1:4)
