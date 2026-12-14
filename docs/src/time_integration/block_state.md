@@ -87,6 +87,9 @@ are solved one after another. The right-hand side of a solved block stage is the
 by ``\Delta t\, a_{ii}``. With several implicit sources, the standard stepper evaluates their right-hand sides
 at the final solved stage state.
 
+An implicit stage whose diagonal and entire RHS column are zero can omit its source evaluations. The
+last stage still reduces each block source in this case, so its parameters remain available after the step.
+
 ## MOOD on blocks
 
 MOOD works as in the standard stepper (the block stepper steps with the standard stepper's driver, see

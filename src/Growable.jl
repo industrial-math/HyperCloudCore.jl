@@ -29,8 +29,14 @@ delegates to the underlying storage.
 mutable struct Growable{T, V <: AbstractVector{T}} <: AbstractVector{T}
     data::V
     fixed::Bool
+    exact::Bool         # grown to exactly the requested length (a run that cannot grow it further, see `_exact_sizes!`)
 end
-Growable(v::V) where {T, V <: AbstractVector{T}} = Growable{T, V}(v, false)
+Growable(v::V) where {T, V <: AbstractVector{T}} = Growable{T, V}(v, false, false)
+
+# The headroom of a growth (`ensure_capacity!`): the factor of the requested length a buffer gets when it grows, unless
+# its length is exact (a run that cannot grow it, `_exact_sizes!`) or fixed (`reserve!`, the way to size a run that is to
+# fill a device: `set_memory_limit!` in HyperCloud)
+const GROWTH_HEADROOM = 5 // 4
 Growable{T}(::Type{AT}) where {T, AT <: AbstractArray} = Growable(AT{T}(undef, 0))
 
 """
@@ -79,7 +85,8 @@ KA.get_backend(g::Growable) = KA.get_backend(g.data)
 """
     ensure_capacity!(g::Growable, n)
 
-Makes room for `n` elements (growing by 25 % headroom like the `Vector` buffers). A `Vector` is resized in
+Makes room for `n` elements (growing by the headroom `GROWTH_HEADROOM`, 25 %, unless the buffer is exact: a run on a
+static grid, see `_exact_sizes!`). A `Vector` is resized in
 place; any other array is reallocated with `similar` and its current contents copied over. The elements
 beyond the old length are undefined, as after `resize!`. A buffer whose capacity was fixed by `reserve!`
 throws a `CapacityError` instead of growing.
@@ -87,7 +94,7 @@ throws a `CapacityError` instead of growing.
 @inline function ensure_capacity!(g::Growable, req_capacity::Int)
     if length(g.data) < req_capacity
         g.fixed && throw(CapacityError(eltype(g.data), length(g.data), req_capacity))
-        g.data = _grown(g.data, ceil(Int, req_capacity * 1.25))
+        g.data = _grown(g.data, g.exact ? req_capacity : ceil(Int, req_capacity * GROWTH_HEADROOM))
     end
     return nothing
 end

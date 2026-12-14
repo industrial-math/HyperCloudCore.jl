@@ -1,0 +1,3 @@
+# Worker output can be large; state/ and config.json are meant to be committed
+runs/
+state/.lock

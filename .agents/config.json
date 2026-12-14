@@ -1,0 +1,11 @@
+{
+  "_comment": "Aliases name a backend and model as backend[:model] (backends: claude, codex, agy/gemini). The orchestrator routes work to them with dispatch. Keep the expensive model for planning and review, the cheap ones for the rest.",
+  "aliases": {
+    "worker": "codex",
+    "cheap": "claude:haiku",
+    "planner": "claude:opus",
+    "reviewer": "claude:opus"
+  },
+  "worker_timeout_minutes": 120,
+  "backends": {}
+}

@@ -328,4 +328,37 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
                            mover = LagrangianMover())
         @test_throws ArgumentError wall_faces(RusanovFlux(), eq_f, pgl)
     end
+
+    @testset "A stage whose right-hand side nothing reads is evaluated in full next to closing walls" begin
+        # ARS222 never reads `K_E[3]`, and the step skipped that flux pass: with wall faces the pass also closes the pairs
+        # (residuals, factors, the closure counter), so the next closure read stale residuals and two closures were made
+        # instead of three (both pipelines). Wall faces are never skipped: the run is that of every stage in full.
+        bt = IMEX_ARS222_Tableau(Float64)
+        function run(block::Bool)
+            if block
+                pg = grid(2, true)
+                bs = BlockState(eq_b, pg)
+                set_block_states!((x, b) -> State{2, Float64}(ic(x[1], 2b - 1), ic(x[1], 2b)), bs, pg)
+                w  = wall_faces(RusanovFlux(), eq_b, pg)
+                BlockTimeStepper(eq_b, scheme(2, w), MOOD(), (), bt)(eq_b, pg, bs, 0.0, dt)
+                return w.host.passes, copy(w.host.keys), copy(w.resid[1:pg.meta.N]), checkpoint_state(pg, bs).blocks
+            else
+                pg = full_grid(true)
+                w  = wall_faces(RusanovFlux(), eq_f, pg)
+                GeneralRKTimeStepper(eq_f, scheme(8, w), MOOD(), bt)(eq_f, pg, 0.0, dt)
+                return w.host.passes, copy(w.host.keys), copy(w.resid[1:pg.meta.N]), checkpoint_state(pg).rhos
+            end
+        end
+        for block in (false, true)
+            passes, keys, resid, state = run(block)
+            @test passes == 3 && keys == UInt[1, 2, 3]
+            HyperCloudCore._STAGE_SKIP[] = false
+            ref = try
+                run(block)
+            finally
+                HyperCloudCore._STAGE_SKIP[] = true
+            end
+            @test (passes, keys, resid, state) == ref
+        end
+    end
 end

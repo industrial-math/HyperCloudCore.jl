@@ -254,6 +254,8 @@ BlockOf(eq::HyperbolicPDE, b::Int) = BlockOf(eq, b, nothing)
 @inline _block_flux(a::SVector{D}, w::BlockOf{D, W, T}, U::State{W, T}) where {D, W, T} =
     Flux{D, W, T}(ntuple(@inline(d -> (@inbounds a[d]) .* U), Val(D)))
 @inline transport_speeds(w::BlockOf, d::Int) = _block_speeds(w.speeds, w, d)
+# (the flux loop of linear transport, `_transport_loop` in MUSCL.jl, reads the speeds from the table's row)
+@inline _tabulated_transport(::BlockOf{D, W, T, EQ, C}) where {D, W, T, EQ, C} = C <: SVector
 @inline _block_speeds(::Nothing, w::BlockOf, d::Int) = block_transport_speeds(w.eq, d, w.b)
 @inline _block_speeds(a::SVector, w::BlockOf, d::Int) = @inbounds a[d]
 @inline max_eigenvalue(w::BlockOf, U::State, d::Int, shift::Real) = block_max_eigenvalue(w.eq, U, d, w.b, shift)
@@ -383,13 +385,13 @@ _is_implicit(::BlockSourceTerm{<:AbstractImplicitBlockSource}) = true
 _is_implicit(::BlockSourceTerm) = false
 
 # The reduction pass of a source over the full stage array (block-major, stride N)
-function reduce_blocks!(bst::BlockSourceTerm, eq, Y::AbstractVector, N::Int, nb::Int, pg, t, dt_coeff)
+function reduce_blocks!(bst::BlockSourceTerm, eq, Y::AbstractVector, N::Int, nb::Int, pg, t, dt_coeff, mask = nothing)
     ensure_capacity!(bst.params, N)
-    foreach_particle(_block_reduce_body!, get_backend(), N, (bst.params, bst.term, eq, Y, N, nb, pg, pg.core.is_boundary, t, dt_coeff))
+    foreach_particle(_block_reduce_body!, get_backend(), N, (bst.params, bst.term, eq, Y, N, nb, pg, pg.core.is_boundary, t, dt_coeff, mask))
     return nothing
 end
-@inline function _block_reduce_body!(p, params, st, eq, Y, N, nb, pg, is_boundary, t, dt_coeff)
-    is_boundary[p] && return nothing
+@inline function _block_reduce_body!(p, params, st, eq, Y, N, nb, pg, is_boundary, t, dt_coeff, mask)
+    (is_boundary[p] || _masked_out(mask, p)) && return nothing
     params[p] = block_reduce(st, eq, Y, N, nb, dt_coeff, p, pg, t)
     return nothing
 end
@@ -429,11 +431,12 @@ end
 end
 @inline _cross_admissible(::Val{true}, eq, Y, N, nb, p) = block_admissible(eq, Y, N, nb, p)
 @inline _cross_admissible(::Val{false}, eq, Y, N, nb, p) = true
-@inline function _block_implicit_step!(p, Y, K_I, params, st, b, is_boundary, dt_ii, inv_dt_ii, pg, t, first)
+@inline function _block_implicit_step!(p, Y, K_I, params, st, b, is_boundary, dt_ii, inv_dt_ii, pg, t, first, mask)
     if is_boundary[p]
         first && (K_I[p] = zero(Y[p]))
         return nothing
     end
+    _masked_out(mask, p) && return nothing
     U_in  = Y[p]
     U_out = block_implicit_solve(st, U_in, b, params[p], dt_ii, p, pg, t)
     Y[p]  = U_out
@@ -441,7 +444,8 @@ end
     K_I[p] = first ? inc : K_I[p] + inc
     return nothing
 end
-@inline function _block_implicit_rhs!(p, K_I, Y, params, st, b, is_boundary, pg, t, first)
+@inline function _block_implicit_rhs!(p, K_I, Y, params, st, b, is_boundary, pg, t, first, mask)
+    (!is_boundary[p] && _masked_out(mask, p)) && return nothing
     val = is_boundary[p] ? zero(Y[p]) : block_source(st, Y[p], b, params[p], p, pg, t)
     K_I[p] = first ? val : K_I[p] + val
     return nothing
@@ -479,14 +483,29 @@ end
     return nothing
 end
 
-# Kernel bodies of the block wall (see Backend.jl): the reduction over the mirrored blocks of a ghost and the application
-@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw)
-    (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing      # (tag 0: a group of walls, every listed ghost)
+# The compact mirrored or wall-point rows seen as a block-major array with the full particle stride.
+struct _GhostRows{A, M}
+    rows::A
+    gmap::M
+    N::Int
+    ng::Int
+end
+@inline function Base.getindex(x::_GhostRows, i::Int)
+    b = (i - 1) ÷ x.N + 1
+    g = (i - 1) % x.N + 1
+    return @inbounds x.rows[(b - 1) * x.ng + x.gmap[g]]
+end
+Base.eltype(::Type{_GhostRows{A, M}}) where {A, M} = eltype(A)
+Adapt.adapt_structure(to, x::_GhostRows) = _GhostRows(adapt(to, x.rows), adapt(to, x.gmap), x.N, x.ng)
+
+# The wall hooks see the original particle indices in both whole and split states.
+@inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw, donor)
+    (is_boundary[g] && (tag == 0 || tags[g] == tag) && donor[g] != 0) || return nothing
     params[g] = _wall_reduce(op, eq, S, N, nb, g, _ghost_wall_point(g, pos, normals, wdist, curvs, gm), Sw)
     return nothing
 end
-@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag)
-    (is_boundary[g] && (tag == 0 || tags[g] == tag)) || return nothing
+@inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, donor)
+    (is_boundary[g] && (tag == 0 || tags[g] == tag) && donor[g] != 0) || return nothing
     Y_b[g] = block_wall_apply(op, eq, S_b[g], b, params[g], _ghost_wall_point(g, pos, normals, wdist, curvs, gm), S, N, nb, g)
     return nothing
 end
@@ -558,8 +577,10 @@ function BlockState(eq::HyperbolicPDE{D, W, T}, pg::ParticleGrid{D, W, T}; stora
     nb >= 1 || throw(ArgumentError("num_blocks($(nameof(typeof(eq)))) = $nb"))
     (first(blocks) >= 1 && last(blocks) <= nb) || throw(ArgumentError("BlockState: the blocks $blocks are not within 1:$nb"))
     data = Growable{State{W, T}}(AT)
-    ensure_capacity!(data, length(blocks) * pg.meta.N)
     cfl  = Growable{T}(AT)
+    # (a grid whose buffers are exact, a run that cannot grow, `_exact_sizes!`: the state too)
+    data.exact = cfl.exact = _exact_run(pg)
+    ensure_capacity!(data, length(blocks) * pg.meta.N)
     return BlockState{W, T, typeof(data), typeof(cfl)}(data, length(blocks), Ref(pg.meta.N), cfl, blocks)
 end
 
@@ -581,8 +602,8 @@ block_moments(eq::HyperbolicPDE, bs::BlockState, p::Int) =
 # The host routines that change the particle set (adaptivity, the sweep of moving pieces) work on state arrays that
 # can grow; the block-major array cannot (its layout depends on N). They get per-block copies and the blocks are put
 # back for the particle count the call leaves.
-function _block_vectors(bs::BlockState{W, T}) where {W, T}
-    return [Vector{State{W, T}}(Array(block_view(bs, b))) for b in 1:bs.nb]  # a device array is copied to the host
+function _block_vectors(bs::BlockState)
+    return [Array(block_view(bs, b)) for b in 1:bs.nb]  # a device array is copied to the host
 end
 function _set_block_vectors!(bs::BlockState{W, T}, vecs, N::Int) where {W, T}
     bs.N[] = N
@@ -654,6 +675,16 @@ end
 # =========================================================================
 # THE BLOCK TIME STEPPER
 # =========================================================================
+# Host buffers shared by the particle lists of one geometry version. A moving grid can
+# rebuild several lists for that version, from the same boundary flags and tags.
+mutable struct _GhostListHost
+    version::Int
+    boundary::Vector{Bool}
+    tags::Vector{Int}
+    indices::Vector{Int}
+end
+_GhostListHost() = _GhostListHost(-1, Bool[], Int[], Int[])
+
 """
     BlockTimeStepper(eq, div_interp, mood, sources::Tuple, tableau; storage = Array, kwargs...)
     BlockTimeStepper(eq, div_interp, sources::Tuple, tableau; kwargs...)
@@ -731,7 +762,10 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     grad_scratch::GG                # the scheme's gradient cache for the blocks of a launch (`nothing`: none)
     ghost_geom::GF                  # the per-ghost geometry of the ghost fits (sized once a tag has a fitted condition)
     blocks::UnitRange{Int}          # the blocks the stepper runs (all of the equation, or the range of a part)
-    ghost_lists::Dict{Any, Any}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
+    ghost_lists::Dict{Union{Int, Tuple}, Tuple{Int, GI, Int, Int}}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
+    ghost_list_host::_GhostListHost
+    ghost_map::GI                   # the row of every boundary particle in the ghost scratch (`_ghost_rows!`, per particle)
+    ghost_rows::Base.RefValue{NTuple{4, Int}}   # (geometry version, N, ghost count, fit stencil `max_nb + 1`) the map was made for
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
     kernel_pde::KEQ                 # the equation as its kernels get it (`kernel_tables`: its tables on the stepper's storage)
 end
@@ -781,7 +815,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi),
                             typeof(gg), typeof(gf), typeof(bt), typeof(keq)}(
         eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, blocks,
-        Dict{Any, Any}(), bt, keq)
+        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), bt, keq)
 end
 
 # The equation the kernels of the stepper get: the form with its tables on the stepper's storage (`kernel_tables`, built
@@ -823,7 +857,7 @@ end
 function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, div_interp::DivergenceInterpolator, mood::MOOD,
                           sources::Tuple{Vararg{BlockSourceTerm}}, tableau::IMEXButcherTableau{T}; blocks_per_launch::Union{Int, Symbol} = :auto,
                           blocks::UnitRange{Int} = 1:num_blocks(eq), kwargs...) where {D, W, T}
-    return BlockTimeStepper(eq, StageBuffers(BlockOf(eq, 1), div_interp, mood, tableau; kwargs...), sources; blocks_per_launch, blocks)
+    return BlockTimeStepper(eq, StageBuffers(BlockOf(eq, 1), div_interp, mood, tableau; low_storage = true, kwargs...), sources; blocks_per_launch, blocks)
 end
 
 # The mover of the block stepper's flux pass: also what decides that blocks run without the content form, `_content_form`
@@ -843,19 +877,51 @@ function _tag_list!(ts::BlockTimeStepper, pg::ParticleGrid, tag::Union{Int, Tupl
     v = pg.meta.geometry_version
     ent = get(ts.ghost_lists, tag, nothing)
     ent !== nothing && ent[1] == v && ent[4] == N && return (ent[2], ent[3])
-    isb = Array(view(parent(pg.core.is_boundary), 1:N))
-    tgs = Array(view(parent(pg.core.tags), 1:N))
+    host = ts.ghost_list_host
+    isb, tgs = _tag_list_inputs!(host, pg, v, N)
     # (tag 0: every interior particle, tag −1: every boundary particle, the flux pass (`_launch_flux!`); a tuple of tags:
     # the ghosts of all of them, a group of walls with the same condition (`_block_apply_bcs!`))
-    sel = tag isa Tuple ? (i -> isb[i] && tgs[i] in tag) : tag == 0 ? (i -> !isb[i]) : tag == -1 ? (i -> isb[i]) : (i -> isb[i] && tgs[i] == tag)
-    idx = Int[i for i in 1:N if sel(i)]
-    g = ent === nothing ? Growable{Int}(typeof(parent(ts.ghost_scratch)).name.wrapper) : ent[2]
-    n = length(idx)
+    sel = if tag isa Tuple
+        i -> isb[i] && tgs[i] in tag
+    elseif tag == 0
+        i -> !isb[i]
+    elseif tag == -1
+        i -> isb[i]
+    else
+        i -> isb[i] && tgs[i] == tag
+    end
+    idx = resize!(host.indices, N)
+    n = _tag_list_indices!(idx, sel, N)
+    g = ent === nothing ? Growable(similar(parent(ts.donors), 0)) : ent[2]
+    g.exact = _exact_run(pg)                # (a run that cannot grow: the list as long as it is)
     ensure_capacity!(g, max(n, 1))
     n > 0 && copyto!(g, 1, idx, 1, n)
     ts.ghost_lists[tag] = (v, g, n, N)
     return (g, n)
 end
+
+function _tag_list_inputs!(host::_GhostListHost, pg, version::Int, N::Int)
+    isb, tags = parent(pg.core.is_boundary), parent(pg.core.tags)
+    isb isa Array && tags isa Array && return isb, tags
+    if host.version != version || length(host.tags) != N
+        copyto!(resize!(host.boundary, N), 1, isb, 1, N)
+        copyto!(resize!(host.tags, N), 1, tags, 1, N)
+        host.version = version
+    end
+    return host.boundary, host.tags
+end
+
+function _tag_list_indices!(idx, select::F, N::Int) where {F}
+    n = 0
+    @inbounds for i in 1:N
+        if select(i)
+            n += 1
+            idx[n] = i
+        end
+    end
+    return n
+end
+
 # The flux pass of a block launch over the listed particles (`list = (indices, n)`)
 function _flux_listed!(backend, N::Int, blocks, args::Tuple, off::Int, list, split::Bool)
     list[2] > 0 || return nothing
@@ -978,34 +1044,55 @@ end
 
 # The mirrored fit of the blocks of the stepper into its scratch (block-major, the blocks of the range); for an operator
 # that takes the wall-point states, those into the second scratch
+# The scratches hold the rows of the boundary particles only (`nb × ghosts` states, not `nb × N`: a quarter of the
+# particles of a 64³ cube are ghosts), at the rows of `_ghost_rows!`
 function _launch_wall_fit!(ts::BlockTimeStepper, bc::MirrorBC{Q, F, B}, pg, stage::Growable, tag, eq, t, nb::Int) where {Q, F, B}
-    ensure_capacity!(ts.ghost_scratch, nb * pg.meta.N)
+    gmap, ng = _ghost_rows!(ts, pg)
+    ensure_capacity!(ts.ghost_scratch, max(nb * ng, 1))
     out_w = nothing
     if uses_wall_state(bc.op)
-        ensure_capacity!(ts.ghost_scratch_w, nb * pg.meta.N)
-        out_w = ts.ghost_scratch_w
+        ensure_capacity!(ts.ghost_scratch_w, max(nb * ng, 1))
+        out_w = PerBlockRows(ts.ghost_scratch_w, gmap, ng)
     end
-    _launch_ghost_fit_blocks!(pg, stage, ts.ghost_scratch, _body_tag(tag), _keq(ts, eq), t, Val(Q), _WallOp(nothing), Val(true), Val(B), 1:nb,
-                              ts.ghost_geom; block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
+    _launch_ghost_fit_blocks!(pg, stage, PerBlockRows(ts.ghost_scratch, gmap, ng), _body_tag(tag), _keq(ts, eq), t, Val(Q), _WallOp(nothing),
+                              Val(true), Val(B), 1:nb, ts.ghost_geom; block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
     return nothing
 end
-# The wall-point scratch an operator's reduction reads (`nothing` for one that does not take it)
-_wall_scratch_w(ts::BlockTimeStepper, bc::MirrorBC) = uses_wall_state(bc.op) ? parent(ts.ghost_scratch_w) : nothing
-# The application per (ghost, block) from the reduced parameters; `S_all` is what the operator reads the other blocks
-# of the ghost from (the scratch of a whole state, or the gathered ghost rows of a split one)
+# The row of every boundary particle in the ghost scratches (0 for an interior one) and the number of them, made from host
+# copies of the flags when the geometry changed (as the tag lists)
+function _ghost_rows!(ts::BlockTimeStepper, pg::ParticleGrid)
+    N, v = pg.meta.N, pg.meta.geometry_version
+    st = ts.ghost_rows[]
+    st[1] == v && st[2] == N && return (ts.ghost_map, st[3])
+    isb, _ = _tag_list_inputs!(ts.ghost_list_host, pg, v, N)
+    rows = zeros(Int, N)
+    ng = 0
+    @inbounds for i in 1:N
+        isb[i] && (ng += 1; rows[i] = ng)
+    end
+    ensure_capacity!(ts.ghost_map, max(N, 1))
+    N > 0 && copyto!(ts.ghost_map, 1, rows, 1, N)
+    ts.ghost_rows[] = (v, N, ng, pg.meta.max_nb + 1)
+    return (ts.ghost_map, ng)
+end
+# The application per (ghost, block) from the reduced parameters and the rows of all blocks (`_wall_rows`).
 function _launch_wall_apply!(ts::BlockTimeStepper{D, W, T}, bc::MirrorBC, pg, stage::Growable, tag, eq, t, N::Int, nb::Int,
-                             params::Growable, S_all) where {D, W, T}
+                             params::Growable, S) where {D, W, T}
     gm = _wall_motion(pg, _first_tag(tag), t)
     c  = pg.core
+    gmap, ng = _ghost_rows!(ts, pg)
     foreach_block(_block_wall_apply_body!, get_backend(), N, 1:nb,
-        (PerBlock(stage), PerBlock(ts.ghost_scratch), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S_all, N, num_blocks(ts.pde), c.positions,
-         c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag)); block_offset = _block_offset(ts),
+        (PerBlock(stage), PerBlockRows(ts.ghost_scratch, gmap, ng), params, _kop(ts, bc), _keq(ts, eq), PerBlockIndex(), S, N, num_blocks(ts.pde),
+         c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm, _body_tag(tag),
+         ts.ghost_geom.donor); block_offset = _block_offset(ts),
         list = _tag_list!(ts, pg, tag))
     return nothing
 end
 # The wall parameter array of a tag (a `Growable` of `wall_reduction_type`, on the stepper's storage), made on first use
 _wall_params!(ts::BlockTimeStepper, bc::MirrorBC, tag::Int, eq) = get!(ts.wall_params, tag) do
-    Growable{wall_reduction_type(_kop(ts, bc), eq)}(typeof(parent(ts.ghost_scratch)).name.wrapper)
+    g = Growable{wall_reduction_type(_kop(ts, bc), eq)}(typeof(parent(ts.ghost_scratch)).name.wrapper)
+    g.exact = ts.donors.exact               # (made after a run that cannot grow was marked, `_mark_exact!`: exact too)
+    g
 end
 # The operator of a wall condition in the form for the stepper's kernels (`_kernel_op`; the parameters of its reduction
 # are those of this form)
@@ -1023,33 +1110,42 @@ _is_block_wall(bc, eq) = bc isa MirrorBC && bc.op !== nothing && wall_reduction_
 
 # The implicit stage solve and its right-hand side, and the explicit evaluation of an implicit source, from the
 # source's reduced parameters (`src.params`), over the (particle, block) pairs
-function _launch_implicit_step!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, dt_ii, t_i, first::Bool)
+function _launch_implicit_step!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, dt_ii, t_i, first::Bool,
+                               mask = nothing)
     foreach_block(_block_implicit_step!, get_backend(), N, 1:nb,
-        (PerBlock(stage), PerBlock(K_I), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, dt_ii, inv(dt_ii), pg, t_i, first);
+        (PerBlock(stage), PerBlock(K_I), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, dt_ii, inv(dt_ii), pg, t_i, first, mask);
         block_offset = _block_offset(ts))
     return nothing
 end
-function _launch_implicit_rhs!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, t_i, first::Bool)
+function _launch_implicit_rhs!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, stage, K_I, N::Int, nb::Int, t_i, first::Bool,
+                               mask = nothing)
     foreach_block(_block_implicit_rhs!, get_backend(), N, 1:nb,
-        (PerBlock(K_I), PerBlock(stage), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, pg, t_i, first);
+        (PerBlock(K_I), PerBlock(stage), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, pg, t_i, first, mask);
         block_offset = _block_offset(ts))
     return nothing
 end
 
 # The pre-pass and the flux pass of `compute_explicit_rhs!` over the chunks of blocks (the frame velocities of a
 # moving grid in `ts.grid_w`)
-function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int) where {D, W, T}
-    stages  = ts.stages
+function _launch_flux!(ts::BlockTimeStepper, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int)
     backend = get_backend()
+    keq = _keq(ts, eq)
+    table = _call_table(ts, eq)
+    prepare_geometry!(ts.stages.divergence_interpolator, pg)
+    return _launch_flux!(backend, ts, keq, table, pg, i, t_i, full, N, nb)
+end
+
+# Specialize before assembling the arguments of every chunk and path. The current backend
+# and the choice of equation tables are resolved on the host once per stage.
+function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table::BT, pg,
+                       i::Int, t_i, full::Bool, N::Int, nb::Int) where {B <: ExecutionBackend, E, BT, D, W, T}
+    stages  = ts.stages
     moving  = _is_moving(pg)
     interp  = stages.divergence_interpolator
     isb     = pg.core.is_boundary
     mover   = _flux_mover(ts, pg)
     stride  = _slot_stride(stages, pg)
     off     = _block_offset(ts)
-    keq     = _keq(ts, eq)                                  # (the form of the equation with its tables, for the kernels)
-    table   = _call_table(ts, eq)                           # (the transport speeds of every block of `eq`)
-    prepare_geometry!(interp, pg)                           # (refreshes the geometry caches only if the grid changed)
     # The flux pass over the interior particles only (a boundary particle's work-item returns at once, and a warp of
     # interior particles with ghosts among them idled those lanes: a quarter of the particles of the 2-D orifice are
     # ghosts); the boundary rows of the right-hand side are zeroed over the boundary particles (a full pass)
@@ -1071,7 +1167,8 @@ function _launch_flux!(ts::BlockTimeStepper{D, W, T}, eq, pg, i::Int, t_i, full:
         split ? _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = off, slots_fastest = sf) :
                 foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = off, slots_fastest = sf)
         args = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), stages.K_X_stages[i], stages.K_V_stages[i],
-                stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N), stages.mood.strategy,
+                stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N),
+                _flux_strategy(stages.mood.strategy, stages.work, pg),
                 mover, pg, (), stages.work.dirty, full, moving, t_i, zero(State{W, T}), zero(Space{D, T}))
         if walls isa WallFaces
             # (the particles away from the walls with the plain flux, those next to them without the wall pairs, then the
@@ -1191,7 +1288,10 @@ function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockStat
     nb     = _num_local(ts)
     moving = _is_moving(pg)
     nc = _launch_width(ts, nb)
-    update_size!(stages, N, nb, length(pg.neighbor.indices), moving, nc)
+    # (a run that cannot grow, `_exact_sizes!` on its grid: the buffers of the stepper and the scheme are sized exactly
+    # when they are first made)
+    _exact_run(pg) && !ts.donors.exact && _mark_exact!(pg, ts, bs, interp)
+    update_size!(stages, N, nb, length(pg.neighbor.indices), moving, nc; implicit = _has_implicit(ts))
     update_size!(interp, N)
     _launch_scratch_size!(ts.grad_scratch, nc * N)         # (the gradient cache once per block of a launch)
     moving && ensure_capacity!(ts.grid_w, N)
@@ -1225,24 +1325,35 @@ end
 @inline _part_state(pt::_BlockStepPart) = parent(pt.bs.data)
 # The launches of a block part run over its (particle, block) pairs (see `_part_launch` in TimeSteppers.jl)
 @inline _per(::_BlockStepPart, x) = PerBlock(x)
+struct _FirstBlock end
+@inline _block_arg(::_FirstBlock, b, c, N, off) = b == 1
+@inline _geometry_writer(::_BlockStepPart) = _FirstBlock()
 _part_launch(body::F, pt::_BlockStepPart, args::Tuple) where {F} =
     foreach_block(body, get_backend(), pt.pg.meta.N, 1:_num_local(pt.ts), args)
 
 _part_begin!(pt::_BlockStepPart, eq, time, dt) = _block_step_begin!(pt.ts, eq, pt.pg, pt.bs, time, dt)
 
+# Preserve the last stage's reductions even when its zero-diagonal implicit RHS is unused.
+function _parts_reduce_implicit!(ex, parts, eq, i, t_i, dt_coeff, mask)
+    for n in eachindex(first(parts).ts.implicit_sources)
+        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, dt_coeff, mask)
+    end
+    return nothing
+end
+
 # The implicit block sources of stage `i` of the parts: per source the reduction over all blocks of every particle (with
 # `dt_coeff = Δt a_ii` at a stage with an implicit diagonal, `implicit`), then the solve per block, or else the explicit
 # evaluation; several implicit sources one after another, their right-hand sides summed into `K_I[i]`
-function _parts_implicit!(ex, parts, eq, i::Int, t_i, dt::T, a_ii, implicit::Bool) where {T}
+function _parts_implicit!(ex, parts, eq, i::Int, t_i, dt::T, a_ii, implicit::Bool, mask = nothing) where {T}
     p1 = first(parts)
     N  = p1.pg.meta.N
     for n in eachindex(p1.ts.implicit_sources)
-        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, implicit ? dt * a_ii : zero(T))
+        _reduce_source!(ex, parts, eq, Val(:implicit), n, i, t_i, implicit ? dt * a_ii : zero(T), mask)
         _foreach_part(parts) do pt
             src = pt.ts.implicit_sources[n]
             K_I = pt.ts.stages.K_I_stages[i]
-            implicit ? _launch_implicit_step!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), dt * a_ii, t_i, n == 1) :
-                       _launch_implicit_rhs!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), t_i, n == 1)
+            implicit ? _launch_implicit_step!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), dt * a_ii, t_i, n == 1, mask) :
+                       _launch_implicit_rhs!(pt.ts, pt.pg, src, _part_stage(pt, i), K_I, N, _num_local(pt.ts), t_i, n == 1, mask)
         end
     end
     return nothing
@@ -1262,10 +1373,10 @@ end
 @inline _part_source(pt, ::Val{:explicit}, n::Int) = pt.ts.explicit_sources[n]
 # The reduction of source `n` at the stage array `i` over all blocks of every particle: one kernel over the blocks
 # (`block_reduce`, the stepper of a whole state)
-function _reduce_source!(::_NoExchange, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff)
+function _reduce_source!(::_NoExchange, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff, mask = nothing)
     pt = only(parts)
     N  = pt.pg.meta.N
-    reduce_blocks!(_part_source(pt, which, n), _keq(pt.ts, eq), parent(_part_stage(pt, i)), N, _num_local(pt.ts), pt.pg, t_i, dt_coeff)
+    reduce_blocks!(_part_source(pt, which, n), _keq(pt.ts, eq), parent(_part_stage(pt, i)), N, _num_local(pt.ts), pt.pg, t_i, dt_coeff, mask)
     return nothing
 end
 
@@ -1300,21 +1411,26 @@ function _parts_mirror!(ex, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
     _gather_ghost_rows!(ex, parts, tag, N, uses_wall_state(bc.op))
     nb = num_blocks(eq)
     _foreach_part(parts) do pt
-        rows, rows_w = _wall_rows(ex, pt, bc, tag, N)
+        S, S_w = _wall_rows(ex, pt, bc, tag, N)
         params = _wall_params!(pt.ts, bc, _first_tag(tag), eq)
         ensure_capacity!(params, N)
         gm = _wall_motion(pt.pg, _first_tag(tag), t)
         c  = pt.pg.core
         foreach_listed(_block_wall_reduce_body!, get_backend(), _tag_list!(pt.ts, pt.pg, tag)...,
-            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), rows, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
-             _body_tag(tag), rows_w))
-        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, rows)
+            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
+             _body_tag(tag), S_w, pt.ts.ghost_geom.donor))
+        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, S)
     end
     return nothing
 end
 # The mirrored ghost rows of a whole state are the stepper's scratch: nothing to gather
 _gather_ghost_rows!(::_NoExchange, parts, tag, N::Int, wall_state::Bool) = nothing
-_wall_rows(::_NoExchange, pt, bc::MirrorBC, tag, N::Int) = (parent(pt.ts.ghost_scratch), _wall_scratch_w(pt.ts, bc))
+function _wall_rows(::_NoExchange, pt, bc::MirrorBC, tag, N::Int)
+    gmap, ng = _ghost_rows!(pt.ts, pt.pg)
+    S = _GhostRows(parent(pt.ts.ghost_scratch), parent(gmap), N, ng)
+    S_w = uses_wall_state(bc.op) ? _GhostRows(parent(pt.ts.ghost_scratch_w), parent(gmap), N, ng) : nothing
+    return (S, S_w)
+end
 
 # The right-hand side of stage `i` on every part: the frame velocity of a moving grid (also on a partial pass: the stage
 # may be an earlier one), the scheme's pre-pass and the flux pass (all interior particles, or the dirty ones of a MOOD
@@ -1330,6 +1446,48 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     end
     return nothing
 end
+# A stage whose right-hand side nothing reads (`_explicit_rhs_written`, where the outputs of the full evaluation are
+# listed): `_parts_rhs!` without the launches whose only output is `K_E[i]` (`K_X[i]`, `K_V[i]`): the zero rows of the
+# boundary particles, the flux pass and the explicit sources' launches. Everything else runs as in the full pass: the
+# frame velocities of a moving grid (also on a partial pass), the reductions of the explicit sources (on a full pass), and
+# the scheme's pre-pass, whose outputs are the orders a starved neighbourhood caps (the same for every block: the cap
+# depends on the neighbour count only) and the gradients with the limiter extrema in the launch slots' scratch, which
+# every chunk of blocks overwrites: the last chunk (and the one before it when the last is shorter) leaves the scratch as
+# the full pass does. Wall faces never get here (they have outputs of their own).
+function _parts_gather!(ex, parts, eq, i::Int, t_i, full::Bool)
+    p1 = first(parts)
+    N  = p1.pg.meta.N
+    _is_moving(p1.pg) && _frame_velocity!(ex, parts, eq, i, t_i)
+    _foreach_part(pt -> _launch_gather!(pt.ts, pt.pg, i, N, _num_local(pt.ts)), parts)
+    if full
+        for n in eachindex(p1.ts.explicit_sources)
+            _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
+        end
+    end
+    return nothing
+end
+function _launch_gather!(ts::BlockTimeStepper, pg, i::Int, N::Int, nb::Int)
+    nb == 0 && return nothing
+    stages  = ts.stages
+    interp  = stages.divergence_interpolator
+    backend = get_backend()
+    prepare_geometry!(interp, pg)
+    nc      = _launch_width(ts, nb)
+    b_last  = 1 + nc * div(nb - 1, nc)              # the first block of the last chunk of `_launch_chunks`
+    stride  = _slot_stride(stages, pg)
+    off     = _block_offset(ts)
+    sf      = _SLOTS_GATHER[] && stride == 0
+    args    = (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride),
+               PerSlot((interp, ts.grad_scratch), N), pg, stages.work.changed, true)
+    # (a short last chunk leaves the slots after its own as the chunk before it wrote them)
+    nb - b_last + 1 < nc && b_last > 1 && _gather_chunk!(backend, interp, N, (b_last - nc):(b_last - 1), args, off, sf)
+    _gather_chunk!(backend, interp, N, b_last:nb, args, off, sf)
+    return nothing
+end
+_gather_chunk!(backend, interp, N::Int, blocks, args::Tuple, off::Int, sf::Bool) =
+    _split_paths(interp, backend) ?
+        _foreach_block_paths(_rhs_gather!, backend, N, blocks, args, Val(5); block_offset = off, slots_fastest = sf) :
+        foreach_block(_rhs_gather!, backend, N, blocks, args; block_offset = off, slots_fastest = sf)
 # The frame velocity of every particle at the stage state `i` from the part's blocks (the stepper of a whole state; the
 # movers that do not read the state); a Lagrangian mover on a split state exchanges its partials (`BlockDevices.jl`)
 _frame_velocity!(::_NoExchange, parts, eq, i::Int, t_i) = _local_frame_velocity!(parts, eq, i, t_i)
@@ -1388,7 +1546,10 @@ function get_time_step(pg::ParticleGrid{D, W, T}, eq::HyperbolicPDE{D, W, T}, ma
     buf = parent(bs.cfl)
     fill!(view(buf, 1:(nb * N)), T(Inf))
     nbr = pg.neighbor
-    cached_weights && prepare_geometry!(main_grad, pg)
+    if cached_weights
+        _exact_run(pg) && _mark_exact_buffers!(main_grad, false)
+        prepare_geometry!(main_grad, pg)
+    end
     sw = cached_weights ? _cfl_slot_weights(main_grad, pg) : nothing
     Y  = parent(bs.data)
     if sw === nothing

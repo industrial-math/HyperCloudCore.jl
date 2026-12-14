@@ -530,22 +530,25 @@ end
 # to the donor's data range for a bounded condition, then the wall operator of a mirror condition; the wall-point state
 # into `out_w` as well (`nothing`: not kept)
 @inline function _ghost_store!(out, out_w, i, U, Uw, wall::Bool, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq,
-                               ::Val{MIRROR}, ::Val{BOUNDED}) where {MIRROR, BOUNDED}
+                               ::Val{MIRROR}, ::Val{BOUNDED}, range = nothing) where {MIRROR, BOUNDED}
     @inbounds begin
         if wall
             if BOUNDED
-                U  = _ghost_clamp(U, j, buf, ranges, indices, isb)
-                Uw = _ghost_clamp(Uw, j, buf, ranges, indices, isb)
+                U  = _ghost_clamp(U, range, j, buf, ranges, indices, isb)
+                Uw = _ghost_clamp(Uw, range, j, buf, ranges, indices, isb)
             end
             _store_wall_state!(out_w, i, Uw)
             out[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm), Uw) : U
         else
-            BOUNDED && (U = _ghost_clamp(U, j, buf, ranges, indices, isb))
+            BOUNDED && (U = _ghost_clamp(U, range, j, buf, ranges, indices, isb))
             out[i] = MIRROR ? _apply_wall_op(op, eq, U, _ghost_wall_point(i, pos, normals, wdist, curvs, gm)) : U
         end
     end
     return nothing
 end
+# (the range of the data: taken here, or `(lo, hi)` taken in the pass of the fit, `_weighted_fit`: the same values)
+@inline _ghost_clamp(U, ::Nothing, j, buf, ranges, indices, isb) = _ghost_clamp(U, j, buf, ranges, indices, isb)
+@inline _ghost_clamp(U, (lo, hi)::Tuple, j, buf, ranges, indices, isb) = clamp.(U, lo, hi)
 @inline _store_wall_state!(::Nothing, i, Uw) = nothing
 @inline _store_wall_state!(out_w, i, Uw) = (@inbounds out_w[i] = Uw; nothing)
 
@@ -561,9 +564,8 @@ moment matrix factorised (`-1`: none, the donor's value is used), and the fit as
 value at the target is `Σ_t wt[t] U_t` and at the wall point `Σ_t wt_w[t] U_t` over the donor and its interior
 neighbours (`S = max_nb + 1` entries per particle, at `(i − 1) S`). Every block's fit is then a weighted sum instead of
 the moment sums, the weight function and the triangular solves anew; the standard condition computes the same weights
-and sums them at once (`_ghost_fit_body!`). `Growable` buffers of a storage array type (`_ghost_scratch(T, storage)`),
-on the block stepper; the donor and the degree are per particle and part of the memory budget, the weights are not
-(`S` entries per particle: they grow on demand).
+and sums them at once (`_ghost_fit_body!`). The block stepper holds these in `Growable` buffers on its storage.
+The memory budget includes one donor and degree per particle and both weight arrays.
 """
 struct GhostFitScratch{T, GI <: AbstractVector{Int}, GT <: AbstractVector{T}}
     donor::GI
@@ -604,12 +606,16 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
     list === nothing ? foreach_particle(_ghost_geometry_body!, backend, N, geom_args) :
                        foreach_listed(_ghost_geometry_body!, backend, list..., geom_args)
     foreach_block(_ghost_apply_body!, backend, N, blocks,
-        ((PerBlock(buf), PerBlock(out), out_w === nothing ? nothing : PerBlock(out_w)), gs,
+        ((PerBlock(buf), _per_block(out), out_w === nothing ? nothing : _per_block(out_w)), gs,
          c.positions, c.is_boundary, c.tags, c.normals,
          c.wall_distances, c.wall_curvatures,
          nb.ranges, nb.indices, wrap, gm, tag, op, PerBlockEq(eq), mirror, bounded); block_offset, list)   # (17 arguments)
     return nothing
 end
+
+# (an output given as the ghost rows of a block-major scratch, `PerBlockRows`, or a block-major array of all particles)
+_per_block(x::PerBlockRows) = x
+_per_block(x) = PerBlock(x)
 
 # Kernel bodies (see Backend.jl): the geometry of ghost `i` (its donor, the degree whose moment matrix factorises, the
 # fit's weights at the target and at the wall point), and the fit of one block from it
@@ -632,25 +638,46 @@ end
                                     wrap, gm, tag, op, eq, mirror::Val{MIRROR}, bounded::Val) where {MIRROR}
     @inbounds begin
         (isb[i] && (tag == 0 || tags[i] == tag)) || return nothing
-        j = gs.donor[i]
-        j == 0 && return nothing
         buf, out, out_w = bufs
+        j = gs.donor[i]
+        if j == 0
+            # The in-place fit leaves the ghost alone. An exchanged row must still contain initialized data.
+            _init_ghost_row!(out, out_w, i, buf)
+            return nothing
+        end
         S    = wrap[4]
         # (the wall-point state too: into its own scratch, the fit pass of a block wall, or for the operator applied here)
         wall = out_w !== nothing || (MIRROR && _uses_wall_state(op))
-        U, Uw = gs.degree[i] < 0 ? (buf[j], buf[j]) : _weighted_fit(gs.wt, gs.wt_w, (i - 1) * S, wall, j, buf, ranges[j], indices, isb)
-        _ghost_store!(out, out_w, i, U, Uw, wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror, bounded)
+        if gs.degree[i] < 0
+            _ghost_store!(out, out_w, i, buf[j], buf[j], wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror,
+                          bounded)
+        else
+            U, Uw, range = _weighted_fit(gs.wt, gs.wt_w, (i - 1) * S, wall, j, buf, ranges[j], indices, isb, bounded)
+            _ghost_store!(out, out_w, i, U, Uw, wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror,
+                          bounded, range)
+        end
     end
     return nothing
 end
 
+@inline _init_ghost_row!(out, out_w, i, buf) = nothing
+@inline function _init_ghost_row!(out::_RowsOf, out_w, i, buf)
+    U = @inbounds buf[i]
+    @inbounds out[i] = U
+    _store_wall_state!(out_w, i, U)
+    return nothing
+end
+
 # The fit of a block from the stored weights: the donor `j`, then its interior neighbours in slot order (the order of the
-# weights); the wall-point value with `wall` only
-@inline function _weighted_fit(wt, wt_w, off, wall::Bool, j, buf, rg, indices, isb)
+# weights); the wall-point value with `wall` only. A bounded condition (`Val(true)`) takes the range of the same data in the
+# same pass, `(lo, hi)` (`nothing` otherwise): the clamp of `_ghost_store!` read the stencil once more for each of the two
+# values (on the 3-D cube, 80 neighbours, the fit and the two clamps were three passes over the stencil per (ghost, block)).
+@inline function _weighted_fit(wt, wt_w, off, wall::Bool, j, buf, rg, indices, isb, ::Val{BOUNDED}) where {BOUNDED}
     @inbounds begin
         Uj = buf[j]
         U  = wt[off + 1] * Uj
         Uw = wall ? wt_w[off + 1] * Uj : U
+        lo, hi = Uj, Uj
         t = 1
         for k in rg
             m = indices[k]
@@ -659,8 +686,12 @@ end
             Um = buf[m]
             U  += wt[off + t] * Um
             wall && (Uw += wt_w[off + t] * Um)
+            if BOUNDED
+                lo = min.(lo, Um)
+                hi = max.(hi, Um)
+            end
         end
-        return U, Uw
+        return U, Uw, (BOUNDED ? (lo, hi) : nothing)
     end
 end
 

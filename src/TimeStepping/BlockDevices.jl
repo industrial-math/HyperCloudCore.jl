@@ -56,7 +56,9 @@ end
 _storage(pt::BlockPart) = typeof(parent(pt.bs.data)).name.wrapper
 function _part_scratch!(pt::BlockPart, ::Type{P}, n::Int) where {P}
     g = get!(pt.scratch, P) do
-        Growable{P}(_storage(pt))
+        scratch = Growable{P}(_storage(pt))
+        scratch.exact = _exact_run(pt.pg)
+        scratch
     end::Growable{P}
     ensure_capacity!(g, n)
     return g
@@ -234,21 +236,6 @@ end
     finalize_admissible(eq, sums[p]) || (triggered[p] = true)
     return nothing
 end
-# The gathered mirrored ghost rows of all blocks of a wall tag (`rows[(b − 1) ng + j]`: block `b` of the `j`-th ghost)
-# seen as the block-major scratch of the whole state (`x[(b − 1) N + g]`, `gmap[g] = j`); a bits kernel argument
-struct _GhostRows{A, M}
-    rows::A
-    gmap::M
-    N::Int
-    ng::Int
-end
-@inline function Base.getindex(x::_GhostRows, i::Int)
-    b = (i - 1) ÷ x.N + 1
-    g = (i - 1) % x.N + 1
-    return @inbounds x.rows[(b - 1) * x.ng + x.gmap[g]]
-end
-Base.eltype(::Type{_GhostRows{A, M}}) where {A, M} = eltype(A)
-Adapt.adapt_structure(to, x::_GhostRows) = _GhostRows(adapt(to, x.rows), adapt(to, x.gmap), x.N, x.ng)
 # (`off`: the place of the part's first block in the rows of all blocks)
 @inline function _gather_rows_body!(q, rows, S, ghost_idx, N, ng, off)
     b = (q - 1) ÷ ng + 1
@@ -275,7 +262,9 @@ function _ghost_list!(devs::BlockDevices, tag, N::Int)
         _activate(pt)
         AT = _storage(pt)
         E = eltype(parent(pt.ts.ghost_scratch))
-        pt.rows[tag] = (Growable{E}(AT), Growable(adapt(AT, list)), Growable(adapt(AT, gmap)), Growable{E}(AT))
+        rows = (Growable{E}(AT), Growable(adapt(AT, list)), Growable(adapt(AT, gmap)), Growable{E}(AT))
+        foreach(g -> g.exact = pt.ts.donors.exact, rows)     # (a run that cannot grow, `_exact_sizes!`)
+        pt.rows[tag] = rows
     end
     devs.ghosts[tag] = (list, v)
     return list
@@ -284,8 +273,10 @@ end
 # scratch `get(pt)`): every part gathers its blocks' rows into its own arrays (concurrently on several devices), then
 # copies the other parts' rows from theirs, device to device (`nb × ghosts` states per part and scratch; through host
 # buffers these were a download and `nb × ghosts` uploads per part, the largest host cost of a split step). Both
-# scratches of a wall go in the same two phases.
-function _gather_ghost_rows!(devs::BlockDevices, tag, N::Int, slots::Tuple)
+# scratches of a wall go in the same two phases. (A name of its own: a method of `_gather_ghost_rows!` with the slot
+# and the scratch as arguments was ambiguous with the one below for a single tag, an `Int`: every split step with a wall
+# that runs alone failed.)
+function _gather_rows_slots!(devs::BlockDevices, tag, N::Int, slots::Tuple)
     list = _ghost_list!(devs, tag, N)
     ng   = length(list)
     nb   = num_blocks(devs.pde)
@@ -325,7 +316,7 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 
 # The reduction of source `n` (explicit or implicit) at the stage array of index `i`: the partials over every part's
 # blocks, the sum, the parameters on every part
-function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff)
+function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::Int, t_i, dt_coeff, mask::Nothing = nothing)
     N  = first(parts).pg.meta.N
     P  = _contribution_type(block_partial, (_part_source(first(parts), which, n).term, eq), eq)
     _foreach_part(parts) do pt
@@ -347,8 +338,10 @@ end
 # A kinetic wall on a split state: the mirrored ghost rows of all blocks of the tag (or group of tags), gathered from
 # the parts and given to every part
 function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
-    rows = (1, pt -> parent(pt.ts.ghost_scratch))
-    _gather_ghost_rows!(devs, tag, N, wall_state ? (rows, (4, pt -> parent(pt.ts.ghost_scratch_w))) : (rows,))
+    # (the part's scratch holds the rows of its boundary particles, `_ghost_rows!`: read by the particle through the map)
+    scratch(pt, g) = ((gmap, ng) = _ghost_rows!(pt.ts, pt.pg); _GhostRows(parent(g), parent(gmap), N, ng))
+    rows = (1, pt -> scratch(pt, pt.ts.ghost_scratch))
+    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> scratch(pt, pt.ts.ghost_scratch_w))) : (rows,))
     return nothing
 end
 function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)

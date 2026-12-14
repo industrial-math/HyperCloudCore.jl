@@ -900,6 +900,7 @@ function _wall_applied!(w::WallFaces, key::UInt, N::Int)
     i = findfirst(==(key), host.keys)
     if i === nothing
         a = Growable(similar(parent(w.mu), 0))
+        a.exact = w.mu.exact                # (a run that cannot grow, `_exact_sizes!`: exact like the other buffers)
         push!(host.keys, key); push!(host.applied, a)
         i = length(host.keys)
     end
