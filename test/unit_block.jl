@@ -1067,6 +1067,10 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.3, dt)
         @test length(parent(ts.ghost_scratch)) == 4 * cld(r.particles * ng, pg.meta.N)
         @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
+        @test isempty(ts.ghost_geom.wt_w) && ts.ghost_geom.wt_w.fixed
+        pg.geometry.bc_map[1] = MirrorBC(WallProbe())
+        @test_throws CapacityError ts(eq_b, pg, bs, 0.3, dt)
+        @test isempty(ts.ghost_geom.wt_w)
         # a run that cannot grow (`_exact_sizes!`: a static grid without adaptivity): the state and the buffers of the
         # stepper and the scheme use exact capacities, including the scheme's first CFL calculation.
         pg = block_pg_1d(60, 2; bc = bcw())
@@ -1092,6 +1096,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
               est.slots * est.per_slot
         ng = count(view(pg.core.is_boundary, 1:pg.meta.N))
         @test length(parent(ts.ghost_scratch)) == 4 * ng && length(parent(bs.data)) == 4 * pg.meta.N
+        @test length(ts.ghost_geom.wt) == ng * (pg.meta.max_nb + 1)  # grouped walls
+        @test isempty(ts.ghost_geom.wt_w)
         @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
         # A fractional ghost share rounds to a whole row of each block when reserving just one more particle.
         n = pg.meta.N + 1
@@ -1099,12 +1105,15 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         limit = memory_estimate(pg, ts, bs, sc; particles = n, slots).bytes
         r = reserve!(pg, ts, bs, sc; limit, tolerance = 0)
         objs = (pg, ts, bs, sc)
-        buffers = [pg.neighbor.ranges, (_g(b) for o in objs for b in HyperCloudCore.particle_buffers(o, false))...,
-                   (_g(b) for o in objs for b in HyperCloudCore.slot_buffers(o))...,
-                   (g for o in objs for (g, _) in HyperCloudCore.fixed_buffers(o))...]
-        registered = sum(g -> sizeof(parent(g)), unique(objectid, buffers)) +
-                     sum(sizeof, Iterators.flatten(HyperCloudCore.fixed_arrays(o) for o in objs))
-        @test registered == r.bytes == limit && r.particles == n
+        function registered_bytes(objs, moving)
+            buffers = [first(objs).neighbor.ranges, (_g(b) for o in objs for b in HyperCloudCore.particle_buffers(o, moving))...,
+                       (_g(b) for o in objs for b in HyperCloudCore.slot_buffers(o))...,
+                       (g for o in objs for (g, _) in HyperCloudCore.fixed_buffers(o))...]
+            return sum(g -> sizeof(parent(g)), unique(objectid, buffers)) +
+                   sum(sizeof, Iterators.flatten(HyperCloudCore.fixed_arrays(o) for o in objs))
+        end
+        @test registered_bytes(objs, false) == r.bytes == limit && r.particles == n
+        @test memory_estimate(objs...; particles = r.particles, slots = r.slots).allocated == r.bytes
         # MOODu2 with a scheme without a gradient cache: the flag pass runs over all blocks at once, and so do its plateau
         # ranges (they were written into a buffer of one launch's blocks)
         pgu = block_pg_1d(60, 2)
@@ -1133,6 +1142,33 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         r0, grew = runc(0)
         r1, _ = runc(1)
         @test grew && r0 == r1
+
+        # A growing stencil within a reservation. The target fit runs on both tags and the wall-point
+        # fit runs only for WallSumOp. The linear compression increases the interior neighbour counts.
+        bcf = Dict{Int, AbstractBoundaryCondition}(1 => ExtrapolationBC(), 2 => MirrorBC(WallSumOp()))
+        pgf = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bcf),
+                          (2 / 60,), ExponentialWeightFunction(1.0, 2.5 * 2 / 60), 2;
+                          mover = PrescribedMover((x, t) -> SVector(-3.0 * x[1])))
+        bsf = BlockState(eq_b, pgf)
+        set_block_states!((x, b) -> State{2, Float64}(1 + 0.3 * sinpi(x[1] + 0.2b), 1.0), bsf, pgf)
+        scf = interp()
+        tsf = BlockTimeStepper(eq_b, scf, RK3_SSP_Tableau(Float64); full_search_per_stage = true)
+        objs = (pgf, tsf, bsf, scf)
+        nbf = pgf.meta.max_nb
+        spp = 3 * HyperCloudCore._slots_per_particle(pgf)
+        limit = memory_estimate(objs...; particles = pgf.meta.N + 12, slots = ceil(Int, (pgf.meta.N + 12) * spp)).bytes
+        r = reserve!(objs...; limit, tolerance = 0, slots_per_particle = spp)
+        advance!((t, d) -> tsf(eq_b, pgf, bsf, t, d), 0.08, 0.02)
+        @test pgf.meta.max_nb > nbf
+        @test memory_estimate(objs...; particles = r.particles, slots = r.slots).allocated == registered_bytes(objs, true) == r.bytes <= limit
+        for g in (tsf.ghost_geom.wt, tsf.ghost_geom.wt_w)
+            @test g.fixed
+            @test_throws CapacityError HyperCloudCore.ensure_capacity!(g, length(g) + 1)
+        end
+        # A later reservation for conditions that use only the target fit releases the old wall weights.
+        pgf.geometry.bc_map[2] = MirrorBC()
+        reserve!(objs...; limit, tolerance = 0, slots_per_particle = spp)
+        @test isempty(tsf.ghost_geom.wt_w) && tsf.ghost_geom.wt_w.fixed
     end
 
     @testset "One launch per pass over the (particle, block) pairs: launch counts, chunks, the package's conditions" begin
@@ -1386,6 +1422,22 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1; mood_substeps = false)])
         @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:2, u1), mkp(3:4, u1)])
         @test BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1)]) isa BlockDevices
+        validate = HyperCloudCore._validate_split_options
+        off = MOOD(NoStrategy(), NoMOOD(); diagnostics = true)
+        on = MOOD(EPD1(), MOODu1(1e-3); diagnostics = true)
+        @test isnothing(validate(off; wall_faces = false, moving_pieces = false, free_bodies = false))
+        off_parts = [mkp(1:2, off), mkp(3:4, off)]
+        @test all(pt -> isnothing(mood_diagnostics(pt.ts)), off_parts)
+        @test BlockDevices(eq2, off_parts) isa BlockDevices
+        @test_throws "wall faces (`wall_faces`, conservative walls) are not available" validate(off; wall_faces = true, moving_pieces = false, free_bodies = false)
+        @test_throws "the MOOD diagnostics are not available" validate(on; wall_faces = false, moving_pieces = false, free_bodies = false)
+        @test_throws "the MOOD diagnostics are not available" BlockDevices(eq2, [mkp(1:2, on), mkp(3:4, on)])
+
+        @test_throws "moving boundary pieces are not supported" validate(off; wall_faces = false, moving_pieces = true, free_bodies = false)
+        @test_throws "free bodies are not supported" validate(off; wall_faces = false, moving_pieces = false, free_bodies = true)
+        # Free bodies are also moving pieces. Preserve the existing error precedence.
+        @test_throws "moving boundary pieces are not supported" validate(off; wall_faces = false, moving_pieces = true, free_bodies = true)
+
         # reserved stage buffers (sized for one block) are refused when the block stepper is built
         inner_r = GeneralRKTimeStepper(BlockOf(eq2, 1), interp(2), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
         reserve!(grid(N, 2), inner_r; limit = 10^9)
@@ -1430,7 +1482,9 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         # the block pipeline's fit pass writes the wall-point states into the second scratch
         gs  = HyperCloudCore._ghost_scratch(Float64, Array)
         out = copy(pg.rhos); outw = copy(pg.rhos)
-        HyperCloudCore._launch_ghost_fit_blocks!(pg, pg.rhos, out, 2, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing), Val(true), Val(false), 1:1, gs; out_w = outw)
+        right_ghosts = findall(i -> pg.core.is_boundary[i] && pg.core.tags[i] == 2, 1:pg.meta.N)
+        HyperCloudCore._launch_ghost_fit_blocks!(pg, pg.rhos, out, 2, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing),
+                                                Val(true), Val(false), 1:1, gs; out_w = outw, list = (right_ghosts, length(right_ghosts)))
         for i in 1:pg.meta.N
             (pg.core.is_boundary[i] && pg.core.tags[i] == 2) || continue
             x_w = pg.core.positions[i][1] - pg.core.wall_distances[i] * pg.core.normals[i][1]
@@ -1455,6 +1509,9 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         e_w = memory_estimate(pgw, tsw, bsw, sc)
         @test length(parent(tsw.ghost_scratch_w)) >= 1                                 # made by the budget
         tsw(eq2, pgw, bsw, 0.0, 1e-8)
+        ng = pgw.meta.N_ghost
+        fit_entries = ng * (pgw.meta.max_nb + 1)
+        @test length(tsw.ghost_geom.wt) == length(tsw.ghost_geom.wt_w) == ceil(Int, fit_entries * HyperCloudCore.GROWTH_HEADROOM)
         # the reduction saw the wall-point sums (the parameters of the last stage, whose state is the initial field up to
         # O(dt)): for the linear fields, every ghost's parameter is the sum of the fields at the wall, Σ_b (2 + 0.5 x_w + 0.3 b)
         # at x_w = -1, and not the sum at its mirror point

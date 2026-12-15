@@ -7,13 +7,13 @@
 
 | `:name` | Scheme | Also reads |
 |:--|:--|:--|
-| `:MUSCL` | [`MUSCL`](@ref) | `context[:Flux]`, `context[:Limiter]`; allocates on [`storage_type`](@ref)`(context)` |
+| `:MUSCL` | [`MUSCL`](@ref) | `context[:Flux]`, `context[:Limiter]`, `:streamed` and `:moment_correction` (both default to `false`) |
 | `:Upwind` | [`UpwindDivergence`](@ref) | `context[:Flux]`; `:upwind_alg_nd` (`:Classic`, `:Tiwari` or `:Praveen`) |
 | `:Central` | [`CentralDivergence`](@ref) | |
 | `:WENO` | [`WENO`](@ref) | |
 
 All take the consistency order `:order` (required) and the divergence order `:MLS_order` (the `div_order`
-keyword, default 0: follow the particle's order).
+keyword, default 0: follow the particle's order). The MUSCL builder allocates on [`storage_type`](@ref)`(context)`.
 
 Add a scheme with a method `build_scheme(::Val{:my_scheme}, scheme_conf, context)` returning a
 [`DivergenceInterpolator`](@ref) (see [API Contracts](@ref)).

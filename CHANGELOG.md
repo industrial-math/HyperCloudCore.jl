@@ -10,14 +10,21 @@ changelog.
 
 ## [Unreleased]
 
+### Changed
+
+- Block ghost fits reuse weight rows across fitted tags and wall groups. Only operators that read the wall-point
+  fit reserve its weights. On a static Float64 BGK box with 429 particles, mixed fitted boundaries and diffuse
+  walls, target weights fell from 126,984 to 20,128 bytes and wall-point weights from 126,984 to 18,352 bytes
+  (215,488 bytes saved). A reservation freezes unused fit weights at zero capacity. Reserve again
+  before stepping with a boundary operator that needs more fit scratch.
+- The stepper constructors and the stage driver use `abs(a[i, i]) > T(1e-14)` to identify implicit solves.
+  Implicit block sources require at least one such stage. Default tableau coefficients and the standard
+  stepper's warnings are unchanged.
+
 ## [0.11.0] - 2026-12-14
 
 ### Changed
 
-- A stage can skip an unread right-hand side. With ARS222 this can omit the last explicit flux pass and the explicit
-  evaluation of the first implicit RHS. The explicit path keeps the scheme's pre-pass, the block frame velocities on
-  moving grids and the reductions of explicit block sources. A skipped final implicit stage still reduces its block
-  sources so callers can read their final parameters. Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
 - The initial cloud next to a moving piece or free body is settled by the sweep's rules: the grid constructor applies
   the sweep's removal, insertion and static-ghost tests at `t = 0`, so a sweep at zero velocity changes nothing. A
   jittered cloud left lattice points next to a piece empty, which the first sweep of a body at rest inserted (1–8
@@ -27,7 +34,8 @@ changelog.
   and one source evaluation per step less). A skipped evaluation omits only the launches whose sole output is that
   right-hand side; the rest of the pass runs as in the full evaluation, in both pipelines and at the first stage too
   (the scheme's pre-pass with its order caps and limited gradients, the frame velocities of a moving grid, the
-  reductions of explicit sources). Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
+  reductions of explicit sources). A skipped final implicit stage still reduces its block sources so callers can
+  read their final parameters. Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
   without an opt-in run in full. Tests comparing the skip to full evaluations found bitwise identical orders, MOOD
   flags, counters and diagnostics, cached gradients, adaptivity decisions and results for built-in MUSCL with every
   built-in tableau in both pipelines, on static and moving grids, with and without MOOD. The

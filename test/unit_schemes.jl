@@ -298,26 +298,70 @@ end
 end
 
 @testset "IMEX tableaus: observed order through the stepper" begin
-    # Advection (explicit) coupled with a decay (implicit) on a fixed periodic lattice: the error against a fine-Δt
-    # run of the same spatial scheme is the temporal error. All four tableaus have three stages, so they share the
-    # stepper type of the test above (one compilation). The old two-stage ARS222 and the inconsistent PRSSP3 had
-    # EOC 1.05 / 1.07 here. The decay rate varies in space: with a constant rate the two operators commute and only
-    # the sum b̃·c + b·c̃ of the coupling conditions enters (a pair with b̃·c = 0.7, b·c̃ = 0.3 passed at EOC 2.02;
-    # with κ = 0.8 it gives 1.07).
-    eq  = make_advection_1d()
-    src = DecaySource(3.0, 0.8)
-    function imex_run(bt, n; tend = 0.4)
-        pg = set_ic!(make_pg_1d(20), x -> sin(π * x))
-        ts = GeneralRKTimeStepper(eq, MUSCL(Float64, 1, 1, 2, NoLimiter(), RusanovFlux()), MOOD(), (), (src,), bt)
+    # The decay rate varies in space so that advection and decay do not commute. Error against the same
+    # spatial scheme with a small time step measures temporal accuracy, including the coupling conditions.
+    function imex_run(bt, n, eq, src, initial_state, tend)
+        pg = set_ic!(make_pg_1d(20), initial_state)
+        ts = GeneralRKTimeStepper(eq, MUSCL(Float64, 1, 1, 2, NoLimiter(), RusanovFlux()), MOOD(), (src,), bt)
         dt = tend / n
         for k in 0:(n - 1); ts(eq, pg, k * dt, dt); end
         return [pg.rhos[i][1] for i in interior_indices(pg)]
     end
-    for (make, order) in ((IMEX_ARS222_Tableau, 2), (IMEX_ARS233_Tableau, 3), (IMEX_PRSSP3_Tableau, 2), (IMEX_SSP2332_Tableau, 2))
-        bt  = make(Float64)
-        ref = imex_run(bt, 640)
-        e1, e2 = maximum(abs, imex_run(bt, 20) - ref), maximum(abs, imex_run(bt, 40) - ref)
-        @test log2(e1 / e2) > order - 0.2
+    eq = make_advection_1d()
+    src = DecaySource(3.0, 0.8)
+    for (make, order) in ((IMEX_Euler_Tableau, 1), (IMEX_ARS222_Tableau, 2), (IMEX_ARS233_Tableau, 3),
+                          (IMEX_PRSSP3_Tableau, 2), (IMEX_SSP2332_Tableau, 2))
+        bt = make(Float64)
+        smooth(n, tab = bt) = imex_run(tab, n, eq, src, sinpi, 0.4)
+        ref = smooth(1280)
+        coarse, fine = smooth(20), smooth(40)
+        e20, e40 = maximum(abs, coarse - ref), maximum(abs, fine - ref)
+        @test log2(e20 / e40) > order - 0.2
+
+        make in (IMEX_Euler_Tableau, IMEX_ARS222_Tableau, IMEX_ARS233_Tableau) || continue
+        perturbed = IMEXButcherTableau(bt.a + 1e-12 * I, bt.a_t, bt.c, bt.c_t, bt.b, bt.b_t)
+        @test maximum(abs, coarse - smooth(20, perturbed)) < 1e-12
+
+        # With no transport and spatially constant decay the exact solution is exp(-200t).
+        stationary = make_advection_1d(0.0)
+        stiff(n, tab = bt) = imex_run(tab, n, stationary, DecaySource(200.0), _ -> 1.0, 0.025)
+        coarse, fine = stiff(20), stiff(40)
+        exact = exp(-5.0)
+        e20, e40 = maximum(abs, coarse .- exact), maximum(abs, fine .- exact)
+        @test log2(e20 / e40) > order - 0.2
+        @test maximum(abs, coarse - stiff(20, perturbed)) < 1e-12
+    end
+end
+
+@testset "Implicit solve threshold for custom tableaus" begin
+    # Deliberately distinguish the two source paths in the stage state.
+    struct ImplicitSolveProbe <: AbstractImplicitSourceTerm end
+    HyperCloudCore.evaluate_source(::ImplicitSolveProbe, U, i::Int, pg, t::Real) = zero(U)
+    HyperCloudCore.implicit_solve(::ImplicitSolveProbe, U, coeff::Real, i::Int, pg, t::Real) = U .+ one(coeff)
+
+    for T in (Float32, Float64), (diag, solves) in ((0, false), (1e-20, false), (1e-15, false),
+                                                    (1e-14, false), (2e-14, true), (1e-10, true))
+        eq = LinearAdvection(((zero(T),),), T)
+        pg = make_pg_1d(10; T)
+        fill!(pg.rhos, State{1, T}(one(T)))
+        interp = MUSCL(T, 1, 1, 2, NoLimiter(), RusanovFlux())
+        bt = IMEXButcherTableau(fill(T(diag), 1, 1), zeros(T, 1, 1), zeros(T, 1), zeros(T, 1), ones(T, 1), zeros(T, 1))
+        make_stepper() = GeneralRKTimeStepper(eq, interp, MOOD(), (ImplicitSolveProbe(),), bt)
+        ts = if iszero(diag)
+            @test_logs (:warn, r"zero diagonal") make_stepper()
+        else
+            @test_logs make_stepper()
+        end
+        @test ts.tableau.a[1, 1] === T(diag)
+        @test HyperCloudCore._solves_implicit(ts.tableau, 1) == solves
+        if solves
+            @test HyperCloudCore._implicit_sources_tableau(bt, true, :block) === bt
+        else
+            @test_throws ArgumentError HyperCloudCore._implicit_sources_tableau(bt, true, :block)
+        end
+        ts(eq, pg, zero(T), one(T))
+        expected = State{1, T}(solves ? T(2) : one(T))
+        @test all(i -> ts.Y_stages[1][i] == expected, 1:pg.meta.N)
     end
 end
 

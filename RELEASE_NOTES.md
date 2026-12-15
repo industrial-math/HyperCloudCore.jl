@@ -5,6 +5,12 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
+## Unreleased
+
+- Block ghost fits use smaller weight buffers. Static wall runs can fit more particles under the same byte limit.
+  Reserve again before stepping with a boundary operator that needs more fit scratch.
+- Custom tableaus for implicit block sources now need at least one stage with `abs(a[i, i]) > T(1e-14)`.
+
 ## 0.11.0 (2026-12-14)
 
 **Check before upgrading**

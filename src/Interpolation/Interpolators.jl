@@ -183,15 +183,14 @@ function _generate_exponents(D::Int, max_order::Int)
             end
         end
         
-        # FIX: Using `reverse(x)` ensures (1, 0) comes before (0, 1).
-        # This guarantees that index 1 is X, index 2 is Y, index 3 is Z
+        # List pure powers first, in axis order. The gradient and curvature readers rely on that order.
         sort!(current_order_tuples, by = x -> (-maximum(x), reverse(x)))
         append!(res, current_order_tuples)
     end
     return res
 end
 
-# 3. Dynamic B_LEN Resolver
+# Length of the generated basis, carried in the type.
 @generated function basis_length(::Val{D}, ::Val{IO}) where {D, IO}
     len = length(_generate_exponents(D, IO))
     return :(Val($len))

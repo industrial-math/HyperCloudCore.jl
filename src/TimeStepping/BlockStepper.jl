@@ -712,12 +712,12 @@ never filled a GPU and paid the launch latency `nb` times per pass.
 split over devices, see [`BlockDevices`](@ref): such a stepper steps through the devices object only).
 
 `sources` are [`BlockSourceTerm`](@ref)s. Explicit ones enter the right-hand side of every stage after a
-reduction over the blocks at the stage state; implicit ones are solved at the stages with an implicit diagonal
-(`a_ii ≠ 0`: the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
+reduction over the blocks at the stage state; implicit ones are solved at stages with
+`abs(a_ii) > T(1e-14)` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
 `K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
-evaluated explicitly at the others; they need an IMEX tableau. The explicit part of the tableau may be
-any explicit RK method. (A tableau without an implicit diagonal is refused with implicit sources, where the standard
-stepper applies its point sources explicitly with a warning; `_implicit_sources_tableau` holds the rule of both.)
+evaluated explicitly at the others. Implicit block sources require an IMEX tableau with at least one solve stage.
+The explicit part of the tableau may be any explicit RK method. The standard stepper can evaluate its point
+sources explicitly in every stage and warns for an exactly zero diagonal.
 
 `mood` works as in the standard stepper (the stage-wise fixed point, the Euler substeps of SSP tableaus, the
 forcing halos), with the particle's order shared by all its blocks: the criterion (`MOODu1`, `MOODu2`, `OnlyMOOD`,
@@ -766,6 +766,7 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     ghost_list_host::_GhostListHost
     ghost_map::GI                   # the row of every boundary particle in the ghost scratch (`_ghost_rows!`, per particle)
     ghost_rows::Base.RefValue{NTuple{4, Int}}   # (geometry version, N, ghost count, fit stencil `max_nb + 1`) the map was made for
+    ghost_fit_rows::Base.RefValue{Tuple{Int, Int}}   # largest target and wall-point fit launches for the memory budget
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
     kernel_pde::KEQ                 # the equation as its kernels get it (`kernel_tables`: its tables on the stepper's storage)
 end
@@ -815,7 +816,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi),
                             typeof(gg), typeof(gf), typeof(bt), typeof(keq)}(
         eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, blocks,
-        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), bt, keq)
+        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), Ref((-1, -1)), bt, keq)
 end
 
 # The equation the kernels of the stepper get: the form with its tables on the stepper's storage (`kernel_tables`, built
@@ -867,7 +868,7 @@ _launch_width(ts::BlockTimeStepper, nb::Int) = ts.blocks_per_launch == 0 ? nb : 
 # The chunks of blocks those passes run over
 _launch_chunks(ts::BlockTimeStepper, nb::Int) = (nc = _launch_width(ts, nb); (b0:min(b0 + nc - 1, nb) for b0 in 1:nc:nb))
 # The ghosts of boundary tag `tag` as a list of particle indices on the stepper's storage, `(indices, n)`: the passes of
-# the ghost fits and the walls run over them only (`foreach_listed`, `foreach_block(…; list)`). A launch over all
+# the ghost fits and the walls run over these indices. The fit also uses the list position as its scratch row. A launch over all
 # particles left most work-items idle, and a warp with one ghost of the tag cost as much as a full one: on the 2-D orifice
 # (four wall tags, a quarter of the particles ghosts) the wall passes took a third of the step on a V100. The list is
 # rebuilt from host copies of the flags and tags when the geometry changes (`geometry_version`: a neighbour search, the

@@ -103,6 +103,19 @@ struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     host::Dict{Any, Any}            # host exchange buffers: a partial type → (recv, acc); `(:max, T)` → those of `_exchange_max!`
     ghosts::Dict{Any, Any}          # per wall tag (or group of tags): (the ghost indices, the geometry version they belong to)
 end
+# A caller with the geometry, MOOD settings and flux selection can validate these options before
+# building the parts or fitting their initial states. A diagnostics flag with MOOD off creates no recorder.
+function _validate_split_options(mood::MOOD; wall_faces::Bool, moving_pieces::Bool, free_bodies::Bool)
+    # The wall face closure on a part would see only that part's blocks.
+    wall_faces &&
+        throw(ArgumentError("BlockDevices: wall faces (`wall_faces`, conservative walls) are not available on a split state"))
+    moving_pieces && throw(ArgumentError("BlockDevices: moving boundary pieces are not supported on a split state"))
+    # The load on a body needs a reduction over all blocks.
+    free_bodies && throw(ArgumentError("BlockDevices: free bodies are not supported on a split state"))
+    _records_mood_diagnostics(mood) &&
+        throw(ArgumentError("BlockDevices: the MOOD diagnostics are not available on a split state (build the steppers without `diagnostics`)"))
+    return nothing
+end
 function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart}
     isempty(parts) && throw(ArgumentError("BlockDevices: no parts"))
     nb = num_blocks(eq)
@@ -127,14 +140,9 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         (typeof(pt.ts.stages.mood) == typeof(p1.ts.stages.mood) && pt.ts.stages.mood == p1.ts.stages.mood &&
          _checks_substeps(pt.ts.stages) == _checks_substeps(p1.ts.stages)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the MOOD settings (criterion, strategy, `mood_substeps`)"))
-        # (the wall faces' closure sums over the blocks of one state: on a part it saw its own blocks as all of them)
-        _scheme_flux(pt.ts.stages.divergence_interpolator) isa WallFaces &&
-            throw(ArgumentError("BlockDevices: wall faces (`wall_faces`, conservative walls) are not available on a split state"))
-        has_moving_pieces(pt.pg.geometry) && throw(ArgumentError("BlockDevices: moving boundary pieces are not supported on a split state"))
-        # (the load of the gas on a body reduces over all blocks before the step: the split step left the bodies at rest)
-        has_free_bodies(pt.pg.geometry) && throw(ArgumentError("BlockDevices: free bodies are not supported on a split state"))
-        mood_diagnostics(pt.ts) === nothing ||
-            throw(ArgumentError("BlockDevices: the MOOD diagnostics are not available on a split state (build the steppers without `diagnostics`)"))
+        _validate_split_options(pt.ts.stages.mood;
+                                wall_faces = _scheme_flux(pt.ts.stages.divergence_interpolator) isa WallFaces,
+                                moving_pieces = has_moving_pieces(pt.pg.geometry), free_bodies = has_free_bodies(pt.pg.geometry))
     end
     # every part owns its cloud and its sources' parameters: on a shared grid every part's drop pass lowered the orders
     # once more (MOOD silently wrong), shared parameter arrays race between the concurrent parts

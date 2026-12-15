@@ -19,7 +19,7 @@ For a stencil whose fit (of degree up to `order`) has the first derivatives $\pa
 IS = \sum_{d=1}^{D} \big(\partial_d u\big)^2 \Delta x^2 ,
 ```
 
-with $\Delta x = \min_d \Delta x_d$. Only the first derivatives enter: the fit's higher-degree coefficients are computed (they make the first derivatives more accurate) but not used in $IS$, so a smooth extremum and a kink with the same gradient magnitude get the same weights. (The code contains a $\Delta x^4$ weight for higher-order coefficients, but the indicator loop only sees the $D$ first derivatives, so that branch is never taken.) The weights are
+with $\Delta x = \min_d \Delta x_d$. Only the first derivatives enter: the fit's higher-degree coefficients are computed (they make the first derivatives more accurate) but not used in $IS$, so a smooth extremum and a kink with the same gradient magnitude get the same weights. The weights are
 
 ```math
 \beta = \frac{1/2}{(IS + \epsilon)^2}, \qquad

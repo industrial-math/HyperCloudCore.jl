@@ -296,6 +296,13 @@ end
 @inline _full_basis(::Val{0}, d::Space{D, T}) where {D, T} = SVector{1, T}(one(T))
 @inline _full_basis(::Val{P}, d::Space{D, T}) where {P, D, T} = vcat(SVector{1, T}(one(T)), build_basis(Val(P), d))
 
+# Both MLS volume paths use the same midpoint quadrature lattice.
+function _volume_quadrature(geom::GeometricDomain{GEO, D}, target_spacing) where {GEO, D}
+    nq = ntuple(d -> max(1, round(Int, (geom.maxs[d] - geom.mins[d]) / target_spacing)), Val(D))
+    h  = ntuple(d -> (geom.maxs[d] - geom.mins[d]) / nq[d], Val(D))
+    return nq, h, prod(h)
+end
+
 function update_volumes!(pg::ParticleGrid{D, M, T}, est::MLSVolumes{P}) where {D, M, T, P}
     N    = pg.meta.N
     N == 0 && return nothing
@@ -306,11 +313,7 @@ function update_volumes!(pg::ParticleGrid{D, M, T}, est::MLSVolumes{P}) where {D
     wf   = pg.neighbor.weight_func
     R_sq = pg.meta.R^2
     invL = one(T) / minimum(pg.meta.dx)
-    hq   = minimum(pg.meta.dx) / est.samples_per_dx
-
-    nq = ntuple(d -> max(1, round(Int, (geom.maxs[d] - geom.mins[d]) / hq)), Val(D))
-    h  = ntuple(d -> (geom.maxs[d] - geom.mins[d]) / nq[d], Val(D))
-    ω  = prod(h)
+    nq, h, ω = _volume_quadrature(geom, minimum(pg.meta.dx) / est.samples_per_dx)
 
     B_full = (P == 0 ? 0 : typeof(basis_length(Val(D), Val(P))).parameters[1]) + 1
     idx  = Int[]
@@ -352,10 +355,7 @@ function _local_volumes(pg::ParticleGrid{D, M, T}, est::MLSVolumes{P}, ids::Abst
     R    = pg.meta.R
     R_sq = R^2
     invL = one(T) / minimum(pg.meta.dx)
-    hq   = minimum(pg.meta.dx) / est.samples_per_dx
-    nq   = ntuple(d -> max(1, round(Int, (geom.maxs[d] - geom.mins[d]) / hq)), Val(D))
-    h    = ntuple(d -> (geom.maxs[d] - geom.mins[d]) / nq[d], Val(D))
-    ω    = prod(h)
+    nq, h, ω = _volume_quadrature(geom, minimum(pg.meta.dx) / est.samples_per_dx)
     is_per = pg.domain.is_periodic
     B_full = (P == 0 ? 0 : typeof(basis_length(Val(D), Val(P))).parameters[1]) + 1
     idx, dvec = Int[], Space{D, T}[]

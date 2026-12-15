@@ -21,7 +21,8 @@ pg = ParticleGrid(geom, nominal_dx, weight_func, M;
 | `mover::GridMover` | Grid velocity model; `NoGridMover()` keeps the particles fixed (see [Moving Grids (ALE)](@ref)). |
 | `volume_estimator::VolumeEstimator` | How `pg.core.volumes` is computed; `ShepardVolumes()` by default (see [Particle Volumes and Adaptivity](@ref)). |
 
-The constructor generates the point cloud, reorders the particles along a space-filling curve (this needs only the positions and the canvas box), runs the neighbour search once on the reordered cloud, and computes the particle volumes.
+The constructor generates the point cloud, reorders the particles and searches for neighbours before estimating volumes.
+For moving pieces it settles the initial cloud and searches again if the particle set changed (see [Moving Boundaries](@ref)).
 
 ## Internal structure
 
@@ -29,16 +30,18 @@ The constructor generates the point cloud, reorders the particles along a space-
 |---|---|---|
 | `pg.meta` | `GridMetadata` | `N`, `N_interior`, `N_ghost`, cutoff `R`, `dx`, largest neighbourhood `max_nb` |
 | `pg.core` | `ParticleGridCore` | `positions`, `is_boundary`, `tags`, `volumes` (partition-of-unity weights, see [Particle Volumes and Adaptivity](@ref)), `particle_orders`, `normals`, `wall_distances` and `wall_curvatures` (wall geometry from the domain's shape, see [Geometric Domains](@ref)) |
-| `pg.neighbor` | `NeighborData` | Weight function and CSR-style lists: `ranges[i]` indexes `indices`, `weights`, `distances` |
+| `pg.neighbor` | `NeighborData` | Weight function and CSR-style lists on the host and slot-major lists on devices: `ranges[i]` indexes `indices`, `weights`, `distances` |
 | `pg.bins` | `GlobalBins` | Coarse spatial hash (bin size ≥ `R`) and the cell list of the search (a counting sort: the particles sorted by bin, with the start and count of every bin) |
 | `pg.reorder` | `ReorderData` | Permutation buffers for the Morton reordering |
 | `pg.shared` | `SharedBuffers` | Scratch vectors for grid-level routines (BCs, neighbour search, CFL) |
 | `pg.mover` | `GridMover` | Grid velocity model |
-| `pg.rhos` | `Vector{State{M,T}}` | The solution |
+| `pg.rhos` | `Growable{State{M,T}}` | The solution |
 
 `particle_orders` is the only solver-related field on the core. Every spatial scheme reads it, and the time stepper's MOOD loop writes it. All other MOOD state (trigger flags, recompute masks, order snapshots) lives in the time stepper's `MOODWork`.
 
-The buffers grow by a factor 1.25 when more capacity is needed (`ensure_capacity!`) and never shrink. Only the first `pg.meta.N` entries of the particle arrays, and the first `last(pg.neighbor.ranges[N])` entries of the neighbour arrays, are meaningful.
+The growable buffers usually allocate 25% headroom when they need more capacity. Only the first
+`pg.meta.N` entries of the particle arrays are active. Read each particle's neighbour slots through
+`pg.neighbor.ranges[i]`. A call to [`reserve!`](@ref) sizes the registered buffers to a fixed budget.
 
 ## Neighbour search
 

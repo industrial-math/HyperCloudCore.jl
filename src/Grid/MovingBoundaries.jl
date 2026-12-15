@@ -158,8 +158,8 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
         Vn = V[j] + δV[j]
         Vn > T(1e-12) * V[j] && (V[j] = Vn; continue)
         V[j] > zero(T) && push!(emptied, j)          # its whole share is covered: it is removed below and hands out
-        V[j] = zero(T)                               # nothing (keeping the old volume put region that no longer exists
-    end                                              # back onto its neighbours)
+        V[j] = zero(T)                               # nothing. Keeping the old volume would restore covered region.
+    end
     return emptied
 end
 
@@ -217,7 +217,7 @@ way); `mass_residual` is that of `pg.rhos`.
 Requires valid neighbour lists. Returns the counts and the content change of the call; `(0, 0, 0)` on a domain
 without moving pieces.
 """
-function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::Int;
+function sweep_boundaries!(pg::ParticleGrid{D, M, T}, _, t_new, max_order::Int;
                            clearance::Real = 0.25, min_gap::Real = 0.5, samples_per_dx::Int = 2, states = ()) where {D, M, T}
     clearance >= 0 || throw(ArgumentError("sweep_boundaries!: clearance must be ≥ 0 (in spacings), got $clearance"))
     min_gap > 0 || throw(ArgumentError("sweep_boundaries!: min_gap must be > 0 (in spacings), got $min_gap"))
@@ -249,7 +249,7 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     boxes = map(geom.pieces) do piece
         lo0, hi0 = bounding_box(at_time(piece, t_old))      # unbounded pieces (a piston's half space): the canvas
         lo1, hi1 = bounding_box(at_time(piece, t))
-        (max.(min.(lo0, lo1) .- (R + 2dx), cd.canvas_mins), min.(max.(hi0, hi1) .+ (R + 2dx), cd.canvas_maxs))
+        _clip_sweep_box(cd, min.(lo0, lo1), max.(hi0, hi1), R + 2dx)
     end
     inbox(x) = any(b -> all(b[1] .<= x .<= b[2]), boxes)
     _check_periodic_pieces(hg, geom, t)
@@ -318,6 +318,9 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     return (inserted = n_inserted, removed = n_removed, mass_residual = interior_mass(pg) - mass0)
 end
 
+# The region searched for covered or uncovered points ends at the canvas.
+_clip_sweep_box(cd, lo, hi, reach) = (max.(lo .- reach, cd.canvas_mins), min.(hi .+ reach, cd.canvas_maxs))
+
 # The initial cloud by the sweep's own rules. `get_points` lays the lattice out next to the moving pieces (points within
 # half a spacing of a piece become its ghosts); what the jitter or a corner leaves that the sweep would change is
 # settled here, at grid construction, with the sweep's own tests (`_covered_particles`, `_uncovered_points`,
@@ -337,7 +340,7 @@ function _settle_initial_cloud!(pg::ParticleGrid{D, M, T}; clearance::Real = 0.2
     posed   = map(pc -> at_time(pc, t), geom.pieces)
     boxes   = map(posed) do pc
         lo, hi = bounding_box(pc)
-        (max.(lo .- (R + 2dx), cd.canvas_mins), min.(hi .+ (R + 2dx), cd.canvas_maxs))
+        _clip_sweep_box(cd, lo, hi, R + 2dx)
     end
     inbox(x) = any(b -> all(b[1] .<= x .<= b[2]), boxes)
     sts = _state_list(pg, ())
