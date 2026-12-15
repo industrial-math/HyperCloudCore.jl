@@ -1408,7 +1408,7 @@ function _part_predictor!(pt::_ChunkE2Part, i::Int, dt, mask = nothing)
     return nothing
 end
 
-function _parts_explicit!(ex::_NoExchange, parts::Tuple{_ChunkE2Part}, sb::_Stages, eq, i::Int, t_i, full::Bool, dt)
+function _parts_explicit!(ex, parts::Tuple{_ChunkE2Part}, sb::_Stages, eq, i::Int, t_i, full::Bool, dt)
     pt = only(parts)
     N, nb = pt.pg.meta.N, _num_local(pt.ts)
     i == 2 && return _launch_flux!(pt.ts, eq, pt.pg, i, t_i, full, N, nb, pt, dt)

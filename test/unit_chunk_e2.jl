@@ -167,6 +167,31 @@ end
             @test length(b.ts.stages.K_E_stages[2]) == length(a.ts.stages.K_E_stages[2])
         end
 
+        @testset "Exact reservation on one BlockDevices part" begin
+            function one_device(chunk)
+                C._CHUNK_E2[] = chunk
+                bc = Dict{Int, AbstractBoundaryCondition}(tag => MirrorBC(ReflectOp()) for tag in 1:2)
+                grid = block_pg_1d(16, 2; bc)
+                C._exact_sizes!(grid)
+                r = chunk_e2_fixture(Float64, Val(1), 3; grid)
+                activations = Ref(0)
+                devs = BlockDevices(r.eq, [BlockPart(r.pg, r.ts, r.bs; activate = () -> (activations[] += 1))])
+                objs = (r.pg, r.ts, r.bs, r.scheme)
+                est = memory_estimate(objs...)
+                res = reserve!(objs...; limit = est.allocated, tolerance = 0)
+                @test res.particles == r.pg.meta.N && res.bytes == est.allocated
+                devs(0.0, 0.002)
+                @test activations[] > 0
+                @test !isempty(devs.host) && !isempty(devs.ghosts)
+                @test length(r.ts.stages.K_E_stages[2]) == (chunk ? 3 : 4) * res.particles
+                return chunk_e2_snapshot(r), res
+            end
+            expected, full = one_device(false)
+            actual, compact = one_device(true)
+            @test actual == expected
+            @test full.bytes - compact.bytes == full.particles * sizeof(State{2, Float64})
+        end
+
         @testset "KA CPU, common and rare paths, short tail" begin
             set_backend!(KABackend(C.KA.CPU()))
             _, b = check_chunk_e2(Float64, Val(1), 3; rare = true)
