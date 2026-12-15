@@ -1451,11 +1451,11 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         function check_wall_path(op, backend)
             speeds = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
             eq = DiscreteTransport(Val(2), speeds)
-            sc = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
             field(x, b) = State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b)
             function part(r; activate = nothing)
                 bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(op; bounded = false), 2 => OutflowBC())
                 pg = block_pg_1d(40, 2; bc)
+                sc = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
                 ts = BlockTimeStepper(eq, sc, RK2_SSP_Tableau(Float64); blocks = r)
                 bs = BlockState(eq, pg; blocks = r)
                 set_block_states!(field, bs, pg)
@@ -1473,6 +1473,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
                 continued = checkpoint_state(ref.pg, ref.bs)
                 for P in 1:4
                     d = devices(P)
+                    @test allunique(pt -> pt.ts.stages.divergence_interpolator, d.parts)
                     d(0.0, dt)
                     @test isequal(host_state(d), ck.blocks)
                     if P > 1
@@ -1561,7 +1562,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         pgw = block_pg_1d(60, 2; bc = bcw())
         bsw = BlockState(eq2, pgw)
         set_block_states!((x, b) -> State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b), bsw, pgw)
-        sc  = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+        scheme() = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+        sc  = scheme()
         tsw = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
         e_w = memory_estimate(pgw, tsw, bsw, sc)
         @test length(parent(tsw.ghost_scratch_w)) >= 1                                 # made by the budget
@@ -1580,19 +1582,18 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             @test abs(prm[i] - (8 + 0.5 * 4 * x_m + 0.3 * 10)) > 1e-3
         end
         @test all(i -> all(isfinite, block_view(bsw, 1)[i]), 1:pgw.meta.N)
-        # split over host parts: the wall-point rows are gathered like the mirrored ones, every part's reduction is the
-        # single stepper's bit for bit
+        # Split over host parts: gathering the wall-point and mirrored rows gives the single stepper's reduction bit for bit.
         field2(x, b) = State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b)
         parts = map([1:1, 2:3, 4:4]) do r
             pgp = block_pg_1d(60, 2; bc = bcw())
-            tsp = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64); blocks = r)
+            tsp = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64); blocks = r)
             bsp = BlockState(eq2, pgp; blocks = r)
             set_block_states!(field2, bsp, pgp)
             BlockPart(pgp, tsp, bsp)
         end
         devs = BlockDevices(eq2, parts)
         pg1 = block_pg_1d(60, 2; bc = bcw())
-        ts1 = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        ts1 = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64))
         bs1 = BlockState(eq2, pg1)
         set_block_states!(field2, bs1, pg1)
         for k in 0:4
@@ -1607,16 +1608,16 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         # hooks the operator itself
         bch() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumHost(); bounded = false), 2 => MirrorBC(WallSumHost(); bounded = false))
         pgh = block_pg_1d(60, 2; bc = bch())
-        tsh = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        tsh = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64))
         bsh = BlockState(eq2, pgh)
         set_block_states!(field2, bsh, pgh)
         pg2 = block_pg_1d(60, 2; bc = bcw())
-        ts2 = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        ts2 = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64))
         bs2 = BlockState(eq2, pg2)
         set_block_states!(field2, bs2, pg2)
         partsh = map([1:1, 2:3, 4:4]) do r
             pgp = block_pg_1d(60, 2; bc = bch())
-            tsp = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64); blocks = r)
+            tsp = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64); blocks = r)
             bsp = BlockState(eq2, pgp; blocks = r)
             set_block_states!(field2, bsp, pgp)
             BlockPart(pgp, tsp, bsp)
