@@ -883,6 +883,9 @@ end
 _e2_width(::Nothing, nb) = nb
 _e2_width(plan::_ChunkE2Plan, nb) = plan.width
 
+# Exact sizing is the caller's signal that the grid is static and particle adaptivity is off.
+_storage_plan(ts::BlockTimeStepper, pg::ParticleGrid) = _exact_run(pg) ? _storage_plan(ts, _is_moving(pg)) : nothing
+
 function _storage_plan(ts::BlockTimeStepper{D, W, T}, moving::Bool) where {D, W, T}
     _CHUNK_E2[] && _STAGE_SKIP[] && !moving || return nothing
     nb = length(ts.blocks)
@@ -1034,7 +1037,7 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
         _with_block_vectors(v -> _sync_boundaries!(pg, T(time), max_order; states = v), bs, pg)
     # the step of the one part that holds the whole state, without exchanges (with free bodies: their step from the load
     # at its start, the moments of every particle over its blocks)
-    parts = (_OnePart(pg, ts, bs, _storage_plan(ts, _is_moving(pg))),)
+    parts = (_OnePart(pg, ts, bs, _storage_plan(ts, pg)),)
     if has_free_bodies(pg.geometry)
         _step_parts!(_NoExchange(), parts, eq, time, dt,
                      (out, Y) -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, _keq(ts, eq), pg.meta.N, nb)))

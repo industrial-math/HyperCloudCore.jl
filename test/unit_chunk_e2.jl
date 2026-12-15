@@ -1,13 +1,14 @@
 @isdefined(block_pg_1d) || include("block_helpers.jl")
 
 function chunk_e2_fixture(::Type{T}, ::Val{D}, width; wall = false, rare = false, mood = MOOD(NoMOOD()),
-                          extra_sources = (), blocks = 1:4, tableau = IMEX_ARS222_Tableau(T), mover = NoGridMover()) where {T, D}
+                          extra_sources = (), blocks = 1:4, tableau = IMEX_ARS222_Tableau(T), mover = NoGridMover(),
+                          grid = nothing) where {T, D}
     C = HyperCloudCore
     dx = inv(T(D == 1 ? 16 : 6))
     bc = Dict{Int, AbstractBoundaryCondition}(1 => FixedDirichlet(), 2 => OutflowBC())
     lo, hi = ntuple(_ -> zero(T), Val(D)), ntuple(_ -> one(T), Val(D))
     domain = wall ? get_rectangular_domain(T, lo, hi; bc_map = bc) : get_rectangular_domain(T, lo, hi; is_periodic = true)
-    pg = ParticleGrid(domain, ntuple(_ -> dx, Val(D)), ExponentialWeightFunction(one(T), T(2.5) * dx), 2; mover)
+    pg = grid === nothing ? ParticleGrid(domain, ntuple(_ -> dx, Val(D)), ExponentialWeightFunction(one(T), T(2.5) * dx), 2; mover) : grid
     if rare
         for i in 1:pg.meta.N
             x = pg.core.positions[i][1]
@@ -19,7 +20,7 @@ function chunk_e2_fixture(::Type{T}, ::Val{D}, width; wall = false, rare = false
         pg.neighbor(pg)
         update_volumes!(pg, ShepardVolumes())
     end
-    C._is_moving(pg) || C._exact_sizes!(pg)
+    grid === nothing && !C._is_moving(pg) && C._exact_sizes!(pg)
     speeds = [ntuple(d -> T(k - 4.5) / (2d), Val(D)) for k in 1:8]
     eq = DiscreteTransport(Val(2), speeds; T)
     bs = BlockState(eq, pg; blocks)
@@ -54,7 +55,7 @@ function check_chunk_e2(::Type{T}, dim, width; active = width in (2, 3), kw...) 
     C._CHUNK_E2[] = false
     old = memory_estimate(a.pg, a.ts, a.bs, a.scheme)
     C._CHUNK_E2[] = true
-    @test (C._storage_plan(b.ts, C._is_moving(b.pg)) !== nothing) == active
+    @test (C._storage_plan(b.ts, b.pg) !== nothing) == active
     new = memory_estimate(b.pg, b.ts, b.bs, b.scheme)
     N = b.pg.meta.N
     @test old.allocated - new.allocated == (active ? (4 - width) * N * sizeof(State{2, T}) : 0)
@@ -117,12 +118,12 @@ end
             check_chunk_e2(Float64, Val(1), 3; active = false, extra_sources = (BlockSourceTerm(ExplicitMeanRelaxation(0.2)),))
             check_chunk_e2(Float64, Val(1), 3; active = false, tableau = IMEX_ARS222_Tableau(Float64, 0.5))
             moving = chunk_e2_fixture(Float64, Val(1), 3; mover = PrescribedMover((x, t) -> SVector(0.1)))
-            @test C._storage_plan(moving.ts, C._is_moving(moving.pg)) === nothing
+            @test C._storage_plan(moving.ts, moving.pg) === nothing
             function split(chunk)
                 C._CHUNK_E2[] = chunk
                 a = chunk_e2_fixture(Float64, Val(1), 1; blocks = 1:2)
                 b = chunk_e2_fixture(Float64, Val(1), 1; blocks = 3:4)
-                @test all(r -> C._storage_plan(r.ts, false) === nothing, (a, b))
+                @test all(r -> C._storage_plan(r.ts, r.pg) === nothing, (a, b))
                 devs = BlockDevices(a.eq, [BlockPart(r.pg, r.ts, r.bs) for r in (a, b)])
                 devs(0.0, 0.002)
                 @test all(r -> length(r.ts.stages.K_E_stages[2]) == 2 * r.pg.meta.N, (a, b))
@@ -145,6 +146,25 @@ end
             @test chunk_e2_step!(a, false, 0, dt) == chunk_e2_step!(b, true, 0, dt)
             @test isempty(b.ts.stages.K_E_stages[2])
             @test all(u -> all(isfinite, u), parent(b.bs.data))
+        end
+
+        @testset "Adaptive run keeps full E2 storage" begin
+            a = chunk_e2_fixture(Float64, Val(1), 1; grid = block_pg_1d(45, 2; jitter = 0.4))
+            b = deepcopy(a)
+            @test !C._exact_run(b.pg)
+            C._CHUNK_E2[] = false
+            expected = memory_estimate(a.pg, a.ts, a.bs, a.scheme)
+            C._CHUNK_E2[] = true
+            @test memory_estimate(b.pg, b.ts, b.bs, b.scheme) == expected
+            @test chunk_e2_step!(a, false, 0, 0.001) == chunk_e2_step!(b, true, 0, 0.001)
+            @test length(b.ts.stages.K_E_stages[2]) == length(a.ts.stages.K_E_stages[2])
+            ad = ParticleAdaptivity(Float64; max_gap = 1.35, min_gap = 0.8, exclude_reduced_order = false)
+            for r in (a, b)
+                events = adapt_particles!(r.pg, ad, 2, r.bs)
+                @test events.inserted > 0 && events.removed > 0
+            end
+            @test chunk_e2_step!(a, false, 1, 0.001) == chunk_e2_step!(b, true, 1, 0.001)
+            @test length(b.ts.stages.K_E_stages[2]) == length(a.ts.stages.K_E_stages[2])
         end
 
         @testset "KA CPU, common and rare paths, short tail" begin
