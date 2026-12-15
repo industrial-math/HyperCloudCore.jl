@@ -7,6 +7,9 @@ break.
 
 ## Unreleased
 
+- The block stepper saves memory on 2-D kinetic runs with small velocity grids. Median steps were as fast
+  or faster at the narrower width in the measured wave and lid cavity. Set `blocks_per_launch = 32`
+  (`:PDE_blocks_per_launch => 32` in HyperCloud) for the previous width with eight components per block.
 - Block ghost fits use smaller weight buffers. Static wall runs can fit more particles under the same byte limit.
   Reserve again before stepping with a boundary operator that needs more fit scratch.
 - Custom tableaus for implicit block sources now need at least one stage with `abs(a[i, i]) > T(1e-14)`.

@@ -12,6 +12,56 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
 @inline HyperCloudCore.block_wall_apply(::_IndexWallOp, eq, U, b, param, wall, Y, N, nb, g) = SVector(param, Float64(N))
 
 @testset "Block pipeline" begin
+    @testset "Automatic launch width" begin
+        # (W, M, D, expected effective width), starting with the five measured cases.
+        cases = (
+            (8, 256, 2, 16),     # wave
+            (8, 256, 2, 16),     # conservative lid
+            (8, 3600, 2, 32),    # mixture orifice
+            (8, 4096, 3, 32),    # cube 24³
+            (8, 4096, 3, 32),    # cube 40³
+            (8, 512, 2, 32),     # gradient scratch equals the state
+            (8, 128, 2, 8),      # initial width of 16 can be halved
+            (8, 120, 2, 15),     # below the halving threshold
+            (8, 256, 1, 32),
+            (8, 256, 3, 32),
+            (4, 256, 2, 64),
+            (60, 480, 2, 4),
+            (300, 600, 2, 1),
+        )
+        for (W, M, D, expected) in cases
+            nb = M ÷ W
+            @test HyperCloudCore._blocks_per_launch(:auto, D, W, nb, nb, true) == expected
+        end
+        @test HyperCloudCore._blocks_per_launch(:auto, 2, 8, 32, 16, true) == 16  # a device part has half the blocks
+        @test HyperCloudCore._blocks_per_launch(:auto, 2, 8, 32, 32, false) == 32
+
+        function run_wave(::Type{T}, blocks_per_launch) where {T}
+            pg = block_pg_2d(8, 8; T)
+            eq = DiscreteTransport(Val(8), [(i / 8, j / 8) for i in -8:7 for j in -8:7]; T)
+            sc = MUSCL(T, 2, 8, 2, VenkatakrishnanLimiter(:hard), RusanovFlux(); streamed = true)
+            bs = BlockState(eq, pg)
+            set_block_states!(bs, pg) do x, b
+                State{8, T}(ntuple(k -> one(T) + sinpi(2x[1] + x[2] + T(8b + k) / 256) / 4, Val(8)))
+            end
+            ts = BlockTimeStepper(eq, sc, RK3_SSP_Tableau(T); blocks_per_launch)
+            bytes = memory_estimate(pg, ts, bs, sc).per_particle
+            for i in 0:2
+                ts(eq, pg, bs, T(i) / 64, one(T) / 64)
+            end
+            state = copy(view(parent(bs.data), 1:(bs.nb * bs.N[])))
+            return ts.blocks_per_launch, bytes, reinterpret(UInt8, state)
+        end
+
+        for T in (Float32, Float64)
+            auto_width, auto_bytes, auto_state = run_wave(T, :auto)
+            explicit_width, explicit_bytes, explicit_state = run_wave(T, 32)
+            @test auto_width == 16 && explicit_width == 32
+            @test auto_state == explicit_state
+            @test explicit_bytes - auto_bytes == sizeof(T) * 8 * 2 * (32 - 16)
+        end
+    end
+
     @testset "State arrays are passed explicitly: the mass and the time step of a separate array, the BC reference" begin
         eq = Burgers()
         N  = 60
@@ -1248,8 +1298,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test all(i -> all(isfinite, block_view(bs, 4)[i]), 1:pg.meta.N)
         @test_throws ArgumentError BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64); blocks_per_launch = -1)
         @test_throws ArgumentError BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64); blocks_per_launch = :all)
-        @test BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64)).blocks_per_launch == 128                # :auto = 256 ÷ W
-        @test HyperCloudCore._blocks_per_launch(:auto, 60) == 4 && HyperCloudCore._blocks_per_launch(:auto, 300) == 1
+        @test BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64)).blocks_per_launch == num_blocks(eq2)
         # the ghost fits' per-ghost geometry (the donor and the degree), priced by the budget, and the CFL buffer of the
         # state (nb per particle)
         pg_g = block_pg_1d(60, 2; bc = bce())
