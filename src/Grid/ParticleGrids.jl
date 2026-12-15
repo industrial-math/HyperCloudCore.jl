@@ -314,8 +314,6 @@ function ParticleGrid(
         randomness = randomness,
         rng = rng
     )
-    _check_bc_tags(geom, tags, is_boundary)
-    
     N = length(positions)
     N_interior = count(!, is_boundary)
     N_ghost = N - N_interior
@@ -344,6 +342,12 @@ function ParticleGrid(
     # once, after the particles have been laid out in memory.
     pg.reorder(pg)
     pg.neighbor(pg)
+    _settle_initial_cloud!(pg)             # next to moving pieces: the cloud the sweep leaves (no-op without them)
+    active = 1:pg.meta.N
+    active_tags = view(pg.core.tags, active)
+    active_boundary = view(pg.core.is_boundary, active)
+    _assign_pieces!(geom, view(pg.core.positions, active), active_tags, active_boundary)
+    _check_bc_tags(geom, active_tags, active_boundary)
     update_volumes!(pg, volume_estimator)
     _check_starved(pg)
 

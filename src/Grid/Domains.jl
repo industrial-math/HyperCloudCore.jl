@@ -461,8 +461,6 @@ function get_points(
                                 "function must return 0 exactly at interior points and a boundary tag ≥ 1 everywhere else"))
         normals[i], wall_distances[i], wall_curvatures[i] = _ghost_geometry_curv(geom, pos)
     end
-    _assign_pieces!(geom, positions, tags, is_boundary)
-
     return positions, is_boundary, tags, volumes, Tuple(dxs_f), normals, wall_distances, wall_curvatures
 end
 

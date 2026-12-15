@@ -12,6 +12,11 @@ changelog.
 
 ### Changed
 
+- The initial cloud next to a moving piece or free body is settled by the sweep's rules: the grid constructor applies
+  the sweep's removal, insertion and static-ghost tests at `t = 0`, so a sweep at zero velocity changes nothing. A
+  jittered cloud left lattice points next to a piece empty, which the first sweep of a body at rest inserted (1–8
+  per jittered grid of the test, n = 24). Runs with moving pieces and a jittered cloud can change (their initial
+  cloud); runs without moving pieces are bit for bit the same.
 - Performance of the step: the flux pass of a stage evaluation a tableau never reads is skipped (ARS222: one flux pass
   and one source evaluation per step less). A skipped evaluation omits only the launches whose sole output is that
   right-hand side; the rest of the pass runs as in the full evaluation, in both pipelines and at the first stage too
@@ -91,6 +96,16 @@ Decided findings of the bug hunt (inputs that were silently wrong now raise an e
   substeps are unchanged; none of the 57 comparison configurations changes.
 
 ### Fixed
+
+- The sweep of moving boundaries removes without a remap only the particles its region pass emptied in that call.
+  It removed every interior particle without a volume, also those a volume estimator gave none (`MLSVolumes(2)`
+  clamps negative weights to zero, e.g. for the row behind a piece's ghost shell): the first sweep of a free body at
+  rest removed them, refilled the holes in up to 17 insertion rounds (about 400 particles at 448², 0.8 s on top of a
+  1.2 s step on the CPU, 3.6 times a step on a V100) and warned that particles had been inside the moving piece. The
+  warning counts only particles that were inside a piece. When a covered share exceeds a particle's available
+  volume, the sweep redistributes the excess among particles with volume left around the covered quadrature points.
+  This preserves the signed volume change when the participating particles have enough volume.
+- Boundary-tag ownership and boundary-condition warnings use the settled cloud, including any static ghosts it adds.
 
 Found in the bug hunt of 2026-12-09/10 (#90); each with a regression test.
 
