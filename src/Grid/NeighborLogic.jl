@@ -226,22 +226,22 @@ function with_slot_layout(nd::NeighborData{D, T, WF}, N::Int, ::Type{R}) where {
 end
 
 # =========================================================================
-# UNIFIED NEIGHBOR SEARCH (Branchless & Type-Stable)
+# NEIGHBOUR SEARCH
 # =========================================================================
 """
     (nd::NeighborData)(pg::ParticleGrid; wrap = true)
 
-The universal, branchless neighbor search functor managing topology updates. Every pass is a kernel
-or a device reduction, so it runs on a grid built with `device_grid` as well.
+Rebuilds the neighbour lists in the grid's slot layout. The passes run through the grid's execution
+backend, including for a grid built with `device_grid`.
 
 # Details
 - Forces physical coordinates back into the primary periodic domain limits if periodicity is active
   (`wrap = false` skips it, for positions that a search has wrapped already, e.g. those restored from a checkpoint:
   `mins + mod(x − mins, L)` is not guaranteed to return such a position bit for bit in floating point).
 - Rebuilds the cell list (`build_global_bins!`).
-- **Pass 1 (Counting):** Scans the adjacent bins to count the neighbours within the interaction radius
-  `R_sq` of each particle. A prefix sum of the counts gives the neighbour slots (`ranges`, in the
-  layout of the grid), and the slot arrays are grown to the capacity.
+- **Pass 1 (Counting):** Scans the adjacent bins to count neighbours within the interaction radius of
+  each particle. Row-major slots use the prefix sum to place each row. Slot-major slots use the
+  largest count and a stride equal to the particle count.
 - **Pass 2 (Writing):** Rescans the bins, writing neighbour indices, weights and distances into the slots.
 """
 function (nd::NeighborData{D, T})(pg::ParticleGrid{D, M, T}; wrap::Bool = true) where {D, M, T}
