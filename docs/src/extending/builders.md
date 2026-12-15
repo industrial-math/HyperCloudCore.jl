@@ -26,13 +26,16 @@ ts                = build_timestepper(context)
 adaptivity        = build_adaptivity(Dict(:enabled => true), context)
 ```
 
-Every builder is `build_x(conf::Dict, context::Dict)`, where `conf` holds the keys of one namespace with the prefix stripped (`:Scheme_order` becomes `:order`; in HyperCloud, [`extract_namespace`](@extref HyperCloud HyperCloud.extract_namespace) does the stripping). The builder dispatches on `Val(conf[:name])` (or the namespace's selector key), so adding a variant means defining one more method:
+A namespace builder takes `conf::Dict` and `context::Dict`. The configuration keys have their prefixes
+stripped, for example `:Scheme_order` becomes `:order`. HyperCloud's
+[`extract_namespace`](@extref HyperCloud HyperCloud.extract_namespace) handles that conversion.
+Builders such as `build_flux` dispatch on `Val(conf[:name])`. Add a variant by defining one more method.
 
 ```julia
 HyperCloudCore.build_flux(::Val{:HLL}, conf::Dict, context::Dict) = MyHLLFlux()
 ```
 
-An unknown name raises an error that names the missing method.
+An unknown selector raises an error from the corresponding builder.
 
 ## Context keys
 

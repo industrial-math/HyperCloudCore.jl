@@ -355,8 +355,8 @@ Executes the local implicit solve: `U_out - dt_coeff * S(U_out) = U_in`.
 """
     update_size!(interp::DivergenceInterpolator, N_particles::Int)
 
-Grows the scheme's per-particle buffers (e.g. MUSCL's cached gradients) to `N_particles`; called by the stepper once per
-step. Optional: the default is a no-op, for a scheme without per-particle buffers.
+Ensures room for `N_particles` in the scheme's per-particle buffers (e.g. MUSCL's cached gradients).
+The time stepper calls this when preparing a step. The default is a no-op.
 """
 @inline update_size!(::DivergenceInterpolator, ::Int) = nothing
 
@@ -372,8 +372,8 @@ primary flux pass; `U` is the stage state vector. Defaults to a no-op for statel
     prepare_geometry!(interp::DivergenceInterpolator, pg::ParticleGrid)
 
 Called by the time stepper before every right-hand-side pass. Schemes that cache geometry-dependent data
-(MUSCL caches its inverse MLS moment matrices) refresh it here when `pg.meta.geometry_version` has moved on
-since the last call. Defaults to a no-op.
+(for example, MUSCL's inverse MLS moment matrices) refresh it here when the grid or its geometry version
+differs from the one they cached. Defaults to a no-op.
 """
 @inline prepare_geometry!(::DivergenceInterpolator, pg) = nothing
 

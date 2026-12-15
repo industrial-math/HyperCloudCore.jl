@@ -50,8 +50,9 @@ abstract type AbstractBoundaryCondition end
 Base type for approximate Riemann solvers and numerical interface fluxes.
 
 # API Requirements
-- Must implement the functor: `(::NumericalFluxFunction)(f_L, f_R, F_L, F_R, eq::HyperbolicPDE)`
-- Returns a `Flux{D, M, T}` representing the resolved numerical flux at the interface between the left and right reconstructed states.
+Implement `(::NumericalFluxFunction)(f_L, f_R, F_L, F_R, eq::HyperbolicPDE) -> Flux{D, M, T}`.
+For each axis `d`, `f_L[d]` and `f_R[d]` are the left and right reconstructed states, and
+`F_L[d]` and `F_R[d]` are their physical flux components along that axis.
 """
 abstract type NumericalFluxFunction end
 

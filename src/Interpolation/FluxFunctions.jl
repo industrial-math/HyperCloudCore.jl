@@ -7,8 +7,8 @@ Computes the maximum wave speed (eigenvalue) between left and right reconstructe
 
 # Arguments
 - `eq`: The hyperbolic PDE system being solved.
-- `f_L`: Reconstructed state values at the left of the interface across each dimension.
-- `f_R`: Reconstructed state values at the right of the interface across each dimension.
+- `f_L`, `f_R`: Reconstructed states on the left and right for each axis. The `Flux` alias
+  stores one state per axis here.
 
 # Returns
 - `SVector{D, T}`: Dimensional vector containing `max(|λ_L|, |λ_R|)` for each spatial axis.

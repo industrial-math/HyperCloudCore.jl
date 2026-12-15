@@ -23,10 +23,6 @@ changelog.
 
 ### Changed
 
-- A stage can skip an unread right-hand side. With ARS222 this can omit the last explicit flux pass and the explicit
-  evaluation of the first implicit RHS. The explicit path keeps the scheme's pre-pass, the block frame velocities on
-  moving grids and the reductions of explicit block sources. A skipped final implicit stage still reduces its block
-  sources so callers can read their final parameters. Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
 - The initial cloud next to a moving piece or free body is settled by the sweep's rules: the grid constructor applies
   the sweep's removal, insertion and static-ghost tests at `t = 0`, so a sweep at zero velocity changes nothing. A
   jittered cloud left lattice points next to a piece empty, which the first sweep of a body at rest inserted (1–8
@@ -36,7 +32,8 @@ changelog.
   and one source evaluation per step less). A skipped evaluation omits only the launches whose sole output is that
   right-hand side; the rest of the pass runs as in the full evaluation, in both pipelines and at the first stage too
   (the scheme's pre-pass with its order caps and limited gradients, the frame velocities of a moving grid, the
-  reductions of explicit sources). Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
+  reductions of explicit sources). A skipped final implicit stage still reduces its block sources so callers can
+  read their final parameters. Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
   without an opt-in run in full. Tests comparing the skip to full evaluations found bitwise identical orders, MOOD
   flags, counters and diagnostics, cached gradients, adaptivity decisions and results for built-in MUSCL with every
   built-in tableau in both pipelines, on static and moving grids, with and without MOOD. The
