@@ -66,18 +66,22 @@ function _with_peer_copies(f::F, parts) where {F}
     try
         f()
     finally
-        failures = nothing
-        for pt in parts
-            try
-                _activate(pt)
-                _sync_device(get_backend())
-            catch err
-                failures === nothing && (failures = CompositeException())
-                push!(failures, err)
-            end
-        end
-        failures === nothing || throw(failures)
+        _sync_part_streams(parts)
     end
+    return nothing
+end
+function _sync_part_streams(parts)
+    failures = nothing
+    for pt in parts
+        try
+            _activate(pt)
+            _sync_device(get_backend())
+        catch err
+            failures === nothing && (failures = CompositeException())
+            push!(failures.exceptions, err)
+        end
+    end
+    failures === nothing || throw(failures)
     return nothing
 end
 _storage(pt::BlockPart) = typeof(parent(pt.bs.data)).name.wrapper
@@ -116,7 +120,8 @@ device, the mirrored ghost rows of the kinetic walls:
   `nothing` for `Y` and uses `U` for its own mirrored block. Each part then gathers rows only for its ghost share.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
-Julia runs with several threads (start it with at least as many threads as parts). Each task synchronises its device
+Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task
+that uploaded the parts, or finish the uploads on their issuing tasks first. Each task synchronises its device
 at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. Ghost rows and
 wall parameters are copied between parts, with peer access or staging according to the array backend.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
@@ -187,6 +192,8 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     end
     _lagrangian_type(p1.pg.mover) && _contribution_type(block_moments, (eq,), eq) === nothing &&
         throw(ArgumentError("BlockDevices: a Lagrangian mover in the block pipeline needs the equation's `block_moments` (and `finalize_fluid_velocity`)"))
+    # Setup can enqueue initial state and grid uploads on the caller's streams.
+    _sync_part_streams(parts)
     return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
 end
 # The type of the moments the cross-block admissibility exchanges: `nothing` for an equation without moments or without its
@@ -575,7 +582,9 @@ function _count_inadmissible_flags(devs::BlockDevices, parts, eq, i::Int, N::Int
     P = _admissible_moments_type(eq)
     if P !== nothing
         sums = _devices_admissible_sums!(devs, parts, P, i, true, N)
-        isb  = Array(view(first(parts).pg.core.is_boundary, 1:N))
+        pt1 = first(parts)
+        _activate(pt1)
+        isb = Array(view(pt1.pg.core.is_boundary, 1:N))
         for p in 1:N
             isb[p] && continue
             flags[p] |= !finalize_admissible(eq, sums[p])
@@ -627,8 +636,9 @@ Sets every part's blocks from `f(x, b)` (the global block index `b`), as `set_bl
 """
 function set_block_states!(f, devs::BlockDevices)
     for pt in devs.parts
-        _activate(pt)
-        set_block_states!(f, pt.bs, pt.pg)
+        _on_part(pt) do part
+            set_block_states!(f, part.bs, part.pg)
+        end
     end
     return nothing
 end
