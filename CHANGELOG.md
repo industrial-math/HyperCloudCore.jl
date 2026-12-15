@@ -16,6 +16,8 @@ changelog.
   fit reserve its weights. On a static Float64 BGK box with 429 particles, mixed fitted boundaries and diffuse
   walls, target weights fell from 126,984 to 20,128 bytes and wall-point weights from 126,984 to 18,352 bytes
   (215,488 bytes saved).
+- The stepper constructors and the stage driver use `abs(a[i, i]) > T(1e-14)` to identify implicit solves.
+  Block sources require at least one such stage. Built-in tableaus and the standard stepper's warnings are unchanged.
 
 ## [0.11.0] - 2026-12-14
 

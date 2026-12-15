@@ -7,7 +7,9 @@ export IMEX_Euler_Tableau, IMEX_ARS233_Tableau, IMEX_ARS222_Tableau, IMEX_PRSSP3
     IMEXButcherTableau(a, a_t, c, c_t, b, b_t)
 
 The single tableau type used by `GeneralRKTimeStepper`. An explicit Runge-Kutta scheme is the
-special case `a == 0`, `b == 0` (see `RKButcherTableau`).
+special case `a == 0`, `b == 0` (see `RKButcherTableau`). A stage solves its implicit source terms
+when `abs(a[i, i]) > T(1e-14)`. Other stages evaluate the source explicitly when its RHS is needed.
+The solve threshold leaves every tableau coefficient unchanged.
 
 # Fields
 - `a`, `c`, `b`     : implicit weights (lower triangular), nodes and final weights.

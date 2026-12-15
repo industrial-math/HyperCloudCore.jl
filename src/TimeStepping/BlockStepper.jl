@@ -712,12 +712,12 @@ never filled a GPU and paid the launch latency `nb` times per pass.
 split over devices, see [`BlockDevices`](@ref): such a stepper steps through the devices object only).
 
 `sources` are [`BlockSourceTerm`](@ref)s. Explicit ones enter the right-hand side of every stage after a
-reduction over the blocks at the stage state; implicit ones are solved at the stages with an implicit diagonal
-(`a_ii ≠ 0`: the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
+reduction over the blocks at the stage state; implicit ones are solved at stages with
+`abs(a_ii) > T(1e-14)` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
 `K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
 evaluated explicitly at the others; they need an IMEX tableau. The explicit part of the tableau may be
-any explicit RK method. (A tableau without an implicit diagonal is refused with implicit sources, where the standard
-stepper applies its point sources explicitly with a warning; `_implicit_sources_tableau` holds the rule of both.)
+any explicit RK method. Block sources require at least one solve stage. The standard stepper can evaluate
+its point sources explicitly in every stage and warns for an exactly zero diagonal.
 
 `mood` works as in the standard stepper (the stage-wise fixed point, the Euler substeps of SSP tableaus, the
 forcing halos), with the particle's order shared by all its blocks: the criterion (`MOODu1`, `MOODu2`, `OnlyMOOD`,

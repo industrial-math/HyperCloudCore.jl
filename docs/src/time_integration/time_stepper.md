@@ -25,7 +25,10 @@ and the new state is
 U^{n+1} = U^n + \Delta t \sum_{j} \tilde b_j\, K_E(Y_j) + \Delta t \sum_{j} b_j\, K_I(Y_j).
 ```
 
-The implicit relation in $Y_k$ is local to each particle and is solved by the source term's `implicit_solve`. For an explicit tableau ($A = 0$, $b = 0$) the implicit sums vanish and the scheme reduces to classical explicit RK.
+The implicit relation in $Y_k$ is local to each particle. The stepper calls the source term's `implicit_solve`
+when `abs(a[k, k]) > T(1e-14)`, with `T` the tableau's scalar type. Other stages evaluate the source explicitly
+when its RHS is needed. The coefficients in the tableau retain their values. With $A = 0$ and $b = 0$ and only
+explicit sources, the method is classical explicit RK.
 
 ## Construction
 
@@ -82,7 +85,7 @@ geometry and the end of the step are shared. The features of the two pipelines a
 | Feature | `GeneralRKTimeStepper` | `BlockTimeStepper` | Rule |
 |:--|:--|:--|:--|
 | Sources | point sources (`AbstractSourceTerm`: `evaluate_source`, `implicit_solve` of the whole state of a particle); the explicit ones are added inside the flux pass | block sources (`BlockSourceTerm`: a reduction over the blocks, then the update per block); the explicit ones in a pass after the flux pass | the sources of a pipeline are those that see its state: a block holds a part of the state |
-| Implicit sources, tableau without an implicit diagonal | applied explicitly, with a warning (an explicit tableau gets its explicit weights as the implicit part) | refused (an `ArgumentError`) | kept as they were: tests and the documentation rely on both, and block sources are stiff collision operators |
+| Implicit sources, tableau without a solve stage | applied explicitly. An exactly zero diagonal warns, and a purely explicit tableau gets its explicit weights as the implicit part | refused (an `ArgumentError`) | block sources are stiff collision operators |
 | Implicit terms without implicit sources | none | none | no $K_I$ pass and no $K_I$ terms in the predictor (the standard stepper used to write zeros) |
 | Content form (Lagrangian movers with MUSCL) | yes | no | decided by the mover the flux pass sees: the conservative Lagrangian frame needs the frame velocity of every interface state, which a block cannot give (it sees the reduced frame velocity of each particle) |
 | MOOD cross-block admissibility | none (the PAD sees the whole state) | [`block_admissible`](@ref) | the PAD of the whole state, assembled from the blocks |

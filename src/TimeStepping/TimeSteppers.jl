@@ -283,7 +283,9 @@ The one time integrator: explicit RK and IMEX share this struct, since an explic
 and implicit terms. With an explicit tableau (`a = 0` and `b = 0`), implicit terms are applied explicitly (their `evaluate_source`
 at every stage, weighted like the flux divergence; the constructor warns), since there is no implicit part
 to solve them with; a tableau whose implicit part has a zero diagonal (e.g. `a = 0`, `b ≠ 0`) is kept as given and
-also evaluates them explicitly, with a warning. Several implicit sources are solved one after another per stage
+also evaluates them explicitly, with a warning. A stage solves only when `abs(a[i, i]) > T(1e-14)`, with
+`T` the tableau's scalar type. Smaller nonzero coefficients retain their weights and do not introduce a
+warning. Several implicit sources are solved one after another per stage
 (`U → implicit_solve(S₁, U) → implicit_solve(S₂, ·) …`), a first-order splitting inside the stage: the stage
 relation `Y = U + Δt a_ii ΣS(Y)` holds only for a single implicit source (or commuting ones). If `pg.mover` is
 not `NoGridMover`, particle positions are integrated as additional stage variables of the same tableau (see
@@ -418,22 +420,16 @@ function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bo
     return nothing
 end
 
-# The rule for implicit sources and a tableau without an implicit diagonal (every `a[i, i] = 0`), for both pipelines
-# (`pipeline`: `:standard` for the point sources of `GeneralRKTimeStepper`, `:block` for the block sources of
-# `BlockTimeStepper`); returns the tableau the stepper runs. Without implicit sources, or with an implicit diagonal, the
-# tableau is kept: the stages with `a[i, i] ≠ 0` solve the sources, the others evaluate them explicitly. Without an
-# implicit diagonal nothing would be solved:
-# - the standard stepper applies them explicitly, with a warning (a documented rule and a test): an explicit tableau
-#   (`a = 0`, `b = 0`) gets its explicit weights as the implicit part (`_explicit_implicit_part`, the explicit RK method
-#   applied to `F + S`), a tableau with an implicit part but a zero diagonal is kept and evaluates them with its implicit
-#   weights;
-# - the block stepper refuses the tableau (a test): its implicit sources are the stiff collision operators of
-#   discrete-velocity models, which an explicit stage cannot step at the time scale of the transport.
+# Use the same solve test for construction, RHS storage and the stage itself. Block sources need at
+# least one solve stage because explicit stepping cannot handle stiff collisions on the transport time scale.
 function _implicit_sources_tableau(tableau::IMEXButcherTableau, has_implicit::Bool, pipeline::Symbol)
-    (has_implicit && all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau))) || return tableau
+    has_implicit || return tableau
+    any(i -> _solves_implicit(tableau, i), 1:num_stages(tableau)) && return tableau
     pipeline === :block &&
         throw(ArgumentError("BlockTimeStepper: implicit block sources need an IMEX tableau with an implicit diagonal " *
                             "(e.g. IMEX_ARS222_Tableau); explicit sources work with any tableau"))
+    # A custom nonzero diagonal below the solve threshold has always run without a warning.
+    all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau)) || return tableau
     if all(iszero, tableau.a) && all(iszero, tableau.b)     # no implicit part
         @warn "Implicit source terms given with a purely explicit tableau: they are applied explicitly, with the " *
               "explicit weights of the tableau (no implicit solve)."
@@ -667,10 +663,10 @@ end
 # The storage plan and the step share these tests for consumers of a stage RHS: later tableau rows, the final
 # weight, and the Euler substeps MOOD checks. An implicit diagonal may also need the RHS for the solve.
 # A coefficient below the solve threshold can still be a nonzero weight.
-_solves_implicit(a_ii, ::Type{T}) where {T} = abs(a_ii) > T(1e-14)
+_solves_implicit(bt::IMEXButcherTableau{T}, i::Int) where {T} = abs(bt.a[i, i]) > T(1e-14)
 _explicit_rhs_used(bt, i::Int, substeps::Bool) = substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)
-_implicit_rhs_used(bt::IMEXButcherTableau{T}, i::Int, substeps::Bool) where {T} =
-    _solves_implicit(bt.a[i, i], T) || substeps || _column_used(bt.a, bt.b, i, i)
+_implicit_rhs_used(bt::IMEXButcherTableau, i::Int, substeps::Bool) =
+    _solves_implicit(bt, i) || substeps || _column_used(bt.a, bt.b, i, i)
 
 # Whether the explicit evaluation of stage `i` runs in full (`_parts_rhs!`, writing `K_E[i]`) or without the launches whose
 # only output is that right-hand side (`_parts_gather!`). The outputs of the full evaluation, who reads them, and what a
@@ -724,7 +720,7 @@ function _parts_form_candidate!(ex, parts, eq, i::Int, dt::T, time::Real; masked
     _foreach_part(pt -> _part_predictor!(pt, i, dt, mask), parts)
     if !is_final && _has_implicit(p1.ts)
         a_ii = sb1.tableau.a[i, i]
-        implicit = _solves_implicit(a_ii, T)
+        implicit = _solves_implicit(sb1.tableau, i)
         # A zero-diagonal stage can omit the unused RHS. Keep the final block source parameters.
         if _implicit_rhs_written(sb1, i, true)
             _parts_implicit!(ex, parts, eq, i, t_i, dt, a_ii, implicit, mask)          # (Δt > 0 here, see `_step_parts!`)

@@ -8,6 +8,7 @@ break.
 ## Unreleased
 
 - Block ghost fits use smaller weight buffers. Static wall runs can fit more particles under the same byte limit.
+- Custom tableaus for implicit block sources now need at least one stage with `abs(a[i, i]) > T(1e-14)`.
 
 ## 0.11.0 (2026-12-14)
 
