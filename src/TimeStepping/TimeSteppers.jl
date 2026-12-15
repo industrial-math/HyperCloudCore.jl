@@ -708,7 +708,8 @@ end
 
 # Stage `i` of the parts (the final combination for `i == s + 1`): the predictor, the implicit sources (a stage with an
 # implicit diagonal solves them, the others evaluate them explicitly; nothing without implicit sources), the boundary
-# conditions. `_part_stage_geometry!` applies the positions to the grid after this.
+# conditions. On a moving grid an intermediate stage then applies its positions with `_part_stage_geometry!`; the final
+# combination ends the step with `_end_moving_step!`.
 # `masked`: a re-form of the MOOD fixed point, after the right-hand side of the previous stage was recomputed on the dirty
 # particles only (`work.dirty`): the candidate of every other interior particle is the one already formed (the same
 # inputs), so the predictor and the implicit sources (reduction and solve) run on the dirty interior particles only and

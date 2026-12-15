@@ -578,7 +578,9 @@ _scratch_buffers(g::GhostFitScratch) = (g.donor, g.degree)
 # The ghost fits of the blocks `blocks` of the block-major state `buf` into `out`, in two launches: the geometry of
 # every ghost of `tag` into `gs` (the donor, the degree and the fit's weights of the stencil's states), then the fit per
 # (ghost, block) as the weighted sum of the block's states, with the block equation `BlockOf(eq, b)`.
-# The standard boundary conditions sum the same weights in the same order in `_ghost_fit_body!`.
+# The standard boundary conditions sum the same weights in the same order in `_ghost_fit_body!`, for the same accepted
+# degree: on a questionable stencil the block fit also checks the reproduction at the wall when the operator omits the
+# wall state, the standard fit only when it is requested.
 function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val,
                                    blocks::UnitRange{Int}, gs::GhostFitScratch; block_offset::Int = 0, out_w = nothing,
                                    list = nothing) where {D, M, T}
