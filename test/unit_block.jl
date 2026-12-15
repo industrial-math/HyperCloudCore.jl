@@ -1452,8 +1452,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             speeds = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
             eq = DiscreteTransport(Val(2), speeds)
             field(x, b) = State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b)
-            function part(r; activate = nothing)
-                bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(op; bounded = false), 2 => OutflowBC())
+            function part(r; activate = nothing, right = OutflowBC())
+                bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(op; bounded = false), 2 => right)
                 pg = block_pg_1d(40, 2; bc)
                 sc = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
                 ts = BlockTimeStepper(eq, sc, RK2_SSP_Tableau(Float64); blocks = r)
@@ -1495,6 +1495,22 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
                     restarted(dt, dt)
                     @test isequal(host_state(restarted), continued.blocks)
                 end
+
+                # Both walls contribute ghosts to one group. Reusing the first part keeps its geometry version
+                # when the three parts become two, but the first part then reduces a larger share of the ghosts.
+                mirror_part(r) = part(r; right = MirrorBC(op; bounded = false))
+                first_part, last_part = mirror_part(1:2), mirror_part(3:4)
+                old = BlockDevices(eq, [first_part, mirror_part(3:3), mirror_part(4:4)])
+                old(0.0, dt)
+                warm = BlockDevices(eq, [mirror_part(1:2), last_part])
+                warm(0.0, dt)
+                reused = BlockDevices(eq, [first_part, last_part])
+                set_block_states!(field, reused)
+                fresh = BlockDevices(eq, [mirror_part(1:2), mirror_part(3:4)])
+                @test isequal(host_state(reused), host_state(fresh))
+                reused(0.0, dt)
+                fresh(0.0, dt)
+                @test isequal(host_state(reused), host_state(fresh))
             finally
                 set_backend!(previous)
             end

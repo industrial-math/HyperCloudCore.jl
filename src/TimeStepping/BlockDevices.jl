@@ -405,15 +405,16 @@ end
 # send buffer of the part's blocks, the size of its own ghost scratches).
 _ghost_share(ng::Int, P::Int, k::Int) = (div((k - 1) * ng, P) + 1):div(k * ng, P)
 # Per part and tag: the share's particle indices, the map particle → row in the share (0 elsewhere), and the send and
-# receive rows of the two slots (mirrored fit, wall-point state), cached with the geometry version of the ghost list
+# receive rows of the two slots (mirrored fit, wall-point state), cached by geometry version and share range. A part
+# can be reused in a new split with the same cloud and a different share of the ghosts.
 function _share_data!(devs::BlockDevices, tag, N::Int)
     list = _ghost_list!(devs, tag, N)
     v = devs.ghosts[tag][2]
     P = length(devs.parts)
     for (k, pt) in enumerate(devs.parts)
-        c = get(pt.rows, (:share, tag), nothing)
-        c !== nothing && c.v == v && continue
         r = _ghost_share(length(list), P, k)
+        c = get(pt.rows, (:share, tag), nothing)
+        c !== nothing && c.v == v && c.r === r && continue
         gmap = zeros(Int, N)
         for (j, g) in enumerate(view(list, r))
             gmap[g] = j
