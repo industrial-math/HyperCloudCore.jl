@@ -868,7 +868,7 @@ _launch_width(ts::BlockTimeStepper, nb::Int) = ts.blocks_per_launch == 0 ? nb : 
 # The chunks of blocks those passes run over
 _launch_chunks(ts::BlockTimeStepper, nb::Int) = (nc = _launch_width(ts, nb); (b0:min(b0 + nc - 1, nb) for b0 in 1:nc:nb))
 # The ghosts of boundary tag `tag` as a list of particle indices on the stepper's storage, `(indices, n)`: the passes of
-# the ghost fits and the walls run over them only (`foreach_listed`, `foreach_block(…; list)`). A launch over all
+# the ghost fits and the walls run over these indices. The fit also uses the list position as its scratch row. A launch over all
 # particles left most work-items idle, and a warp with one ghost of the tag cost as much as a full one: on the 2-D orifice
 # (four wall tags, a quarter of the particles ghosts) the wall passes took a third of the step on a V100. The list is
 # rebuilt from host copies of the flags and tags when the geometry changes (`geometry_version`: a neighbour search, the
