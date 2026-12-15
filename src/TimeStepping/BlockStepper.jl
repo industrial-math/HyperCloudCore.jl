@@ -870,8 +870,14 @@ _launch_width(ts::BlockTimeStepper, nb::Int) = ts.blocks_per_launch == 0 ? nb : 
 # The chunks of blocks those passes run over
 _launch_chunks(ts::BlockTimeStepper, nb::Int) = (nc = _launch_width(ts, nb); (b0:min(b0 + nc - 1, nb) for b0 in 1:nc:nb))
 
-# Experimental storage plan for the whole, static ARS222 step. Reuse E1 in place as the last predictor (one entry
-# at a time), and Y2 as Y3 and the final candidate after the flux pass. The ordinary plan already aliases I2 and I3.
+"""
+    _CHUNK_E2[]
+
+Experimental switch for chunked E2 storage in a static, nonadaptive ARS222 block step holding all blocks.
+Set it before reserving storage or taking the first step. Enabling it after full storage has been allocated
+keeps that capacity until calling `reserve!` again. After disabling it on a compact reservation, call
+`reserve!` for the full storage before stepping to avoid a `CapacityError`.
+"""
 const _CHUNK_E2 = Ref(false)
 const _CHUNK_E2_POISON = Ref(false)
 struct _ChunkE2Plan{G}
