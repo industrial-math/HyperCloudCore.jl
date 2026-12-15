@@ -529,6 +529,8 @@ end
 @inline _slot_view(ib::InteractionBuffer{D, M, T}, off::Int, len::Int) where {D, M, T} =
     InteractionBuffer{D, M, T}((@inbounds view(ib.df_flux, (off + 1):(off + len))), (@inbounds view(ib.df_scratch, (off + 1):(off + len))),
                                (@inbounds view(ib.mask, (off + 1):(off + len))))
+@inline _slot_view(a::AbstractVector, off::Int, len::Int) = @inbounds view(a, (off + 1):(off + len))
+
 # The scheme of a launch slot, given as `(interp, scratch)`: a MUSCL scheme with the stepper's replicated gradient cache
 # (per particle, the one state-dependent cache of the scheme) shifted by the slot; the geometry caches (the MLS weights,
 # the slot weights) are shared by the blocks. Any other scheme has no per-particle scratch and is passed as it is.
@@ -867,6 +869,49 @@ end
 _launch_width(ts::BlockTimeStepper, nb::Int) = ts.blocks_per_launch == 0 ? nb : min(ts.blocks_per_launch, nb)
 # The chunks of blocks those passes run over
 _launch_chunks(ts::BlockTimeStepper, nb::Int) = (nc = _launch_width(ts, nb); (b0:min(b0 + nc - 1, nb) for b0 in 1:nc:nb))
+
+# Experimental storage plan for the whole, static ARS222 step. Reuse E1 in place as the last predictor (one entry
+# at a time), and Y2 as Y3 and the final candidate after the flux pass. The ordinary plan already aliases I2 and I3.
+const _CHUNK_E2 = Ref(false)
+const _CHUNK_E2_POISON = Ref(false)
+struct _ChunkE2Plan{G}
+    width::Int
+    e2::G
+    acc::G
+    last_state::G
+end
+_e2_width(::Nothing, nb) = nb
+_e2_width(plan::_ChunkE2Plan, nb) = plan.width
+
+function _storage_plan(ts::BlockTimeStepper{D, W, T}, moving::Bool) where {D, W, T}
+    _CHUNK_E2[] && _STAGE_SKIP[] && !moving || return nothing
+    nb = length(ts.blocks)
+    width = _launch_width(ts, nb)
+    width < nb && ts.blocks == 1:num_blocks(ts.pde) || return nothing
+    sb = ts.stages
+    sb.rho_n_state && sb.stiff_final && sb.num_stages == 3 && sb.mood.criterion isa NoMOOD &&
+        sb.work.diagnostics === nothing && isempty(ts.explicit_sources) && _has_implicit(ts) || return nothing
+    interp = sb.divergence_interpolator
+    can_skip_stage_rhs(interp) && !(_scheme_flux(interp) isa WallFaces) || return nothing
+    bt = sb.tableau
+    ars = IMEX_ARS222_Tableau(T, bt.a[2, 2])
+    bt.a == ars.a && bt.a_t == ars.a_t && bt.c == ars.c && bt.c_t == ars.c_t &&
+        _solves_implicit(bt, 2) && _solves_implicit(bt, 3) || return nothing
+    e1, e2 = sb.K_E_stages[1:2]
+    y2 = sb.Y_stages[2]
+    i2, i3 = sb.K_I_stages[2:3]
+    # Some custom γ values change which derivatives are live. Require the four distinct roles used by this plan.
+    i2 === i3 && length(_distinct((), (y2, e1, i2, e2))) == 4 || return nothing
+    return _ChunkE2Plan(width, e2, e1, y2)
+end
+
+function _poison_e2_reuse!(g, n)
+    _CHUNK_E2_POISON[] || return nothing
+    z = map(@inline(x -> oftype(x, NaN)), zero(eltype(g)))
+    fill!(view(parent(g), 1:n), z)
+    return nothing
+end
+
 # The ghosts of boundary tag `tag` as a list of particle indices on the stepper's storage, `(indices, n)`: the passes of
 # the ghost fits and the walls run over these indices. The fit also uses the list position as its scratch row. A launch over all
 # particles left most work-items idle, and a warp with one ghost of the tag cost as much as a full one: on the 2-D orifice
@@ -988,7 +1033,7 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
         _with_block_vectors(v -> _sync_boundaries!(pg, T(time), max_order; states = v), bs, pg)
     # the step of the one part that holds the whole state, without exchanges (with free bodies: their step from the load
     # at its start, the moments of every particle over its blocks)
-    parts = (_OnePart(pg, ts, bs),)
+    parts = (_OnePart(pg, ts, bs, _storage_plan(ts, _is_moving(pg))),)
     if has_free_bodies(pg.geometry)
         _step_parts!(_NoExchange(), parts, eq, time, dt,
                      (out, Y) -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, _keq(ts, eq), pg.meta.N, nb)))
@@ -1128,18 +1173,18 @@ end
 
 # The pre-pass and the flux pass of `compute_explicit_rhs!` over the chunks of blocks (the frame velocities of a
 # moving grid in `ts.grid_w`)
-function _launch_flux!(ts::BlockTimeStepper, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int)
+function _launch_flux!(ts::BlockTimeStepper, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int, chunk_part = nothing, dt = nothing)
     backend = get_backend()
     keq = _keq(ts, eq)
     table = _call_table(ts, eq)
     prepare_geometry!(ts.stages.divergence_interpolator, pg)
-    return _launch_flux!(backend, ts, keq, table, pg, i, t_i, full, N, nb)
+    return _launch_flux!(backend, ts, keq, table, pg, i, t_i, full, N, nb, chunk_part, dt)
 end
 
 # Specialize before assembling the arguments of every chunk and path. The current backend
 # and the choice of equation tables are resolved on the host once per stage.
 function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table::BT, pg,
-                       i::Int, t_i, full::Bool, N::Int, nb::Int) where {B <: ExecutionBackend, E, BT, D, W, T}
+                       i::Int, t_i, full::Bool, N::Int, nb::Int, chunk_part, dt) where {B <: ExecutionBackend, E, BT, D, W, T}
     stages  = ts.stages
     moving  = _is_moving(pg)
     interp  = stages.divergence_interpolator
@@ -1151,7 +1196,8 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     # interior particles with ghosts among them idled those lanes: a quarter of the particles of the 2-D orifice are
     # ghosts); the boundary rows of the right-hand side are zeroed over the boundary particles (a full pass)
     interior = _tag_list!(ts, pg, 0)
-    full && foreach_block(_boundary_rhs_body!, backend, N, 1:nb,
+    # The chunk's predictor takes boundary values straight from Uⁿ, so its scratch needs only interior RHS entries.
+    full && chunk_part === nothing && foreach_block(_boundary_rhs_body!, backend, N, 1:nb,
         (PerBlock(stages.K_E_stages[i]), stages.K_X_stages[i], stages.K_V_stages[i], moving, zero(State{W, T}), zero(Space{D, T}));
         list = _tag_list!(ts, pg, -1))
     # (on a device the passes of MUSCL run split: the particles with the cached fit, then the others, see `_CommonPath`)
@@ -1160,12 +1206,14 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     # residuals of the blocks after every launch, the closure at the end
     walls = _scheme_flux(interp)
     walls isa WallFaces && _wall_before_flux!(walls, keq, table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
+    rhs = chunk_part === nothing ? PerBlock(stages.K_E_stages[i]) : PerSlot(chunk_part.plan.e2, N)
     for blocks in _launch_chunks(ts, nb)
-        gather_args = _block_gather_args(ts, pg, i, N, stride)
+        chunk_part === nothing || _poison_e2_reuse!(chunk_part.plan.e2, N * length(blocks))
+        gather_args = _block_gather_args(ts, pg, stages.Y_stages[i], N, stride)
         # With no per-slot buffers the pre-pass can put the blocks of a particle along the warp.
         sf = _SLOTS_GATHER[] && stride == 0
         _gather_chunk!(backend, N, blocks, gather_args, off, sf, split)
-        args = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), stages.K_X_stages[i], stages.K_V_stages[i],
+        args = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), rhs, stages.K_X_stages[i], stages.K_V_stages[i],
                 stages.V_stages[i], isb, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride), PerSlot((interp, ts.grad_scratch), N),
                 _flux_strategy(stages.mood.strategy, stages.work, pg),
                 mover, pg, (), stages.work.dirty, full, moving, t_i, zero(State{W, T}), zero(Space{D, T}))
@@ -1184,6 +1232,7 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
             split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
                     foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
         end
+        chunk_part === nothing || _consume_chunk_e2!(chunk_part, backend, blocks, rhs, dt)
         walls isa WallFaces && foreach_listed(_wall_gather_body!, backend, _wall_split_lists!(walls, pg).near...,
             (walls.resid, walls.slot, walls.role, keq, N, first(blocks), length(blocks), off, stages.work.dirty, full))
     end
@@ -1277,7 +1326,7 @@ end
 # The beginning of a step for the blocks of a part (the stepper of a whole state, or a part of a split one): the checks,
 # the sizes and the launch scratch, the copy of the state into `rho_n`, the orders (the hook `_part_begin!`; the end of
 # the step is `_part_end!`, shared with the standard stepper)
-function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockState{W, T}, time::Real, dt::T) where {D, W, T}
+function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockState{W, T}, time::Real, dt::T, plan = nothing) where {D, W, T}
     stages = ts.stages
     interp = stages.divergence_interpolator
     bs.N[] == pg.meta.N || throw(ArgumentError("BlockTimeStepper: the state was set for $(bs.N[]) particles, the grid has $(pg.meta.N)"))
@@ -1290,7 +1339,7 @@ function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockStat
     # (a run that cannot grow, `_exact_sizes!` on its grid: the buffers of the stepper and the scheme are sized exactly
     # when they are first made)
     _exact_run(pg) && !ts.donors.exact && _mark_exact!(pg, ts, bs, interp)
-    update_size!(stages, N, nb, length(pg.neighbor.indices), moving, nc; implicit = _has_implicit(ts))
+    update_size!(stages, N, nb, length(pg.neighbor.indices), moving, nc; implicit = _has_implicit(ts), e2_width = _e2_width(plan, nb))
     update_size!(interp, N)
     _launch_scratch_size!(ts.grad_scratch, nc * N)         # (the gradient cache once per block of a launch)
     moving && ensure_capacity!(ts.grid_w, N)
@@ -1314,11 +1363,14 @@ end
 "A part of a block state in the step driver: the one part of a whole state (`_OnePart`) or a device's (`BlockPart`)."
 abstract type _BlockStepPart <: _StepPart end
 # The one part of the stepper of a whole state (a `BlockPart` without its device and exchange buffers)
-struct _OnePart{PG <: ParticleGrid, TS <: BlockTimeStepper, BS <: BlockState} <: _BlockStepPart
+struct _OnePart{PG <: ParticleGrid, TS <: BlockTimeStepper, BS <: BlockState, P} <: _BlockStepPart
     pg::PG
     ts::TS
     bs::BS
+    plan::P
 end
+_OnePart(pg, ts, bs) = _OnePart(pg, ts, bs, nothing)
+const _ChunkE2Part = _OnePart{<:ParticleGrid, <:BlockTimeStepper, <:BlockState, <:_ChunkE2Plan}
 @inline _activate(::_OnePart) = nothing
 @inline _float_type(::BlockTimeStepper{D, W, T}) where {D, W, T} = T
 @inline _part_state(pt::_BlockStepPart) = parent(pt.bs.data)
@@ -1331,6 +1383,41 @@ _part_launch(body::F, pt::_BlockStepPart, args::Tuple) where {F} =
     foreach_block(body, get_backend(), pt.pg.meta.N, 1:_num_local(pt.ts), args)
 
 _part_begin!(pt::_BlockStepPart, eq, time, dt) = _block_step_begin!(pt.ts, eq, pt.pg, pt.bs, time, dt)
+_part_begin!(pt::_ChunkE2Part, eq, time, dt) = _block_step_begin!(pt.ts, eq, pt.pg, pt.bs, time, dt, pt.plan)
+
+@inline _part_stage(pt::_ChunkE2Part, i::Int) = i < 3 ? _part_stages(pt).Y_stages[i] : pt.plan.last_state
+function _part_predictor!(pt::_ChunkE2Part, i::Int, dt, mask = nothing)
+    sb = _part_stages(pt)
+    plan = pt.plan
+    if i < 3
+        # The block launch makes a full block view even for arrays whose coefficients are zero.
+        U = PerBlock(sb.rho_n)
+        args = _predictor_args(pt, _part_stage(pt, i), i, dt, mask, (PerBlock(plan.acc), U, U))
+        return _part_launch(_stage_predictor!, pt, args)
+    end
+    n = _num_local(pt.ts) * pt.pg.meta.N
+    _poison_e2_reuse!(plan.last_state, n)
+    i == 4 && return _part_stiff_final!(pt, dt, plan.acc)
+    # The last predictor is already saved by the chunked flux pass. Solve a full copy as usual.
+    copyto!(parent(plan.last_state), 1, parent(plan.acc), 1, n)
+    _poison_e2_reuse!(sb.K_I_stages[3], n)
+    return nothing
+end
+
+function _parts_explicit!(ex::_NoExchange, parts::Tuple{_ChunkE2Part}, sb::_Stages, eq, i::Int, t_i, full::Bool, dt)
+    pt = only(parts)
+    N, nb = pt.pg.meta.N, _num_local(pt.ts)
+    i == 2 && return _launch_flux!(pt.ts, eq, pt.pg, i, t_i, full, N, nb, pt, dt)
+    i == 1 && _poison_e2_reuse!(pt.plan.acc, N * nb)
+    return _parts_explicit!(ex, parts, sb, eq, i, t_i, full)
+end
+
+function _consume_chunk_e2!(pt::_ChunkE2Part, backend, blocks, E2, dt)
+    plan = pt.plan
+    args = _predictor_args(pt, plan.acc, 3, dt, nothing, (PerBlock(plan.acc), E2, PerBlock(_part_stages(pt).rho_n)))
+    foreach_block(_stage_predictor!, backend, pt.pg.meta.N, blocks, args)
+    return nothing
+end
 
 # Preserve the last stage's reductions even when its zero-diagonal implicit RHS is unused.
 function _parts_reduce_implicit!(ex, parts, eq, i, t_i, dt_coeff, mask)
@@ -1457,7 +1544,7 @@ function _parts_gather!(ex, parts, eq, i::Int, t_i, full::Bool)
     p1 = first(parts)
     N  = p1.pg.meta.N
     _is_moving(p1.pg) && _frame_velocity!(ex, parts, eq, i, t_i)
-    _foreach_part(pt -> _launch_gather!(pt.ts, pt.pg, i, N, _num_local(pt.ts)), parts)
+    _foreach_part(pt -> _launch_gather!(pt.ts, pt.pg, _part_stage(pt, i), N, _num_local(pt.ts)), parts)
     if full
         for n in eachindex(p1.ts.explicit_sources)
             _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
@@ -1465,7 +1552,7 @@ function _parts_gather!(ex, parts, eq, i::Int, t_i, full::Bool)
     end
     return nothing
 end
-function _launch_gather!(ts::BlockTimeStepper, pg, i::Int, N::Int, nb::Int)
+function _launch_gather!(ts::BlockTimeStepper, pg, Y, N::Int, nb::Int)
     nb == 0 && return nothing
     stages  = ts.stages
     interp  = stages.divergence_interpolator
@@ -1476,16 +1563,16 @@ function _launch_gather!(ts::BlockTimeStepper, pg, i::Int, N::Int, nb::Int)
     stride  = _slot_stride(stages, pg)
     off     = _block_offset(ts)
     sf      = _SLOTS_GATHER[] && stride == 0
-    args    = _block_gather_args(ts, pg, i, N, stride)
+    args    = _block_gather_args(ts, pg, Y, N, stride)
     split   = _split_paths(interp, backend)
     # A short last chunk leaves the higher slots as the preceding chunk wrote them.
     nb - b_last + 1 < nc && b_last > 1 && _gather_chunk!(backend, N, (b_last - nc):(b_last - 1), args, off, sf, split)
     _gather_chunk!(backend, N, b_last:nb, args, off, sf, split)
     return nothing
 end
-function _block_gather_args(ts::BlockTimeStepper, pg, i::Int, N::Int, stride::Int)
+function _block_gather_args(ts::BlockTimeStepper, pg, Y, N::Int, stride::Int)
     stages = ts.stages
-    return (PerBlock(stages.Y_stages[i]), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride),
+    return (PerBlock(Y), pg.core.is_boundary, pg.neighbor.ranges, PerSlot(stages.int_buffer, stride),
             PerSlot((stages.divergence_interpolator, ts.grad_scratch), N), pg, stages.work.changed, true)
 end
 _gather_chunk!(backend, N::Int, blocks, args::Tuple, off::Int, sf::Bool, split::Bool) =

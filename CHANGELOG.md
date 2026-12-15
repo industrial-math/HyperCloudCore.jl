@@ -12,6 +12,10 @@ changelog.
 
 ### Changed
 
+- Experimental internal switch `_CHUNK_E2`, off by default. Eligible static unsplit ARS222 block steps can
+  keep the second explicit derivative in launch-sized scratch, with one stage-three predictor launch per
+  chunk. With 512 blocks of 8 Float64 components and a launch width of 32, this saves 30,720 bytes per
+  particle in an exact reservation.
 - Block ghost fits reuse weight rows across fitted tags and wall groups. Only operators that read the wall-point
   fit reserve its weights. On a static Float64 BGK box with 429 particles, mixed fitted boundaries and diffuse
   walls, target weights fell from 126,984 to 20,128 bytes and wall-point weights from 126,984 to 18,352 bytes

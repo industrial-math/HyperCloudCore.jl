@@ -41,8 +41,9 @@ fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bin
 # The stage buffers from their declaration (`StageBuffers`): the state buffers `nb` entries per particle (`_Blocked`), the
 # positions and volumes of a moving grid and the MOOD masks one, the diagnostics per (particle, block)
 particle_buffers(sb::_Stages, moving::Bool) = _stage_particle_buffers(sb, moving, 1, _has_implicit_terms(sb))
-_stage_particle_buffers(sb::_Stages, moving::Bool, nb::Int, implicit::Bool) = (
-    map(g -> _Blocked(g, nb), (_state_buffers(sb, implicit)..., _substep_buffers(sb)...))..., (moving ? _moving_buffers(sb) : ())...,
+_stage_particle_buffers(sb::_Stages, moving::Bool, nb::Int, implicit::Bool, e2_width::Int = nb) = (
+    map(g -> _Blocked(g, _state_buffer_blocks(sb, g, nb, e2_width)), _state_buffers(sb, implicit))...,
+    map(g -> _Blocked(g, nb), _substep_buffers(sb))..., (moving ? _moving_buffers(sb) : ())...,
     _mask_buffers(sb.work)..., _diagnostic_buffers(sb.work.diagnostics, nb)...)
 # The MOOD diagnostics: per (particle, block) and, the rejections per component, `W` entries per (particle, block)
 _diagnostic_buffers(::Nothing, nb::Int) = ()
@@ -139,7 +140,8 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     # Reserve unused weights at zero capacity so a change of boundary operator cannot grow them.
     target_weights = _GhostFitWeights(geom.wt, stride, target_rows, N)
     wall_weights = _GhostFitWeights(geom.wt_w, stride, wall_rows, N)
-    return (_stage_particle_buffers(sb, moving, nb, _has_implicit(ts))...,
+    plan = _storage_plan(ts, moving)
+    return (_stage_particle_buffers(sb, moving, nb, _has_implicit(ts), _e2_width(plan, nb))...,
             (moving ? (ts.grid_w,) : ())...,
             ts.donors,
             map(st -> st.params, (ts.explicit_sources..., ts.implicit_sources...))...,

@@ -128,6 +128,15 @@ What a block step holds besides the grid and the scheme (a 3-D cube with 16³ ve
   neighbour capacities can hold;
 - the gradient cache of the blocks of a launch (`blocks_per_launch`), the CFL per (particle, block).
 
+The experimental internal switch `_CHUNK_E2[]` defaults to `false`. For an eligible static unsplit ARS222
+block step with implicit sources, it sizes `K_E[2]` to the launch width. Each chunk finishes both flux paths
+before launching the stage-three predictor on those blocks. The predictor overwrites `K_E[1]` pointwise.
+`Y_2` remains available to the fluxes until the final chunk and then holds `Y_3` and the final candidate.
+The usual full implicit reduction and final gather still run. With `B` blocks and `C` per launch, an exact
+reservation saves `(B − C) * sizeof(State{W,T})` per particle. Select the switch before reserving scratch.
+One chunk, MOOD, explicit sources, conservative wall faces, diagnostics, motion and forced full stages use
+the ordinary plan.
+
 The neighbour slots per particle default to what the current lists occupy (the host grid's search, which
 every run starts with, is the CPU pretest of the run; on a device grid that is the maximum neighbour count,
 its slot-major layout holds `max_nb` slots per particle). Raise `slots_per_particle` for moving or adaptive
