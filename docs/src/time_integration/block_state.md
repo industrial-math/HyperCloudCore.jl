@@ -201,22 +201,35 @@ add up to the whole; no hook of the physics package sees the split:
 - the equation's moments for the frame velocity of a Lagrangian mover ([`finalize_fluid_velocity`](@ref)) and for the
   cross-block admissibility of MOOD ([`finalize_admissible`](@ref); exchanged only when the equation has one);
 - the MOOD flags, OR-ed over the parts before the drop pass that every part runs (the same orders everywhere);
-- for a kinetic wall, the mirrored ghost rows of all blocks, gathered per tag or per group of walls with the same
-  condition object, as the single stepper groups them (`nb × ghosts` states, the ghosts being few), and read through
-  the same indices as the whole scratch: every part then runs the operator's reduction and application on them
-  unchanged, so the walls are those of the single stepper bit for bit (no additive form of a wall is needed; a
-  specular reflection's flux balance reads the whole distribution twice);
+- for a kinetic wall, the parts divide the ghost list of each tag or group of equal wall conditions into contiguous
+  shares. Each part reduces its share in global block order, using the same full particle stride and indices as the
+  whole-state hook. Then the parts exchange the wall parameters and each applies the wall to its own blocks.
+  An application that reads `Y` receives the gathered rows of all ghosts. An operator that returns `false` from
+  `wall_apply_reads_blocks` receives `nothing` as `Y` and uses `U` for its mirrored value. Each part in that path
+  receives the rows of all blocks for its share only. This includes the wall-point rows when the operator uses them;
 - [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
 
-Refused on a split state: a Lagrangian mover for an equation without moments, moving boundary pieces, free bodies,
-the particle adaptivity and the reordering (host events of the single stepper), the wall faces (their closure sums
-over all blocks of a state) and the MOOD diagnostics (recorded per stepper, with no reading of the parts as one). The result agrees with the single stepper to round-off (the partials are added in a different order).
-A device run needs several GPUs; the exchange goes through the host.
+The admissible split grid movers are static, prescribed and Lagrangian, including scaled Lagrangian for an equation
+with moments and a fluid-velocity finalizer. Split stepping refuses conservative wall faces, moving boundary pieces,
+free bodies and active MOOD diagnostics. The particle adaptivity and reordering events are available on the single
+stepper only. The block pipeline refuses the whole-state MOOD criteria `MOODsmin`, `MOODsprod`, `ShockOnly`,
+`OnComponents` and `MOODNAD(; primitive = true)`, including when wrapped in `BeforeImplicit`. The two pipelines
+agree to round-off because the per-part partial sums are grouped differently.
+
+On a device run the wall rows and parameters are copied between devices. The array backend chooses peer transfers
+or staging. Reductions and flags use host buffers. Per-stepper [memory estimates](@ref memory_estimate) and
+reservations cover the registered buffers. The split exchange needs additional array capacity, and the split
+runner has no memory limit. For a wall group with `g` ghosts and a part with `L` local blocks and `h` assigned
+ghosts, the additional row payload per input to the reduction is `L*g + nb*h` states on the shared-row path and
+`nb*g` states on the full-row path. The row lists, maps and reduction exchange arrays are additional.
+
+[`checkpoint_state`](@ref) stores the full block order and [`restore_checkpoint!`](@ref) can redistribute it over
+a different number of parts. In HyperCloud the automatic checkpoint filename depends on the run parameters,
+including `:PDE_devices`.
 
 Scope of this version: host and single-device storage, and a split state over devices of one process. How the block pipeline was checked against the standard one (bit for bit or to round-off, with sources, MOOD, movers and walls, split over parts) is listed on the [Verification](@ref "Block pipeline against the standard pipeline") page.
 
-What comes next: the exchange of a split state through device-to-device copies instead of the host, and a
-conservative Lagrangian frame on blocks, which needs the frame velocity of a pair from the particles' velocities (a
+What comes next: a conservative Lagrangian frame on blocks, which needs the frame velocity of a pair from the particles' velocities (a
 design question: `w_ij = ½ (w_i + w_j)` from the reduction instead of the interface states' velocities).
 
 ## API

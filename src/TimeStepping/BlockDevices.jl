@@ -109,25 +109,30 @@ device, the mirrored ghost rows of the kinetic walls:
   parts are formed in part order on the host. The same exchange handles the maximum state scale for `MOODk`;
 - the MOOD flag pass runs per part, the flags are OR-ed over the parts, the drop pass runs on every part (the same
   orders everywhere), as does every host-side decision;
-- a kinetic wall: the mirrored ghost rows of all blocks are gathered per tag, or per group of walls with the same
-  condition object as the single stepper groups them (`nb × ghosts` states, exchanged per application), and every
-  part runs the operator's reduction (`block_wall_reduce`, unchanged) and its application on them, so the walls are
-  those of the single stepper bit for bit.
+- for a kinetic wall, each part reduces a disjoint share of the ghosts in each tag or group of equal wall conditions.
+  The reduction reads every block of those ghosts in global block order, then the parts exchange the resulting
+  parameters. Wall application runs over each part's own blocks of all ghosts. Operators whose application reads the
+  cross-block rows retain the full gather. An operator that opts out with `wall_apply_reads_blocks` receives
+  `nothing` for `Y` and uses `U` for its own mirrored block. Each part then gathers rows only for its ghost share.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts). Each task synchronises its device
-at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. The ghost rows
-are copied directly between parts.
+at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. Ghost rows and
+wall parameters are copied between parts, with peer access or staging according to the array backend.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
-`device_grid(Array, pg)`: every part moves its own positions and orders). Not supported on a split state: moving
-boundary pieces, free bodies, the particle adaptivity and the reordering (host events of the single stepper), the wall
-faces and the MOOD diagnostics. The result agrees
-with the single stepper to round-off (the partial sums are added in a different order).
+`device_grid(Array, pg)`), and each part moves its own positions and orders. A split state refuses conservative wall
+faces, moving boundary pieces, free bodies and active MOOD diagnostics. Particle adaptivity and reordering are
+single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
+with the single stepper to round-off because the per-part partial sums are grouped differently.
+
+The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
+buffers have a separate footprint. `checkpoint_state` stores the global block order, and `restore_checkpoint!`
+can distribute it over a different number of parts.
 """
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
     parts::Vector{P}
-    host::Dict{Any, Any}            # host exchange buffers: a partial type → (recv, acc); `(:max, T)` → those of `_exchange_max!`
+    host::Dict{Any, Any}            # a key per exchange type: one host receive array per part and one accumulator
     ghosts::Dict{Any, Any}          # per wall tag (or group of tags): (the ghost indices, the geometry version they belong to)
 end
 # A caller with the geometry, MOOD settings and flux selection can validate these options before

@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Kinetic wall reductions now share the ghost work across devices. A wall apply hook that opts out of the
+  full gather receives its own mirrored block as `U` and `nothing` as `Y`.
 - Block ghost fits use smaller weight buffers. Static wall runs can fit more particles under the same byte limit.
   Reserve again before stepping with a boundary operator that needs more fit scratch.
 - Custom tableaus for implicit block sources now need at least one stage with `abs(a[i, i]) > T(1e-14)`.
