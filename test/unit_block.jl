@@ -1419,6 +1419,22 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1; mood_substeps = false)])
         @test_throws ArgumentError BlockDevices(eq2, [mkp(1:2, u1), mkp(3:2, u1), mkp(3:4, u1)])
         @test BlockDevices(eq2, [mkp(1:2, u1), mkp(3:4, u1)]) isa BlockDevices
+        validate = HyperCloudCore._validate_split_options
+        off = MOOD(NoStrategy(), NoMOOD(); diagnostics = true)
+        on = MOOD(EPD1(), MOODu1(1e-3); diagnostics = true)
+        @test isnothing(validate(off; wall_faces = false, moving_pieces = false, free_bodies = false))
+        off_parts = [mkp(1:2, off), mkp(3:4, off)]
+        @test all(pt -> isnothing(mood_diagnostics(pt.ts)), off_parts)
+        @test BlockDevices(eq2, off_parts) isa BlockDevices
+        @test_throws "wall faces (`wall_faces`, conservative walls) are not available" validate(off; wall_faces = true, moving_pieces = false, free_bodies = false)
+        @test_throws "the MOOD diagnostics are not available" validate(on; wall_faces = false, moving_pieces = false, free_bodies = false)
+        @test_throws "the MOOD diagnostics are not available" BlockDevices(eq2, [mkp(1:2, on), mkp(3:4, on)])
+
+        @test_throws "moving boundary pieces are not supported" validate(off; wall_faces = false, moving_pieces = true, free_bodies = false)
+        @test_throws "free bodies are not supported" validate(off; wall_faces = false, moving_pieces = false, free_bodies = true)
+        # Free bodies are also moving pieces. Preserve the existing error precedence.
+        @test_throws "moving boundary pieces are not supported" validate(off; wall_faces = false, moving_pieces = true, free_bodies = true)
+
         # reserved stage buffers (sized for one block) are refused when the block stepper is built
         inner_r = GeneralRKTimeStepper(BlockOf(eq2, 1), interp(2), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
         reserve!(grid(N, 2), inner_r; limit = 10^9)

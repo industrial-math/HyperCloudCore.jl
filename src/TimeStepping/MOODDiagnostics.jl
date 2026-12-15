@@ -179,9 +179,11 @@ function MOODDiagnostics{T}(::Type{AT}, W::Int) where {T, AT <: AbstractArray}
         gi(), Growable{UInt16}(AT), gi(), gt(), gt(), gt(), gt(), gt(), gi(), gi(), gi(), gi(), gi(), gt(), W,
         Ref(0), Ref(0), Ref(0), Ref(0), Ref(0))
 end
-# The container of a stepper for the states of `eq` (nothing unless the MOOD object asks for diagnostics)
+_records_mood_diagnostics(mood::MOOD) = mood.diagnostics && !(mood.criterion isa NoMOOD)
+
+# The container of a stepper for the states of `eq` (nothing unless an active MOOD object asks for diagnostics)
 _new_diagnostics(mood::MOOD, ::Type{T}, W::Int, ::Type{AT}) where {T, AT} =
-    (mood.diagnostics && !(mood.criterion isa NoMOOD)) ? MOODDiagnostics{T}(AT, W) : nothing
+    _records_mood_diagnostics(mood) ? MOODDiagnostics{T}(AT, W) : nothing
 
 _block_buffers(d::MOODDiagnostics) = (d.rejections, d.reasons, d.component, d.violation, d.range, d.scale, d.tolerance, d.transport)
 _particle_buffers(d::MOODDiagnostics) = (d.drops, d.floor_rejections, d.dropped_steps, d.lowered_steps, d.lowered_edges)

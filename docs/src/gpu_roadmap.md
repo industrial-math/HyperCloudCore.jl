@@ -179,6 +179,11 @@ work-items per group (private memory or registers grow with the state size: on P
 kernel's limit, and keeps that choice; the limit is checked before anything runs, so the first launch has
 no side effects.
 
+A split `BlockDevices` state does not support wall faces, moving boundary pieces, free bodies or a MOOD
+diagnostics recorder. The internal `_validate_split_options` checks these options from geometry flags, MOOD
+settings and wall-face selection, so runners can check them before building device parts. When MOOD is off,
+the diagnostics flag creates no recorder and is accepted.
+
 ## Slot layout
 
 The per-slot arrays (`indices`, `weights`, `distances`, and the stepper's gather buffers) have two
