@@ -598,9 +598,11 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
     foreach(b -> ensure_capacity!(b, N), _scratch_buffers(gs))
     ensure_capacity!(gs.wt, n * S)
     wall = out_w !== nothing || (mirror isa Val{true} && _uses_wall_state(op))
-    wt_w = wall ? (ensure_capacity!(gs.wt_w, n * S); gs.wt_w) : nothing
+    # Keep one kernel specialization for both cases: dropping the wall array from the fit
+    # changes the target weights by round-off on the KA CPU backend.
+    wall && ensure_capacity!(gs.wt_w, n * S)
     foreach_particle(_ghost_geometry_body!, backend, n,
-        (listed, gs, wt_w, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.particle_orders,
+        (listed, gs, wall, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.particle_orders,
          nb.ranges, nb.indices, nb.weight_func, wrap, gm, tag, valQ, mirror, Val(D)))
     args = ((PerBlock(buf), _per_block(out), out_w === nothing ? nothing : _per_block(out_w)), gs,
             c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures,
@@ -615,7 +617,7 @@ _per_block(x) = PerBlock(x)
 
 # Kernel bodies (see Backend.jl): the geometry of ghost `i` (its donor, the degree whose moment matrix factorises, the
 # fit's weights at the target and at the wall point), and the fit of one block from it
-@inline function _ghost_geometry_body!(row, listed, gs::GhostFitScratch, wt_w, pos, isb, tags, normals, wdist, orders, ranges,
+@inline function _ghost_geometry_body!(row, listed, gs::GhostFitScratch, wall::Bool, pos, isb, tags, normals, wdist, orders, ranges,
                                        indices, wf, wrap, gm, tag, ::Val{Q}, ::Val{MIRROR}, ::Val{D}) where {Q, MIRROR, D}
     @inbounds begin
         i = listed[row]
@@ -625,8 +627,8 @@ _per_block(x) = PerBlock(x)
         j, q = _ghost_donor(i, x_t, pos, isb, orders, ranges, indices, L, Li, Val(Q), Val(D))
         gs.donor[i] = j
         j == 0 && return nothing
-        q_ok, _ = _fit_weights(Val(Q), q, _StoreWeights(gs.wt, wt_w, (row - 1) * S), x_w, j, x_t, ranges[j], indices, pos, isb,
-                               L, Li, wf, invL)
+        q_ok, _ = _fit_weights(Val(Q), q, _StoreWeights(gs.wt, gs.wt_w, (row - 1) * S, wall), x_w, j, x_t, ranges[j], indices,
+                               pos, isb, L, Li, wf, invL)
         gs.degree[i] = q_ok
     end
     return nothing
@@ -703,10 +705,11 @@ end
 # `off + t` (the block pipeline's geometry pass), `_SumStates` sums them into the states of `buf` (the standard condition:
 # the same products summed in the same order as `_weighted_fit`; the wall-point value with `wall` only) and gives
 # `(U, U_w)`, the donor's state for both where no degree factorises.
-struct _StoreWeights{V, W}
+struct _StoreWeights{V}
     wt::V
-    wt_w::W
+    wt_w::V
     off::Int
+    wall::Bool
 end
 struct _SumStates{V}
     buf::V
@@ -721,7 +724,7 @@ end
 @inline function _sink_add(s::_StoreWeights, acc, t, m, a, aw)
     @inbounds begin
         s.wt[s.off + t] = a
-        s.wt_w === nothing || (s.wt_w[s.off + t] = aw)
+        s.wall && (s.wt_w[s.off + t] = aw)
     end
     return nothing
 end
