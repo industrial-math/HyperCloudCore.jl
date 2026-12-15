@@ -223,7 +223,10 @@ reflected into another block), the scratch array. `wall_reduction_type(op, eq)` 
 reflection. Kernel functions, as the operators themselves.
 """
 wall_reduction_type(op, eq) = nothing
-"The reduction of a wall operator over the mirrored blocks of ghost `g` (see [`wall_reduction_type`](@ref)); on a state split over devices it runs on every part over the gathered ghost rows of all blocks."
+"""
+The reduction of a wall operator over the mirrored blocks of ghost `g` (see [`wall_reduction_type`](@ref)).
+On a state split over devices, each part reduces its own share of ghosts using the gathered rows of all blocks.
+"""
 block_wall_reduce(op, eq, Y, N, nb, g, wall) = error("`block_wall_reduce` not implemented for $(typeof(op)) on $(typeof(eq))")
 "The reduction of an operator that takes the wall-point states too (`uses_wall_state`): `Yw` holds them, block-major like `Y`."
 block_wall_reduce(op, eq, Y, N, nb, g, wall, Yw) = error("`block_wall_reduce` with the wall-point states not implemented for $(typeof(op)) on $(typeof(eq))")

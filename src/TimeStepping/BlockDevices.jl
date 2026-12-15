@@ -381,13 +381,16 @@ function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::I
     return nothing
 end
 
+# The part's scratch stores rows for its boundary particles, read through the particle-to-row map.
+function _part_ghost_rows(pt::BlockPart, scratch, N::Int)
+    gmap, ng = _ghost_rows!(pt.ts, pt.pg)
+    return _GhostRows(parent(scratch), parent(gmap), N, ng)
+end
 # A kinetic wall on a split state: the mirrored ghost rows of all blocks of the tag (or group of tags), gathered from
 # the parts and given to every part
 function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
-    # (the part's scratch holds the rows of its boundary particles, `_ghost_rows!`: read by the particle through the map)
-    scratch(pt, g) = ((gmap, ng) = _ghost_rows!(pt.ts, pt.pg); _GhostRows(parent(g), parent(gmap), N, ng))
-    rows = (1, pt -> scratch(pt, pt.ts.ghost_scratch))
-    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> scratch(pt, pt.ts.ghost_scratch_w))) : (rows,))
+    rows = (1, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch, N))
+    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch_w, N))) : (rows,))
     return nothing
 end
 function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)
@@ -487,8 +490,7 @@ function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int
     length(parts) == 1 && return _parts_mirror!(_NoExchange(), parts, bc, tag, eq, i, t, N)
     _foreach_part(pt -> _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, _num_local(pt.ts)), parts)
     shared = !wall_apply_reads_blocks(_kop(first(parts).ts, bc), eq)
-    scratch(pt, g) = ((gmap, ng) = _ghost_rows!(pt.ts, pt.pg); _GhostRows(parent(g), parent(gmap), N, ng))
-    slots = ((1, pt -> scratch(pt, pt.ts.ghost_scratch)), (2, pt -> scratch(pt, pt.ts.ghost_scratch_w)))
+    slots = ((1, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch, N)), (2, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch_w, N)))
     if shared
         _gather_share_rows!(devs, tag, N, uses_wall_state(bc.op) ? slots : (slots[1],))
     else

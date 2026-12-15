@@ -16,8 +16,9 @@ changelog.
   application uses only its local mirrored block gather all blocks for their own ghost share. The default
   keeps the full gather for operators that read the ghost rows during application. The per-stepper memory
   estimate excludes the split exchange buffers.
-- On one V100-SXM3-32GB, the prototype took 2.49, 1.88 and 1.55 s/step for 2, 4 and 8 parts on one Float64
-  cube with a 40³ cloud and 16³ velocities. At 8 parts the row exchange took 52% of the step.
+- On one multi-GPU node with V100-SXM3-32GB GPUs, the Float64 prototype used a cube with a 40³ particle cloud
+  and 16³ velocities. It took 2.49, 1.88 and 1.55 s/step on 2, 4 and 8 GPUs, respectively, with one part per GPU.
+  At 8 GPUs the row exchange took 52% of the step.
 - Block ghost fits reuse weight rows across fitted tags and wall groups. Only operators that read the wall-point
   fit reserve its weights. On a static Float64 BGK box with 429 particles, mixed fitted boundaries and diffuse
   walls, target weights fell from 126,984 to 20,128 bytes and wall-point weights from 126,984 to 18,352 bytes
