@@ -897,6 +897,7 @@ function _storage_plan(ts::BlockTimeStepper{D, W, T}, moving::Bool) where {D, W,
     ars = IMEX_ARS222_Tableau(T, bt.a[2, 2])
     bt.a == ars.a && bt.a_t == ars.a_t && bt.c == ars.c && bt.c_t == ars.c_t &&
         _solves_implicit(bt, 2) && _solves_implicit(bt, 3) || return nothing
+    _explicit_rhs_written(sb, 2) || return nothing
     e1, e2 = sb.K_E_stages[1:2]
     y2 = sb.Y_stages[2]
     i2, i3 = sb.K_I_stages[2:3]

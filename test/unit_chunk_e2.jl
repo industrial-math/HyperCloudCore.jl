@@ -131,6 +131,22 @@ end
             @test split(false) == split(true)
         end
 
+        @testset "Unused E2 with custom gamma ($T)" for T in (Float32, Float64)
+            gamma = T(2)^precision(T)
+            tableau = IMEX_ARS222_Tableau(T, gamma)
+            a = chunk_e2_fixture(T, Val(1), 3; tableau)
+            b = deepcopy(a)
+            @test iszero(tableau.a_t[3, 2])
+            C._CHUNK_E2[] = false
+            expected = memory_estimate(a.pg, a.ts, a.bs, a.scheme)
+            C._CHUNK_E2[] = true
+            @test memory_estimate(b.pg, b.ts, b.bs, b.scheme) == expected
+            dt = T(0.001) / gamma
+            @test chunk_e2_step!(a, false, 0, dt) == chunk_e2_step!(b, true, 0, dt)
+            @test isempty(b.ts.stages.K_E_stages[2])
+            @test all(u -> all(isfinite, u), parent(b.bs.data))
+        end
+
         @testset "KA CPU, common and rare paths, short tail" begin
             set_backend!(KABackend(C.KA.CPU()))
             _, b = check_chunk_e2(Float64, Val(1), 3; rare = true)
