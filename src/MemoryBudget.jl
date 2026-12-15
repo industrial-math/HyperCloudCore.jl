@@ -128,8 +128,6 @@ struct _GhostFitWeights{G <: Growable}
     particles::Int
 end
 _element_bytes(b::_GhostFitWeights) = cld(max(b.rows, 0) * b.stride * _element_bytes(b.g), max(b.particles, 1))
-# Include an old buffer when a stepper is used on a new grid, so reserving can release it.
-_ghost_weights(g, stride, rows, N) = rows >= 0 || _has_budgeted_storage(g) ? (_GhostFitWeights(g, stride, rows, N),) : ()
 # The scratch of the scheme (the interaction buffer, the gradient cache) is replicated for the blocks of one launch
 function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     sb, nb = ts.stages, length(ts.blocks)
@@ -138,8 +136,9 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     _, N, _, stride = ts.ghost_rows[]
     target_rows, wall_rows = ts.ghost_fit_rows[]
     ghost_fit = _has_budgeted_storage(geom.donor) ? _scratch_buffers(geom) : ()
-    target_weights = _ghost_weights(geom.wt, stride, target_rows, N)
-    wall_weights = _ghost_weights(geom.wt_w, stride, wall_rows, N)
+    # Reserve unused weights at zero capacity so a change of boundary operator cannot grow them.
+    target_weights = _GhostFitWeights(geom.wt, stride, target_rows, N)
+    wall_weights = _GhostFitWeights(geom.wt_w, stride, wall_rows, N)
     return (_stage_particle_buffers(sb, moving, nb, _has_implicit(ts))...,
             (moving ? (ts.grid_w,) : ())...,
             ts.donors,
@@ -148,7 +147,7 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (_has_budgeted_storage(ts.ghost_scratch_w) ? (_ghost_rows_buffer(ts, ts.ghost_scratch_w, nb, moving),) : ())...,
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
             (_scheme_flux(sb.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(sb.divergence_interpolator).slot, nc),) : ())...,
-            ghost_fit..., target_weights..., wall_weights...,
+            ghost_fit..., target_weights, wall_weights,
             (_has_budgeted_storage(ts.ghost_map) ? (ts.ghost_map,) : ())...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
@@ -310,7 +309,8 @@ largest particle capacity whose `memory_estimate` fits `limit` bytes less the fr
 and the new array at the same time). Call it on the objects of the run that live on the device, right
 after construction and before the first step. `slots_per_particle` defaults to what the current
 neighbour lists occupy (the host grid's search is the "CPU pretest" of the run); raise it for a moving or
-adaptive run whose neighbourhoods grow. Throws an `ArgumentError` if the current particle count or
+adaptive run whose neighbourhoods grow. Reserve again before stepping after a change of boundary
+operators that requires more ghost-fit scratch. Throws an `ArgumentError` if the current particle count or
 neighbour lists do not fit the limit. Returns `(; particles, slots, bytes, limit)`: the reserved
 capacities and the bytes the buffers occupy.
 """

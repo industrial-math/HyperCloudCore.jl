@@ -1067,7 +1067,10 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         advance!((t, d) -> ts(eq_b, pg, bs, t, d), 0.3, dt)
         @test length(parent(ts.ghost_scratch)) == 4 * cld(r.particles * ng, pg.meta.N)
         @test all(i -> all(isfinite, block_view(bs, 3)[i]), 1:pg.meta.N)
-        @test isempty(ts.ghost_geom.wt_w) && !ts.ghost_geom.wt_w.fixed
+        @test isempty(ts.ghost_geom.wt_w) && ts.ghost_geom.wt_w.fixed
+        pg.geometry.bc_map[1] = MirrorBC(WallProbe())
+        @test_throws CapacityError ts(eq_b, pg, bs, 0.3, dt)
+        @test isempty(ts.ghost_geom.wt_w)
         # a run that cannot grow (`_exact_sizes!`: a static grid without adaptivity): the state and the buffers of the
         # stepper and the scheme use exact capacities, including the scheme's first CFL calculation.
         pg = block_pg_1d(60, 2; bc = bcw())
@@ -1165,7 +1168,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         # A later reservation for conditions that use only the target fit releases the old wall weights.
         pgf.geometry.bc_map[2] = MirrorBC()
         reserve!(objs...; limit, tolerance = 0, slots_per_particle = spp)
-        @test isempty(tsf.ghost_geom.wt_w)
+        @test isempty(tsf.ghost_geom.wt_w) && tsf.ghost_geom.wt_w.fixed
     end
 
     @testset "One launch per pass over the (particle, block) pairs: launch counts, chunks, the package's conditions" begin
