@@ -7,7 +7,8 @@ break.
 
 ## Unreleased
 
-- The block stepper saves memory on 2-D kinetic runs with small velocity grids. Median steps were as fast
+- The block stepper saves memory on 2-D kinetic runs with MUSCL order 1 or 2 and few velocity components (measured:
+  the 256-component wave and lid cavity; larger states keep the former width). Median steps were as fast
   or faster at the narrower width in the measured wave and lid cavity. Set `blocks_per_launch = 32`
   (`:PDE_blocks_per_launch => 32` in HyperCloud) for the previous width with eight components per block.
 - Block ghost fits use smaller weight buffers. Static wall runs can fit more particles under the same byte limit.

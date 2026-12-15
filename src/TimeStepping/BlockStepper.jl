@@ -703,8 +703,8 @@ Every pass runs in **one launch over all blocks** (`foreach_block`: `nb · N` wo
 the standard stepper on the views of the blocks), except the passes that use per-particle scratch of the scheme (the
 pre-pass and the flux pass with the interaction buffer and the gradient cache, the `MOODu2` pre-pass), which run over
 `blocks_per_launch` blocks at a time with the scratch replicated that many times (see `memory_estimate`).
-`:auto` starts with up to `max(1, 256 ÷ W)` blocks per launch. For 2-D MUSCL with a linear reconstruction
-basis and `W = 8`, it halves the launch width while it is at least 16 blocks and the gradient scratch is
+`:auto` starts with up to `max(1, 256 ÷ W)` blocks per launch. For 2-D MUSCL of order 1 or 2 (a linear reconstruction
+basis) and `W = 8`, it halves the launch width while it is at least 16 blocks and the gradient scratch is
 larger than one full state.
 `0` runs all available blocks at once. A launch of `N` work-items per block never filled a GPU and paid
 the launch latency `nb` times per pass.

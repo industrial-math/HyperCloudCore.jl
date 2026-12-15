@@ -12,8 +12,9 @@ changelog.
 
 ### Changed
 
-- The automatic launch width for 2-D MUSCL with a linear reconstruction basis and block width 8 shrinks when
-  the per-launch gradient scratch exceeds one full state. The measured 256-component wave and conservative lid
+- The automatic launch width for 2-D MUSCL of order 1 or 2 (a linear reconstruction basis; order 3 keeps the former
+  width) with block width 8 shrinks, from a width of at least 16 blocks, when the per-launch gradient scratch
+  exceeds one full state. The measured 256-component wave and conservative lid
   cavity use 16 blocks instead of 32.
   Their peak memory went from 4.00 to 3.50 GiB and from 3.81 to 3.39 GiB. Median seconds per step on the B200
   (PCIe V100) went from 0.0672 to 0.0557 (0.1737 to 0.1464) for the wave and from 0.1199 to 0.1191

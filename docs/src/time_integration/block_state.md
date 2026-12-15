@@ -169,7 +169,7 @@ of 8) launched 27 600 kernels per step in that version. Any other boundary condi
 through its functor.
 
 The default `:auto` starts with `C = min(B, max(1, 256 ÷ W))` blocks per launch, where `B` is the number of blocks
-available to the stepper. In 2-D MUSCL with a linear reconstruction basis and `W = 8`, it halves `C` (rounding down)
+available to the stepper. In 2-D MUSCL of order 1 or 2 (a linear reconstruction basis) and `W = 8`, it halves `C` (rounding down)
 while `C ≥ 16` and `8 * D * C > M`. The two sides count scalars per particle in the launch's gradient scratch and
 one full state, respectively. `M` counts all state components, including all species of a mixture. For a state split over devices,
 `B` counts a part's blocks and `M` still counts the whole equation. Use `blocks_per_launch = max(1, 256 ÷ W)`
