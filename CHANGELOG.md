@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
 ### Changed
 
 - The initial cloud next to a moving piece or free body is settled by the sweep's rules: the grid constructor applies
