@@ -766,6 +766,7 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     ghost_list_host::_GhostListHost
     ghost_map::GI                   # the row of every boundary particle in the ghost scratch (`_ghost_rows!`, per particle)
     ghost_rows::Base.RefValue{NTuple{4, Int}}   # (geometry version, N, ghost count, fit stencil `max_nb + 1`) the map was made for
+    ghost_fit_rows::Base.RefValue{Tuple{Int, Int}}   # largest target and wall-point fit launches for the memory budget
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
     kernel_pde::KEQ                 # the equation as its kernels get it (`kernel_tables`: its tables on the stepper's storage)
 end
@@ -815,7 +816,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi),
                             typeof(gg), typeof(gf), typeof(bt), typeof(keq)}(
         eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, blocks,
-        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), bt, keq)
+        Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), Ref((-1, -1)), bt, keq)
 end
 
 # The equation the kernels of the stepper get: the form with its tables on the stepper's storage (`kernel_tables`, built

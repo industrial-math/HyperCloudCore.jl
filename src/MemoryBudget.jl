@@ -79,24 +79,27 @@ function _prepare_budget!(ts::BlockTimeStepper, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
     _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
     _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)
+    # The scratch is reused across launches. A block wall can fit a group of tags in one launch.
+    # A count of −1 means no condition uses this buffer, including on a cloud that grows.
+    target_rows, wall_rows = -1, -1
     for (tag, bc) in pg.geometry.bc_map
-        _is_block_wall(bc, ts.pde) && _wall_params!(ts, bc, tag, ts.pde)
-        _ghost_budget!(ts, bc)
-        # (the ghost list of a tag with ghost fits: at most one entry per particle, see `_tag_list!`)
-        (bc isa MirrorBC || bc isa ExtrapolationBC) && _tag_list!(ts, pg, tag)
-        # (the group of walls with the same condition, see `_parts_apply_bcs!`)
+        bc isa Union{ExtrapolationBC, MirrorBC} || continue
+        _, n = _tag_list!(ts, pg, tag)
         if _is_block_wall(bc, ts.pde)
+            _wall_params!(ts, bc, tag, ts.pde)
             group = _wall_group(pg.geometry, tag, bc)
-            length(group) > 1 && _tag_list!(ts, pg, group)
+            length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group))
         end
-        # (an operator that takes the wall-point states fills the second scratch: made here so that it is priced)
-        bc isa MirrorBC && uses_wall_state(bc.op) && ensure_capacity!(ts.ghost_scratch_w, 1)
+        target_rows = max(target_rows, n)
+        if bc isa MirrorBC && uses_wall_state(bc.op)
+            wall_rows = max(wall_rows, n)
+            ensure_capacity!(ts.ghost_scratch_w, 1)
+        end
     end
+    target_rows >= 0 && foreach(b -> ensure_capacity!(b, 1), _scratch_buffers(ts.ghost_geom))
+    ts.ghost_fit_rows[] = (target_rows, wall_rows)
     return nothing
 end
-# (the per-ghost scratch of the ghost fits: made, and so priced, once a tag has a fitted condition)
-_ghost_budget!(ts::BlockTimeStepper, ::Any) = nothing
-_ghost_budget!(ts::BlockTimeStepper, ::Union{ExtrapolationBC, MirrorBC}) = foreach(b -> ensure_capacity!(b, 1), _scratch_buffers(ts.ghost_geom))
 # A lazy buffer enters the budget once it has storage or a fixed capacity.
 _has_budgeted_storage(g::Growable) = !isempty(parent(g)) || g.fixed
 struct _Blocked{G <: Growable}
@@ -121,16 +124,22 @@ _element_bytes(b::_GhostShare) = cld(b.nb * b.ng * _element_bytes(b.g), b.N)
 struct _GhostFitWeights{G <: Growable}
     g::G
     stride::Int
+    rows::Int
+    particles::Int
 end
-_element_bytes(b::_GhostFitWeights) = b.stride * _element_bytes(b.g)
+_element_bytes(b::_GhostFitWeights) = cld(max(b.rows, 0) * b.stride * _element_bytes(b.g), max(b.particles, 1))
+# Include an old buffer when a stepper is used on a new grid, so reserving can release it.
+_ghost_weights(g, stride, rows, N) = rows >= 0 || _has_budgeted_storage(g) ? (_GhostFitWeights(g, stride, rows, N),) : ()
 # The scratch of the scheme (the interaction buffer, the gradient cache) is replicated for the blocks of one launch
 function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     sb, nb = ts.stages, length(ts.blocks)
     nc = _launch_width(ts, nb)
     geom = ts.ghost_geom
-    stride = ts.ghost_rows[][4]
-    ghost_fit = _has_budgeted_storage(geom.donor) ?
-        (_scratch_buffers(geom)..., _GhostFitWeights(geom.wt, stride), _GhostFitWeights(geom.wt_w, stride)) : ()
+    _, N, _, stride = ts.ghost_rows[]
+    target_rows, wall_rows = ts.ghost_fit_rows[]
+    ghost_fit = _has_budgeted_storage(geom.donor) ? _scratch_buffers(geom) : ()
+    target_weights = _ghost_weights(geom.wt, stride, target_rows, N)
+    wall_weights = _ghost_weights(geom.wt_w, stride, wall_rows, N)
     return (_stage_particle_buffers(sb, moving, nb, _has_implicit(ts))...,
             (moving ? (ts.grid_w,) : ())...,
             ts.donors,
@@ -139,7 +148,7 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
             (_has_budgeted_storage(ts.ghost_scratch_w) ? (_ghost_rows_buffer(ts, ts.ghost_scratch_w, nb, moving),) : ())...,
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
             (_scheme_flux(sb.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(sb.divergence_interpolator).slot, nc),) : ())...,
-            ghost_fit...,
+            ghost_fit..., target_weights..., wall_weights...,
             (_has_budgeted_storage(ts.ghost_map) ? (ts.ghost_map,) : ())...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
@@ -157,12 +166,12 @@ _capacity(::Growable, n) = n
 _capacity(b::_Blocked, n) = b.nb * n
 _capacity(b::_GhostShare, n) = max(b.nb * cld(n * b.ng, b.N), 1)
 _particle_capacity(b, n, slots, layout) = _capacity(b, n)
-_particle_capacity(b::_GhostFitWeights, n, slots, ::Nothing) = n * b.stride
-# Fit storage is dense at the longest stencil. On a growable grid the neighbour reservation
-# bounds its length: N times that stencil in slot-major, possibly only one long row in row-major.
+_particle_capacity(b::_GhostFitWeights, n, slots, ::Nothing) = clamp(b.rows, 0, n) * b.stride
+# For a growable reservation every particle may fall in one fitted tag or group. The neighbour
+# reservation bounds the longest stencil: N times that stencil in slot-major, possibly only one long row in row-major.
 # Each stencil adds its donor to the neighbours (at most N distinct particles in the fit).
-_particle_capacity(::_GhostFitWeights, n, slots, ::Type{SlotMajorSlots}) = min(n * n, n + slots)
-_particle_capacity(::_GhostFitWeights, n, slots, ::Type{RowMajorSlots}) = n * min(n, slots + 1)
+_particle_capacity(b::_GhostFitWeights, n, slots, ::Type{SlotMajorSlots}) = b.rows < 0 ? zero(n) : min(n * n, n + slots)
+_particle_capacity(b::_GhostFitWeights, n, slots, ::Type{RowMajorSlots}) = b.rows < 0 ? zero(n) : n * min(n, slots + 1)
 
 """
     slots_per_particle(pg::ParticleGrid) -> Float64
@@ -188,8 +197,9 @@ end
     memory_estimate(pg::ParticleGrid, objs...; particles = pg.meta.N, slots = _slots_needed(pg)) -> NamedTuple
 
 Prices registered grid, stepper and interpolator buffers for the current layout. Supplying `particles`
-or `slots` prices a reservation of those capacities. For grids that can change, this budgets ghost-fit
-weights for the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
+or `slots` prices a reservation of those capacities. Ghost-fit scratch prices the largest launch
+that uses each array. For growable reservations, every particle may be in one such launch and
+use the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
 describe the current stencil and ghost share. The total `bytes` prices the integer ghost rows and, for a
 reservation, the full stencil allowance. It includes `fixed` bytes for such arrays as the cell list and
 per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.

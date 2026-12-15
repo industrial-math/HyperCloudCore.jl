@@ -556,10 +556,10 @@ Per-ghost geometry of the ghost fits of a block-major state, computed once per b
 (`_ghost_geometry_body!`) and reused by every block (`_ghost_apply_body!`): the donor (`0`: none), the degree whose
 moment matrix factorised (`-1`: none, the donor's value is used), and the fit as weights of the stencil's states: its
 value at the target is `Σ_t wt[t] U_t` and at the wall point `Σ_t wt_w[t] U_t` over the donor and its interior
-neighbours (`S = max_nb + 1` entries per particle, at `(i − 1) S`). Every block's fit is then a weighted sum instead of
-the moment sums, the weight function and the triangular solves anew; the standard condition computes the same weights
-and sums them at once (`_ghost_fit_body!`). The block stepper holds these in `Growable` buffers on its storage.
-The memory budget includes one donor and degree per particle and both weight arrays.
+neighbours. Donors and degrees are indexed by particle. Weight rows follow the active tag list, with
+`max_nb + 1` entries per listed ghost, and the wall-point weights are stored only when the operator
+reads that fit. Every block's fit is then a weighted sum. The standard condition computes the weights
+and sums them at once (`_ghost_fit_body!`). The block stepper keeps these buffers on its storage.
 """
 struct GhostFitScratch{T, GI <: AbstractVector{Int}, GT <: AbstractVector{T}}
     donor::GI
@@ -583,7 +583,9 @@ _scratch_buffers(g::GhostFitScratch) = (g.donor, g.degree)
 # wall state, the standard fit only when it is requested.
 function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val,
                                    blocks::UnitRange{Int}, gs::GhostFitScratch; block_offset::Int = 0, out_w = nothing,
-                                   list = nothing) where {D, M, T}
+                                   list) where {D, M, T}
+    listed, n = list
+    (n == 0 || isempty(blocks)) && return nothing
     valQ = _ghost_degree(valQ, Val(D))
     nb   = pg.neighbor
     N    = pg.meta.N
@@ -594,18 +596,16 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
     c = pg.core
     backend = get_backend()
     foreach(b -> ensure_capacity!(b, N), _scratch_buffers(gs))
-    ensure_capacity!(gs.wt, N * S)
-    ensure_capacity!(gs.wt_w, N * S)
-    geom_args = (gs, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.particle_orders, nb.ranges, nb.indices, nb.weight_func,
-                 wrap, gm, tag, valQ, mirror, Val(D))
-    # (`list = (indices, n)`: the ghosts of the tag only, see `_tag_list!`; the same per-ghost work either way)
-    list === nothing ? foreach_particle(_ghost_geometry_body!, backend, N, geom_args) :
-                       foreach_listed(_ghost_geometry_body!, backend, list..., geom_args)
-    foreach_block(_ghost_apply_body!, backend, N, blocks,
-        ((PerBlock(buf), _per_block(out), out_w === nothing ? nothing : _per_block(out_w)), gs,
-         c.positions, c.is_boundary, c.tags, c.normals,
-         c.wall_distances, c.wall_curvatures,
-         nb.ranges, nb.indices, wrap, gm, tag, op, PerBlockEq(eq), mirror, bounded); block_offset, list)   # (17 arguments)
+    ensure_capacity!(gs.wt, n * S)
+    wall = out_w !== nothing || (mirror isa Val{true} && _uses_wall_state(op))
+    wt_w = wall ? (ensure_capacity!(gs.wt_w, n * S); gs.wt_w) : nothing
+    foreach_particle(_ghost_geometry_body!, backend, n,
+        (listed, gs, wt_w, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.particle_orders,
+         nb.ranges, nb.indices, nb.weight_func, wrap, gm, tag, valQ, mirror, Val(D)))
+    args = ((PerBlock(buf), _per_block(out), out_w === nothing ? nothing : _per_block(out_w)), gs,
+            c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures,
+            nb.ranges, nb.indices, wrap, gm, tag, op, PerBlockEq(eq), mirror, bounded)
+    foreach_pairs(_ghost_apply_pair!, backend, n, length(blocks), (listed, N, first(blocks), block_offset, args))
     return nothing
 end
 
@@ -615,22 +615,30 @@ _per_block(x) = PerBlock(x)
 
 # Kernel bodies (see Backend.jl): the geometry of ghost `i` (its donor, the degree whose moment matrix factorises, the
 # fit's weights at the target and at the wall point), and the fit of one block from it
-@inline function _ghost_geometry_body!(i, gs::GhostFitScratch, pos, isb, tags, normals, wdist, orders, ranges, indices, wf,
-                                       wrap, gm, tag, ::Val{Q}, ::Val{MIRROR}, ::Val{D}) where {Q, MIRROR, D}
+@inline function _ghost_geometry_body!(row, listed, gs::GhostFitScratch, wt_w, pos, isb, tags, normals, wdist, orders, ranges,
+                                       indices, wf, wrap, gm, tag, ::Val{Q}, ::Val{MIRROR}, ::Val{D}) where {Q, MIRROR, D}
     @inbounds begin
+        i = listed[row]
         (isb[i] && (tag == 0 || tags[i] == tag)) || return nothing      # (tag 0: a group of walls, every listed ghost)
         L, Li, invL, S = wrap
         x_w, x_t = _ghost_points(i, pos, normals, wdist, gm, Val(MIRROR))
         j, q = _ghost_donor(i, x_t, pos, isb, orders, ranges, indices, L, Li, Val(Q), Val(D))
         gs.donor[i] = j
         j == 0 && return nothing
-        q_ok, _ = _fit_weights(Val(Q), q, _StoreWeights(gs.wt, gs.wt_w, (i - 1) * S), x_w, j, x_t, ranges[j], indices, pos, isb,
+        q_ok, _ = _fit_weights(Val(Q), q, _StoreWeights(gs.wt, wt_w, (row - 1) * S), x_w, j, x_t, ranges[j], indices, pos, isb,
                                L, Li, wf, invL)
         gs.degree[i] = q_ok
     end
     return nothing
 end
-@inline function _ghost_apply_body!(i, bufs, gs::GhostFitScratch, pos, isb, tags, normals, wdist, curvs, ranges, indices,
+# The launch index selects the fit's weight row, while the particle index selects the states and geometry.
+@inline function _ghost_apply_pair!(row, c, listed, N, b0, off, args)
+    b = b0 + c - 1
+    i = @inbounds listed[row]
+    _ghost_apply_body!(row, i, map(@inline(x -> _block_arg(x, b, c, N, off)), args)...)
+    return nothing
+end
+@inline function _ghost_apply_body!(row, i, bufs, gs::GhostFitScratch, pos, isb, tags, normals, wdist, curvs, ranges, indices,
                                     wrap, gm, tag, op, eq, mirror::Val{MIRROR}, bounded::Val) where {MIRROR}
     @inbounds begin
         (isb[i] && (tag == 0 || tags[i] == tag)) || return nothing
@@ -648,7 +656,7 @@ end
             _ghost_store!(out, out_w, i, buf[j], buf[j], wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror,
                           bounded)
         else
-            U, Uw, range = _weighted_fit(gs.wt, gs.wt_w, (i - 1) * S, wall, j, buf, ranges[j], indices, isb, bounded)
+            U, Uw, range = _weighted_fit(gs.wt, gs.wt_w, (row - 1) * S, wall, j, buf, ranges[j], indices, isb, bounded)
             _ghost_store!(out, out_w, i, U, Uw, wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror,
                           bounded, range)
         end
@@ -695,22 +703,26 @@ end
 # `off + t` (the block pipeline's geometry pass), `_SumStates` sums them into the states of `buf` (the standard condition:
 # the same products summed in the same order as `_weighted_fit`; the wall-point value with `wall` only) and gives
 # `(U, U_w)`, the donor's state for both where no degree factorises.
-struct _StoreWeights{V}
+struct _StoreWeights{V, W}
     wt::V
-    wt_w::V
+    wt_w::W
     off::Int
 end
 struct _SumStates{V}
     buf::V
     wall::Bool
 end
+# Always check reproduction at the wall when fitting blocks, even when its weights are not stored.
 @inline _wants_wall(::_StoreWeights) = true
 @inline _wants_wall(s::_SumStates) = s.wall
 @inline _sink_fallback(::_StoreWeights, j) = nothing
 @inline _sink_fallback(s::_SumStates, j) = (Uj = (@inbounds s.buf[j]); (Uj, Uj))
 @inline _sink_first(s, j, a, aw) = _sink_add(s, nothing, 1, j, a, aw)
 @inline function _sink_add(s::_StoreWeights, acc, t, m, a, aw)
-    @inbounds s.wt[s.off + t], s.wt_w[s.off + t] = a, aw
+    @inbounds begin
+        s.wt[s.off + t] = a
+        s.wt_w === nothing || (s.wt_w[s.off + t] = aw)
+    end
     return nothing
 end
 @inline function _sink_first(s::_SumStates, j, a, aw)
