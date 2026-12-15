@@ -74,7 +74,6 @@ function (weno::WENO{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS})(
 
     scale_val = minimum(pg.meta.dx)
     dx2 = scale_val^2
-    dx4 = dx2^2
 
     # --- 1. Central Stencil Calculation ---
     @inbounds for global_idx in nb_slice; ib.mask[global_idx] = true; end
@@ -90,13 +89,7 @@ function (weno::WENO{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS})(
     )
     resC = SVector{D, State{M, T}}(ntuple(d -> resC_raw[d], Val(D)))
 
-    # Smoothness indicator from the D first derivatives only: `resC` holds just those, so `k <= D` always and the
-    # Δx⁴ weight of higher-order coefficients is never used (see docs/src/spatial/weno.md)
-    smoothC = zero(State{M, T})
-    @inbounds for k in 1:length(resC)
-        weight = k <= D ? dx2 : dx4 
-        smoothC += (resC[k] .* resC[k]) * weight
-    end
+    smoothC = _weno_smoothness(resC, dx2)
     # The indicators normalised by the local data, s² = max(u_i², IS_C), with the offset 1e-12 relative to it rather
     # than an absolute 1e-12: the weights then do not depend on the scale of `u` (a profile of height 1e-13 is
     # blended like one of height 1, also in Float32, where a relative offset 1e-12 s² itself would underflow). A
@@ -142,11 +135,7 @@ function (weno::WENO{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS})(
         )
         resS = SVector{D, State{M, T}}(ntuple(k -> resS_raw[k], Val(D)))
 
-        smoothS = zero(State{M, T})
-        @inbounds for k in 1:length(resS)
-            weight = k <= D ? dx2 : dx4
-            smoothS += (resS[k] .* resS[k]) * weight
-        end
+        smoothS = _weno_smoothness(resS, dx2)
         # --- 3. Apply Non-Linear Weights ---
         # β = ½ / (IS + ε)², normalised: w_S = β_S / (β_S + β_C) = 1 / (1 + (a_S / a_C)²). The ratio form cannot
         # overflow or underflow to Inf/Inf, which the squared offsets of a tiny field would.
@@ -159,4 +148,13 @@ function (weno::WENO{D, M, T, MAX_ORDER, DIV_ORDER, INTERPS})(
     end
 
     return div_total
+end
+
+# Sum the squared first derivatives in axis order for the central and directional stencils.
+@inline function _weno_smoothness(derivatives::SVector{D, State{M, T}}, dx2) where {D, M, T}
+    smoothness = zero(State{M, T})
+    @inbounds for d in 1:D
+        smoothness += (derivatives[d] .* derivatives[d]) * dx2
+    end
+    return smoothness
 end
