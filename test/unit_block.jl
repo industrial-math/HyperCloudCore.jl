@@ -1205,7 +1205,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         e1 = memory_estimate(pg, ts1, bs, sc)
         @test e2.per_slot == 2 * e1.per_slot - memory_estimate(pg, sc).per_slot
         @test e2.per_particle - e1.per_particle == sizeof(eltype(sc.gradients))
-        @test !HyperCloudCore._has_ghost_geom(ts2)                                       # (no fitted condition: no ghost-fit scratch)
+        @test all(g -> isempty(parent(g)) && !g.fixed, HyperCloudCore._scratch_buffers(ts2.ghost_geom))
         r = reserve!(pg, ts2, bs, sc; limit = 2 * e2.bytes)
         @test ts2.grad_scratch.fixed && length(parent(ts2.grad_scratch)) == 2 * r.particles
         advance!((t, d) -> ts2(eq2, pg, bs, t, d), 0.1, 0.3 * (2 / 60) / 2.0)
@@ -1221,8 +1221,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         set_block_states!((x, b) -> State{2, Float64}(box(x[1], 2b - 1), box(x[1], 2b)), bs_g, pg_g)
         ts_g = BlockTimeStepper(eq2, sc, RK3_SSP_Tableau(Float64))
         e_g = memory_estimate(pg_g, ts_g, bs_g, sc)
-        @test HyperCloudCore._has_ghost_geom(ts_g)
         gsc = HyperCloudCore._scratch_buffers(ts_g.ghost_geom)
+        @test all(g -> !isempty(parent(g)), gsc)
         @test sum(g -> sizeof(eltype(parent(g))), gsc) == 2 * sizeof(Int)
         @test memory_estimate(pg_g, bs_g).per_particle - memory_estimate(pg_g).per_particle == 4 * (sizeof(State{2, Float64}) + 8)
         @test get_time_step(pg_g, eq2, sc, bs_g) == minimum(get_time_step(pg_g, BlockOf(eq2, b), sc; U = block_view(bs_g, b)) for b in 1:4)
@@ -1410,8 +1410,10 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         end
         eq  = Burgers()
         buf = copy(pg.rhos)
+        probe = MirrorBC(WallProbe(); bounded = false)
+        mirror = MirrorBC(; bounded = false)
         for tag in (1, 2)
-            HyperCloudCore._launch_ghost_fit!(pg, buf, tag, eq, 0.0, Val(1), HyperCloudCore._WallOp(WallProbe()), Val(true), Val(false))
+            probe(pg, buf, tag, nothing, eq, 0.0)
         end
         for i in 1:pg.meta.N
             pg.core.is_boundary[i] || continue
@@ -1421,7 +1423,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         end
         # the plain mirror (no operator) gives the field at the mirror point instead
         buf2 = copy(pg.rhos)
-        HyperCloudCore._launch_ghost_fit!(pg, buf2, 1, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing), Val(true), Val(false))
+        mirror(pg, buf2, 1, nothing, eq, 0.0)
         g1 = findfirst(i -> pg.core.is_boundary[i] && pg.core.tags[i] == 1, 1:pg.meta.N)
         x_m = pg.core.positions[g1][1] - 2 * pg.core.wall_distances[g1] * pg.core.normals[g1][1]
         @test abs(buf2[g1][1] - field(x_m)) < 1e-12 && abs(field(x_m) - field(-1.0)) > 1e-3
@@ -1437,7 +1439,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         end
         # the standard condition is the block fit with one block: the same weights summed in the same order, bit for bit
         buf3 = copy(pg.rhos)
-        HyperCloudCore._launch_ghost_fit!(pg, buf3, 2, eq, 0.0, Val(1), HyperCloudCore._WallOp(nothing), Val(true), Val(false))
+        mirror(pg, buf3, 2, nothing, eq, 0.0)
         @test all(i -> !(pg.core.is_boundary[i] && pg.core.tags[i] == 2) || buf3[i] == out[i], 1:pg.meta.N)
         # a block wall with a reduction that takes the wall-point states: the stepper fills the second scratch and prices it
         # (unbounded fits: the clamp of `bounded` would hold the outermost ghost's wall value, 3 Δx from its mirror point,

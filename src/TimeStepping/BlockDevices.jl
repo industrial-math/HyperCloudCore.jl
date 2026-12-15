@@ -79,7 +79,7 @@ device, the mirrored ghost rows of the kinetic walls:
   ([`block_partial`](@ref), by default the equation's [`block_moments`](@ref)), the frame velocity of a Lagrangian
   mover and the cross-block admissibility of MOOD (the equation's `block_moments`, finalized by
   [`finalize_fluid_velocity`](@ref) and [`finalize_admissible`](@ref)); every part sums its blocks, the sums over the
-  parts are formed in part order on the host;
+  parts are formed in part order on the host. The same exchange handles the maximum state scale for `MOODk`;
 - the MOOD flag pass runs per part, the flags are OR-ed over the parts, the drop pass runs on every part (the same
   orders everywhere), as does every host-side decision;
 - a kinetic wall: the mirrored ghost rows of all blocks are gathered per tag, or per group of walls with the same
@@ -88,7 +88,9 @@ device, the mirrored ghost rows of the kinetic walls:
   those of the single stepper bit for bit.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
-Julia runs with several threads (start it with at least as many threads as parts); the exchanges in between run on the host.
+Julia runs with several threads (start it with at least as many threads as parts). Each task synchronises its device
+at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. The ghost rows
+are copied directly between parts.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`: every part moves its own positions and orders). Not supported on a split state: moving
 boundary pieces, free bodies, the particle adaptivity and the reordering (host events of the single stepper), the wall

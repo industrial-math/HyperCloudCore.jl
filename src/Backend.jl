@@ -17,8 +17,8 @@
 # enclosing method (`T`, `D`, `Val(D)`, `zero(T)`), Polyester passes them into the loop closure as
 # runtime objects and evaluates such expressions dynamically per iteration; and every captured
 # variable must be assigned exactly once in the enclosing function, a reassigned captured variable is
-# boxed and every access allocates. Serial parts (prefix sums, the MOOD decrement, sorting, boundary
-# donor searches) stay on the host for now; see docs/src/gpu_roadmap.md.
+# boxed and every access allocates. The host still coordinates launches and performs tasks such as Morton
+# sorting and adaptivity. See docs/src/gpu_roadmap.md for the kernel passes and host work.
 # =========================================================================
 using KernelAbstractions
 using Adapt
@@ -203,7 +203,8 @@ end
 # (a launch asks for it, `slots_fastest = true`: measured on a V100 it is faster for the pre-pass of a streamed scheme
 # (orifice 185 -> 135 ms per step), slower for the flux pass (the warp's lanes no longer share their speeds) and for a
 # pre-pass that writes per-slot buffers (the writes are no longer coalesced))
-# (the grid's second dimension holds the slots: CUDA allows 65535 there; more slots run the linear launch)
+# The particles-fastest layout puts the slots in the second grid dimension. If the slot count exceeds
+# CUDA's limit of 65535, use the linear launch.
 const _MAX_PAIR_SLOTS = 65535
 
 function foreach_pairs(body::F, backend::ExecutionBackend, N::Int, nc::Int, args::Tuple; slots_fastest::Bool = false) where {F}
@@ -255,7 +256,7 @@ const _TUNED_WORKGROUP = Set{Any}()
 const _TUNED_WORKGROUP_LOCK = ReentrantLock()
 _needs_tuned_workgroup(key) = !isempty(_TUNED_WORKGROUP) && lock(() -> key in _TUNED_WORKGROUP, _TUNED_WORKGROUP_LOCK)
 _remember_tuned_workgroup!(key) = lock(() -> push!(_TUNED_WORKGROUP, key), _TUNED_WORKGROUP_LOCK)
-# KernelInterface's check of a launch against the kernel's limits (thrown before the launch)
+# The backend checks the kernel's work-group limit before launching it.
 _is_workgroup_size_error(err) = err isa ArgumentError && occursin("Work-group size", err.msg)
 
 """
@@ -290,21 +291,18 @@ end
 Runs the kernel body `body(i, args_b...)` for every particle `i in 1:N` and every block `b in blocks` in **one
 launch** of `N · length(blocks)` work-items: the passes of the block pipeline over a block-major state, instead
 of one launch of `N` work-items per block (which never fills a GPU and pays the launch latency once per block).
-The work-items are the pairs (particle `i`, `c`-th block of the launch), `b = first(blocks) + c − 1` (`foreach_pairs`:
-a two-dimensional launch on a device): consecutive work-items are consecutive particles of one block, the order of the
-block-major layout. The
-arguments are those of the per-particle launch, with the per-block ones marked:
+The work-items are pairs of particle `i` and block `b = first(blocks) + c − 1`, where `c` is the launch slot.
+By default, consecutive work-items cover consecutive particles of one block, matching the block-major layout.
+The kernel receives the per-particle launch arguments with the marked values translated per block or launch slot.
 
-- `PerBlock``(a)`: a block-major array (`nb N` elements, block `b` at `(b − 1) N + 1 … b N`); the body
-  gets the view of block `b`;
-- `PerBlockEq``(eq[, table])`: the body gets `BlockOf(eq, b + block_offset)`, with a table of the blocks' transport speeds
-  `BlockOf(eq, b + block_offset, table[b + block_offset])`;
-- `PerBlockIndex``()`: the body gets `b + block_offset`;
-- `PerSlot``(x, stride)`: scratch of one launch slot (an `InteractionBuffer`, an interpolator with
-  per-particle caches): the body gets `x` with its arrays shifted by `(c − 1) stride` (`_slot_view`), so the
-  blocks of one launch write disjoint scratch; the caller sizes `x` for `length(blocks)` slots;
-- `PerSlotEntry``(a)`: the body gets `a[c]`;
-- a tuple: its elements are translated one by one; anything else is passed through unchanged.
+- `PerBlock(a)` gives the body a view of block `b` of a block-major array, at `(b − 1) N + 1 … b N`.
+- `PerBlockEq(eq)` gives the body `BlockOf(eq, b + block_offset)`. With `PerBlockEq(eq, table)`, it also passes
+  `table[b + block_offset]` to `BlockOf` as the block's transport speeds.
+- `PerBlockIndex()` gives the body `b + block_offset`.
+- `PerSlot(x, stride)` gives the body a view of `x` with its arrays shifted by `(c − 1) stride` (`_slot_view`).
+  The caller sizes `x` for `length(blocks)` slots so the blocks can write disjoint scratch.
+- `PerSlotEntry(a)` gives the body `a[c]`.
+- Tuples are translated element by element. Other arguments pass through unchanged.
 
 `block_offset`: the arrays hold the blocks `blocks` of a block range starting at `block_offset + 1` (a part of a
 state split over devices): the views are those of the local block `b`, the equation and the index get the global

@@ -3,9 +3,9 @@
 #
 # Every growable buffer of a run (grid, time stepper, interpolator) is either *per particle* (length ≥ N)
 # or *per neighbour slot* (length ≥ the slot capacity of the neighbour lists, see `_slot_capacity`), or
-# has a fixed size such as the block stepper's per-block scratch. `memory_estimate` therefore prices a run
-# from the element types of those buffers alone, without allocating anything, and `reserve!` sizes them
-# once, to the largest particle capacity that fits a byte limit, and freezes them: a later
+# has a fixed size such as the block stepper's per-block scratch. `memory_estimate` prepares any lazy
+# buffers and prices their payloads from element types and capacities. `reserve!` sizes the buffers once,
+# to the largest particle capacity that fits a byte limit, and freezes them. A later
 # `ensure_capacity!` beyond the reserved capacity throws a `CapacityError` instead of reallocating. A
 # reallocation holds the old and the new array at the same time, which is what a device that is short
 # of memory must avoid; with a reservation the run either fits from the start or stops with a clear error
@@ -84,7 +84,7 @@ function _prepare_budget!(ts::BlockTimeStepper, pg)
         _ghost_budget!(ts, bc)
         # (the ghost list of a tag with ghost fits: at most one entry per particle, see `_tag_list!`)
         (bc isa MirrorBC || bc isa ExtrapolationBC) && _tag_list!(ts, pg, tag)
-        # (the group of walls with the same condition, see `_block_apply_bcs!`)
+        # (the group of walls with the same condition, see `_parts_apply_bcs!`)
         if _is_block_wall(bc, ts.pde)
             group = _wall_group(pg.geometry, tag, bc)
             length(group) > 1 && _tag_list!(ts, pg, group)
@@ -97,7 +97,8 @@ end
 # (the per-ghost scratch of the ghost fits: made, and so priced, once a tag has a fitted condition)
 _ghost_budget!(ts::BlockTimeStepper, ::Any) = nothing
 _ghost_budget!(ts::BlockTimeStepper, ::Union{ExtrapolationBC, MirrorBC}) = foreach(b -> ensure_capacity!(b, 1), _scratch_buffers(ts.ghost_geom))
-_has_ghost_geom(ts::BlockTimeStepper) = (g = ts.ghost_geom.donor; length(parent(g)) > 0 || g.fixed)
+# A lazy buffer enters the budget once it has storage or a fixed capacity.
+_has_budgeted_storage(g::Growable) = !isempty(parent(g)) || g.fixed
 struct _Blocked{G <: Growable}
     g::G
     nb::Int
@@ -126,18 +127,20 @@ _element_bytes(b::_GhostFitWeights) = b.stride * _element_bytes(b.g)
 function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     sb, nb = ts.stages, length(ts.blocks)
     nc = _launch_width(ts, nb)
+    geom = ts.ghost_geom
+    stride = ts.ghost_rows[][4]
+    ghost_fit = _has_budgeted_storage(geom.donor) ?
+        (_scratch_buffers(geom)..., _GhostFitWeights(geom.wt, stride), _GhostFitWeights(geom.wt_w, stride)) : ()
     return (_stage_particle_buffers(sb, moving, nb, _has_implicit(ts))...,
             (moving ? (ts.grid_w,) : ())...,
             ts.donors,
             map(st -> st.params, (ts.explicit_sources..., ts.implicit_sources...))...,
             (isempty(ts.wall_params) ? () : (_ghost_rows_buffer(ts, ts.ghost_scratch, nb, moving), values(ts.wall_params)...))...,
-            (length(parent(ts.ghost_scratch_w)) > 0 || ts.ghost_scratch_w.fixed ? (_ghost_rows_buffer(ts, ts.ghost_scratch_w, nb, moving),) : ())...,
+            (_has_budgeted_storage(ts.ghost_scratch_w) ? (_ghost_rows_buffer(ts, ts.ghost_scratch_w, nb, moving),) : ())...,
             (ts.grad_scratch === nothing ? () : (_Blocked(ts.grad_scratch, nc),))...,
             (_scheme_flux(sb.divergence_interpolator) isa WallFaces ? (_Blocked(_scheme_flux(sb.divergence_interpolator).slot, nc),) : ())...,
-            (_has_ghost_geom(ts) ? _scratch_buffers(ts.ghost_geom) : ())...,
-            (_has_ghost_geom(ts) ? (_GhostFitWeights(ts.ghost_geom.wt, ts.ghost_rows[][4]),
-                                   _GhostFitWeights(ts.ghost_geom.wt_w, ts.ghost_rows[][4])) : ())...,
-            (length(parent(ts.ghost_map)) > 0 || ts.ghost_map.fixed ? (ts.ghost_map,) : ())...,
+            ghost_fit...,
+            (_has_budgeted_storage(ts.ghost_map) ? (ts.ghost_map,) : ())...,
             (ent[2] for ent in values(ts.ghost_lists))...)
 end
 slot_buffers(ts::BlockTimeStepper) = map(g -> _Blocked(g, _launch_width(ts, length(ts.blocks))), slot_buffers(ts.stages))
@@ -243,9 +246,9 @@ _exact_run(pg::ParticleGrid) = pg.rhos.exact
 Marks the run on `pg` as one that cannot grow its buffers (a static grid: no grid mover, no moving pieces, no particle
 adaptivity; the caller decides, HyperCloud's runners for the block form): every buffer of the grid and of `objs` is
 sized exactly when it grows, without the headroom `GROWTH_HEADROOM`, and so are the buffers made later for the grid (a
-`BlockState`, the buffers of a block stepper at its first step). The buffers the grid already holds keep their length.
-Without this (and without a reservation, `reserve!`) a buffer that grows takes 25 % more than it needs: the memory of
-a block run was 1.25 times `memory_estimate`. `memory_estimate(…).allocated` is what the buffers take either way.
+`BlockState`, the buffers of a block stepper at its first step). The grid keeps fixed reservations. Other existing grid buffers
+shrink to their live lengths if they have spare capacity. A growable buffer normally takes 25 % headroom.
+`memory_estimate(…).allocated` accounts for the headroom of the registered buffers.
 """
 function _exact_sizes!(pg::ParticleGrid, objs...)
     _is_moving(pg) && throw(ArgumentError("_exact_sizes!: the grid moves (a mover or moving pieces), its buffers grow"))

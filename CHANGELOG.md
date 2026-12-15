@@ -14,6 +14,10 @@ changelog.
 
 ### Changed
 
+- A stage can skip an unread right-hand side. With ARS222 this can omit the last explicit flux pass and the explicit
+  evaluation of the first implicit RHS. The explicit path keeps the scheme's pre-pass, the block frame velocities on
+  moving grids and the reductions of explicit block sources. A skipped final implicit stage still reduces its block
+  sources so callers can read their final parameters. Schemes and numerical fluxes must opt in to skipping. Wall faces and extensions
 - The initial cloud next to a moving piece or free body is settled by the sweep's rules: the grid constructor applies
   the sweep's removal, insertion and static-ghost tests at `t = 0`, so a sweep at zero velocity changes nothing. A
   jittered cloud left lattice points next to a piece empty, which the first sweep of a body at rest inserted (1–8
@@ -73,8 +77,8 @@ changelog.
   on a V100 0.108 → 0.073 s for one gas and 0.230 → 0.170 s for a mixture). Bit for bit unchanged.
 - `free_body`: the lattice loop of the body's surface and mass moments is inferred (2.7 s → 0.02 s for the default
   two million samples; the same values bit for bit).
-- Docs: `memory_estimate` prices reserved buffers; buffers that grow on demand carry 25 % headroom on top
-  (`reserve!` / `set_memory_limit!` make the estimate exact).
+- `memory_estimate` reports exact sizing for the registered buffers in `bytes` and accounts for growth headroom in
+  `allocated`. `reserve!` and HyperCloud's `set_memory_limit!` reserve the registered buffers without that headroom.
 - GPU: MUSCL's rare path (the particles without a cached fit) inlines its order dispatchers in the gather pass
   and in the buffered block flux: 0.3 kB of local memory per work item instead of 2.2–2.8 kB. CPU code and
   results are unchanged. (#88)
