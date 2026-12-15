@@ -1447,6 +1447,63 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test_throws ArgumentError pt.ts(eq2, pt.pg, pt.bs, 0.0, dt)
     end
 
+    @testset "Parameter-consuming split wall hooks" begin
+        function check_wall_path(op, backend)
+            speeds = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+            eq = DiscreteTransport(Val(2), speeds)
+            sc = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+            field(x, b) = State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b)
+            function part(r; activate = nothing)
+                bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(op; bounded = false), 2 => OutflowBC())
+                pg = block_pg_1d(40, 2; bc)
+                ts = BlockTimeStepper(eq, sc, RK2_SSP_Tableau(Float64); blocks = r)
+                bs = BlockState(eq, pg; blocks = r)
+                set_block_states!(field, bs, pg)
+                return BlockPart(pg, ts, bs; activate)
+            end
+            devices(P) = BlockDevices(eq, [part((div((k - 1) * 4, P) + 1):div(k * 4, P); activate = () -> nothing) for k in 1:P])
+            previous = HyperCloudCore.get_backend()
+            set_backend!(backend)
+            try
+                ref = part(1:4)
+                dt = 1e-3
+                ref.ts(eq, ref.pg, ref.bs, 0.0, dt)
+                ck = checkpoint_state(ref.pg, ref.bs)
+                ref.ts(eq, ref.pg, ref.bs, dt, dt)
+                continued = checkpoint_state(ref.pg, ref.bs)
+                for P in 1:4
+                    d = devices(P)
+                    d(0.0, dt)
+                    @test isequal(host_state(d), ck.blocks)
+                    if P > 1
+                        shares = [pt.rows[(:share, 1)].r for pt in d.parts]
+                        ng = length(d.ghosts[1][1])
+                        @test collect(Iterators.flatten(shares)) == collect(1:ng)
+                        P == 4 && @test any(isempty, shares)
+                        if op isa WallSumLocal
+                            @test all(pt -> isempty(pt.rows[1][1]), d.parts)
+                        else
+                            @test all(pt -> length(pt.rows[1][1]) >= 4 * ng, d.parts)
+                        end
+                    else
+                        @test isempty(only(d.parts).rows)
+                    end
+                    restarted = devices(5 - P)
+                    restore_checkpoint!(restarted, checkpoint_state(d))
+                    @test isequal(host_state(restarted), ck.blocks)
+                    restarted(dt, dt)
+                    @test isequal(host_state(restarted), continued.blocks)
+                end
+            finally
+                set_backend!(previous)
+            end
+        end
+        for backend in (PolyesterBackend(), KABackend(HyperCloudCore.KA.CPU()))
+            check_wall_path(WallSumLocal(), backend)
+            check_wall_path(WallSumApply{true}(), backend)
+        end
+    end
+
     @testset "A wall operator that takes the state at the wall point (uses_wall_state): the same fit, evaluated at the wall" begin
         # a linear field on [-1, 1] with walls at both ends: the mirror value is the field at the mirror point, the wall-point
         # value the field at the wall, exactly (a degree-1 fit reproduces linear data)
@@ -1545,6 +1602,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         gl = [i for i in 1:pg1.meta.N if pg1.core.is_boundary[i] && pg1.core.tags[i] == 1]
         @test all(pt -> parent(pt.ts.wall_params[1])[gl] == parent(ts1.wall_params[1])[gl], devs.parts)
         @test host_state(devs) == collect(view(parent(bs1.data), 1:(4 * bs1.N[])))
+        @test all(pt -> haskey(pt.rows, (:share, (1, 2))), devs.parts)
         # the kernels get the operator in its kernel form (`kernel_tables`), on a whole and on a split state; the host-side
         # hooks the operator itself
         bch() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumHost(); bounded = false), 2 => MirrorBC(WallSumHost(); bounded = false))

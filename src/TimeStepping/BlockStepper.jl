@@ -231,6 +231,16 @@ block_wall_reduce(op, eq, Y, N, nb, g, wall, Yw) = error("`block_wall_reduce` wi
 @inline _wall_reduce(op, eq, S, N, nb, g, wall, Sw) = block_wall_reduce(op, eq, S, N, nb, g, wall, Sw)
 "The ghost state of block `b` from its mirrored value and the wall parameters (see [`wall_reduction_type`](@ref))."
 block_wall_apply(op, eq, U, b, params, wall, Y, N, nb, g) = error("`block_wall_apply` not implemented for $(typeof(op)) on $(typeof(eq))")
+"""
+    wall_apply_reads_blocks(op, eq) -> Bool
+
+Whether `block_wall_apply` of the kernel form `op` reads its `Y` argument. Default `true`.
+Returning `false` gives the apply hook `nothing` for `Y`. The hook can use its own mirrored block
+through `U`. The reduction still sees all blocks of each ghost it handles. On a
+[`BlockDevices`](@ref) state this lets each part receive the mirrored rows for its own share of ghosts.
+Queried on the host.
+"""
+wall_apply_reads_blocks(op, eq) = true
 
 """
     BlockOf(eq, b[, speeds]) <: HyperbolicPDE{D, W, T}
@@ -1076,7 +1086,7 @@ function _ghost_rows!(ts::BlockTimeStepper, pg::ParticleGrid)
     ts.ghost_rows[] = (v, N, ng, pg.meta.max_nb + 1)
     return (ts.ghost_map, ng)
 end
-# The application per (ghost, block) from the reduced parameters and the rows of all blocks (`_wall_rows`).
+# The application per (ghost, block) from the reduced parameters, its own block, and optionally the gathered rows.
 function _launch_wall_apply!(ts::BlockTimeStepper{D, W, T}, bc::MirrorBC, pg, stage::Growable, tag, eq, t, N::Int, nb::Int,
                              params::Growable, S) where {D, W, T}
     gm = _wall_motion(pg, _first_tag(tag), t)
@@ -1418,7 +1428,8 @@ function _parts_mirror!(ex, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
         foreach_listed(_block_wall_reduce_body!, get_backend(), _tag_list!(pt.ts, pt.pg, tag)...,
             (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, N, nb, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures, gm,
              _body_tag(tag), S_w, pt.ts.ghost_geom.donor))
-        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, S)
+        apply_rows = wall_apply_reads_blocks(_kop(pt.ts, bc), eq) ? S : nothing
+        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), params, apply_rows)
     end
     return nothing
 end
