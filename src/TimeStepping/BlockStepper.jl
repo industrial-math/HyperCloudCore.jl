@@ -704,11 +704,12 @@ buffers, the state buffers sized to `nb · N`), and the `kwargs` are their optio
 Every pass runs in **one launch over all blocks** (`foreach_block`: `nb · N` work-items, the stage kernels of
 the standard stepper on the views of the blocks), except the passes that use per-particle scratch of the scheme (the
 pre-pass and the flux pass with the interaction buffer and the gradient cache, the `MOODu2` pre-pass), which run over
-`blocks_per_launch` blocks at a time with the scratch replicated that many times (`:auto`, the default: `256 ÷ W` blocks,
-at least one, so that a launch covers about 256 components whatever the width and the scratch stays about 256/W times
-the scheme's slot and gradient buffers of one block, see `memory_estimate`; `0`: all blocks at once; a width of 60 with
-32 blocks per launch ran out of memory on a 16 GB GPU where 8 with 32 did not). A launch of `N` work-items per block
-never filled a GPU and paid the launch latency `nb` times per pass.
+`blocks_per_launch` blocks at a time with the scratch replicated that many times (see `memory_estimate`).
+`:auto` starts with up to `max(1, 256 ÷ W)` blocks per launch. For 2-D MUSCL of order 1 or 2 (a linear reconstruction
+basis) and `W = 8`, it halves the launch width while it is at least 16 blocks and the gradient scratch is
+larger than one full state.
+`0` runs all available blocks at once. A launch of `N` work-items per block never filled a GPU and paid
+the launch latency `nb` times per pass.
 
 `blocks` is the range of blocks the stepper runs (all of the equation by default; a range for the part of a state
 split over devices, see [`BlockDevices`](@ref): such a stepper steps through the devices object only).
@@ -778,16 +779,18 @@ end
 
 The block stepper with the scheme, MOOD, tableau, options and stage buffers `stages` for `W` components (built for
 `BlockOf(eq, 1)`; [`build_block_timestepper`](@ref) builds them from a configuration).
-`blocks_per_launch`: how many blocks a launch of the passes with per-particle scratch covers (see the type): `:auto`
-(`256 ÷ W`, at least 1), `0` (all) or a positive number. The kernels get the equation and the source terms in their form
+`blocks_per_launch` sets how many blocks a launch of the passes with per-particle scratch covers. It accepts
+`:auto` (see the type), `0` (all) or a positive integer. The kernels get the equation and the source terms in their form
 for the stepper's storage, [`kernel_tables`](@ref) (built here, once; the equation itself unless its package gives it
 tables); a call with another equation than the stepper's runs its kernels on that equation as it is.
 """
 function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T}, sources::Tuple{Vararg{BlockSourceTerm}};
                           blocks_per_launch::Union{Int, Symbol} = :auto, blocks::UnitRange{Int} = 1:num_blocks(eq)) where {D, W, T}
-    blocks_per_launch = _blocks_per_launch(blocks_per_launch, W)
-    (first(blocks) >= 1 && last(blocks) <= num_blocks(eq)) ||
-        throw(ArgumentError("BlockTimeStepper: the blocks $blocks are not within 1:$(num_blocks(eq))"))
+    nb = num_blocks(eq)
+    linear_gradients = sb.divergence_interpolator isa MUSCL{D, W, T, D}
+    blocks_per_launch = _blocks_per_launch(blocks_per_launch, D, W, nb, length(blocks), linear_gradients)
+    (first(blocks) >= 1 && last(blocks) <= nb) ||
+        throw(ArgumentError("BlockTimeStepper: the blocks $blocks are not within 1:$nb"))
     # (a reservation of the stage buffers for one block (a reserved standard stepper) is too small for all blocks: the first
     # step failed with a CapacityError)
     sb.rho_n.fixed && throw(ArgumentError("BlockTimeStepper: the supplied stage buffers have a memory reservation (`reserve!`); build " *
@@ -847,12 +850,19 @@ end
 # holds the speeds of its own equation: a call with another equation ran its flux pass with the stepper's speeds)
 _call_table(ts::BlockTimeStepper, eq) = eq === ts.pde ? ts.block_table : _block_table(eq, typeof(parent(ts.ghost_scratch)).name.wrapper)
 
-# The blocks per launch from the keyword: `:auto` covers about 256 components per launch
-function _blocks_per_launch(n::Symbol, W::Int)
+function _blocks_per_launch(n::Symbol, D::Int, W::Int, nb::Int, nlocal::Int, linear_gradients::Bool)
     n === :auto || throw(ArgumentError("BlockTimeStepper: blocks_per_launch must be :auto, 0 (all blocks in one launch) or a positive number, got $(repr(n))"))
-    return max(1, 256 ÷ W)
+    width = min(nlocal, max(1, 256 ÷ W))
+    # Limit the adjustment to the measured 2-D MUSCL layout. The gradient scratch has D * W * width
+    # scalars per particle, and the full state has W * nb, including all species and device parts.
+    if D == 2 && W == 8 && linear_gradients
+        while width >= 16 && D * width > nb
+            width ÷= 2
+        end
+    end
+    return width
 end
-function _blocks_per_launch(n::Int, W::Int)
+function _blocks_per_launch(n::Int, args...)
     n >= 0 || throw(ArgumentError("BlockTimeStepper: blocks_per_launch must be :auto, 0 (all blocks in one launch) or a positive number, got $n"))
     return n
 end

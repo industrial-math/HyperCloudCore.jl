@@ -162,14 +162,19 @@ standard ones),
 the CFL step of the state (`get_time_step` of a block state, into its `cfl` buffer), and the plateau ranges of `MOODu2`
 in one reduction per launch. The passes that use per-particle
 scratch of the scheme, the pre-pass and the flux pass (the interaction buffer, the gradient cache) and the `MOODu2` /
-`MOODu3` / `MOODk` pre-pass, run over `blocks_per_launch` blocks at a time (the keyword of the stepper; `:auto`, the default, is
-`256 ÷ W` blocks, at least one, so that a launch covers about 256 components whatever the width; `0`: all blocks) with
-the scratch replicated once per block of the launch, which `memory_estimate` prices (at `W = 8` the default 32 costs 32
-times the scheme's slot buffers and gradient cache of one block; a width of 60 with 32 blocks per launch ran out of
-memory on a 16 GB GPU). A launch of `N` work-items per block, as the first version
-ran, never filled a GPU and paid the launch latency once per block and pass: the 2-D orifice of the mixture study
-(5.9k particles, 450 blocks of 8) launched 27 600 kernels per step. Any other boundary condition still runs block
-by block through its functor.
+`MOODu3` / `MOODk` pre-pass, run over `blocks_per_launch` blocks at a time. `memory_estimate` prices one copy of
+the scratch per block of a launch. A launch of `N` work-items per block, as the first version ran, never filled a GPU
+and paid the launch latency once per block and pass. The 2-D orifice of the mixture study (5.9k particles, 450 blocks
+of 8) launched 27 600 kernels per step in that version. Any other boundary condition still runs block by block
+through its functor.
+
+The default `:auto` starts with `C = min(B, max(1, 256 ÷ W))` blocks per launch, where `B` is the number of blocks
+available to the stepper. In 2-D MUSCL of order 1 or 2 (a linear reconstruction basis) and `W = 8`, it halves `C` (rounding down)
+while `C ≥ 16` and `8 * D * C > M`. The two sides count scalars per particle in the launch's gradient scratch and
+one full state, respectively. `M` counts all state components, including all species of a mixture. For a state split over devices,
+`B` counts a part's blocks and `M` still counts the whole equation. Use `blocks_per_launch = max(1, 256 ÷ W)`
+for the previous default (32 at `W = 8`), or `blocks_per_launch = 0` for all available blocks in one launch.
+At 32 blocks per launch, a width of 60 ran out of memory on a 16 GB GPU where a width of 8 fit.
 
 ## Devices and the velocity decomposition
 

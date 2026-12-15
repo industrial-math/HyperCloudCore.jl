@@ -16,6 +16,14 @@ changelog.
   keep the second explicit derivative in launch-sized scratch, with one stage-three predictor launch per
   chunk. With 512 blocks of 8 Float64 components and a launch width of 32, this saves 30,720 bytes per
   particle in an exact reservation.
+- The automatic launch width for 2-D MUSCL of order 1 or 2 (a linear reconstruction basis; order 3 keeps the former
+  width) with block width 8 shrinks, from a width of at least 16 blocks, when the per-launch gradient scratch
+  exceeds one full state. The measured 256-component wave and conservative lid
+  cavity use 16 blocks instead of 32.
+  Their peak memory went from 4.00 to 3.50 GiB and from 3.81 to 3.39 GiB. Median seconds per step on the B200
+  (PCIe V100) went from 0.0672 to 0.0557 (0.1737 to 0.1464) for the wave and from 0.1199 to 0.1191
+  (0.2383 to 0.2289) for the cavity. The measured states were bitwise identical. Set `blocks_per_launch = 32`
+  (`:PDE_blocks_per_launch => 32` in HyperCloud) to recover the previous width for those runs.
 - Block ghost fits reuse weight rows across fitted tags and wall groups. Only operators that read the wall-point
   fit reserve its weights. On a static Float64 BGK box with 429 particles, mixed fitted boundaries and diffuse
   walls, target weights fell from 126,984 to 20,128 bytes and wall-point weights from 126,984 to 18,352 bytes
