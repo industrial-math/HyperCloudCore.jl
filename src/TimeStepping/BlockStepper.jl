@@ -715,9 +715,9 @@ split over devices, see [`BlockDevices`](@ref): such a stepper steps through the
 reduction over the blocks at the stage state; implicit ones are solved at stages with
 `abs(a_ii) > T(1e-14)` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
 `K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
-evaluated explicitly at the others; they need an IMEX tableau. The explicit part of the tableau may be
-any explicit RK method. Block sources require at least one solve stage. The standard stepper can evaluate
-its point sources explicitly in every stage and warns for an exactly zero diagonal.
+evaluated explicitly at the others. Implicit block sources require an IMEX tableau with at least one solve stage.
+The explicit part of the tableau may be any explicit RK method. The standard stepper can evaluate its point
+sources explicitly in every stage and warns for an exactly zero diagonal.
 
 `mood` works as in the standard stepper (the stage-wise fixed point, the Euler substeps of SSP tableaus, the
 forcing halos), with the particle's order shared by all its blocks: the criterion (`MOODu1`, `MOODu2`, `OnlyMOOD`,

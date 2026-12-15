@@ -18,7 +18,8 @@ changelog.
   (215,488 bytes saved). A reservation freezes unused fit weights at zero capacity. Reserve again
   before stepping with a boundary operator that needs more fit scratch.
 - The stepper constructors and the stage driver use `abs(a[i, i]) > T(1e-14)` to identify implicit solves.
-  Block sources require at least one such stage. Built-in tableaus and the standard stepper's warnings are unchanged.
+  Implicit block sources require at least one such stage. Default tableau coefficients and the standard
+  stepper's warnings are unchanged.
 
 ## [0.11.0] - 2026-12-14
 

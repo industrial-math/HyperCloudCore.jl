@@ -420,14 +420,15 @@ function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bo
     return nothing
 end
 
-# Use the same solve test for construction, RHS storage and the stage itself. Block sources need at
+# Use the same solve test for construction, RHS storage and the stage itself. Implicit block sources need at
 # least one solve stage because explicit stepping cannot handle stiff collisions on the transport time scale.
 function _implicit_sources_tableau(tableau::IMEXButcherTableau, has_implicit::Bool, pipeline::Symbol)
     has_implicit || return tableau
     any(i -> _solves_implicit(tableau, i), 1:num_stages(tableau)) && return tableau
     pipeline === :block &&
-        throw(ArgumentError("BlockTimeStepper: implicit block sources need an IMEX tableau with an implicit diagonal " *
-                            "(e.g. IMEX_ARS222_Tableau); explicit sources work with any tableau"))
+        throw(ArgumentError("BlockTimeStepper: implicit block sources need an IMEX tableau with a stage satisfying " *
+                            "abs(a[i, i]) > T(1e-14) (e.g. IMEX_ARS222_Tableau with default coefficients). " *
+                            "Explicit sources work with any tableau."))
     # A custom nonzero diagonal below the solve threshold has always run without a warning.
     all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau)) || return tableau
     if all(iszero, tableau.a) && all(iszero, tableau.b)     # no implicit part
