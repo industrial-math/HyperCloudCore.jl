@@ -82,7 +82,8 @@ end
 # are point values and are left alone: blending them with the reconstructed content of the swept points (a cell-average
 # operation) perturbed every particle within R of a face at every step, and the scheme amplified the perturbations into
 # an error behind a receding face that did not converge (0.06 at N = 40 ... 160; 0.03 / 0.018 / 0.018 without the
-# blending, see `sweep_boundaries!`). A particle whose whole share is gone is removed right after.
+# blending, see `sweep_boundaries!`). A particle whose whole share is gone is removed right after: returns those
+# particles (indices), the ones this pass emptied.
 function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes, samples_per_dx::Int) where {D, M, T}
     N    = hg.meta.N
     isb  = hg.core.is_boundary
@@ -116,11 +117,13 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
             _is_interior(geom, y, t_old) == in_new || push!(changed, (y, in_new))
         end
     end
-    isempty(changed) && return nothing
+    isempty(changed) && return Int[]
     # The boxes locate changed quadrature points. Their donors come from the full
     # search ball, which can extend across a periodic seam beyond those boxes.
     δV = hg.shared.float_buffer
+    covered = hg.shared.bit_buffer
     fill!(view(δV, 1:N), zero(T))
+    fill!(view(covered, 1:N), false)
     idx, dvec = Int[], Space{D, T}[]
     for (y, in_new) in changed
         n = _collect_near!(hg, y, R_sq, idx, dvec)
@@ -133,15 +136,41 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
         @inbounds for k in 1:n
             j = idx[k]
             isb[j] && continue
-            δV[j] += sgn * ω * wf(sum(abs2, dvec[k])) / S
+            share = sgn * ω * wf(sum(abs2, dvec[k])) / S
+            δV[j] += share
+            share < zero(T) && (covered[j] = true)
         end
     end
+    # Keep the original shares wherever they fit. Charge any remaining debit as the same fraction
+    # of each covered-point neighbour's available volume, so that small donors do not empty first.
+    excess = zero(T)
+    for j in 1:N
+        available = V[j] + δV[j]
+        available >= zero(T) && continue
+        excess -= available
+        δV[j] = -V[j]
+    end
+    excess > zero(T) && _redistribute_covered_volume!(δV, covered, V, N, excess)
+
+    emptied = Int[]
     for j in 1:N
         iszero(δV[j]) && continue
         Vn = V[j] + δV[j]
-        V[j] = Vn > T(1e-12) * V[j] ? Vn : zero(T)   # its whole share is covered: it is removed below and hands out
-    end                                              # nothing (keeping the old volume put region that no longer exists back
-                                                     # onto its neighbours)
+        Vn > T(1e-12) * V[j] && (V[j] = Vn; continue)
+        V[j] > zero(T) && push!(emptied, j)          # its whole share is covered: it is removed below and hands out
+        V[j] = zero(T)                               # nothing (keeping the old volume put region that no longer exists
+    end                                              # back onto its neighbours)
+    return emptied
+end
+
+function _redistribute_covered_volume!(δV, covered, V, N, excess::T) where {T}
+    available = sum(j -> covered[j] ? V[j] + δV[j] : zero(T), 1:N)
+    available > zero(T) || return nothing
+    fraction = min(excess / available, one(T))
+    for j in 1:N
+        covered[j] || continue
+        δV[j] = fraction == one(T) ? -V[j] : δV[j] - fraction * (V[j] + δV[j])
+    end
     return nothing
 end
 
@@ -161,8 +190,10 @@ its state (the sweep rewrote it, as the volume-weighted blend with the reconstru
 and the scheme amplified the perturbations into an error behind a receding face that did not converge). First the
 **region**: on a lattice with `samples_per_dx` points per spacing, the points a piece has covered since the last
 sweep (`pg.meta.sweep_time`) leave the volumes of the interior particles that shared them and the points it has
-uncovered join them, so that the particle volumes follow the region (the interior volumes sum to its volume up to
-the quadrature). Then the **topology**: each removal and insertion is the remap of the adaptivity on the new region
+uncovered join them. If a particle runs out of volume, its remaining covered share goes to neighbours of the
+covered points that still have volume. The interior volumes follow the change in region volume up to the
+quadrature when those neighbours have enough volume. Then the **topology**: each removal and insertion is the remap
+of the adaptivity on the new region
 (`_remap_event!` with `point_values = true`): a removed particle's remaining share of the region goes to its
 neighbours, an inserted particle takes its share from them and its state is the limited linear reconstruction of
 its neighbourhood averaged over that share, clipped to the old states within `R`; the states of the others stay.
@@ -225,7 +256,7 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     posed = map(pc -> at_time(pc, t), geom.pieces)
 
     # 1. The region itself: what the pieces covered leaves the interior particles, what they uncovered joins them
-    _update_region!(hg, geom, t_old, t, boxes, samples_per_dx)
+    emptied = _update_region!(hg, geom, t_old, t, boxes, samples_per_dx)
 
     # 2. Covered: interior particles inside a piece or closer than `clearance` to it, removed in rounds of
     #    independent remaps (below). Particles whose whole share the piece covered have no volume and no content
@@ -233,8 +264,9 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     ad      = ParticleAdaptivity(T; samples_per_dx = samples_per_dx)
     spacing = _event_spacing(hg)
     df      = State{M, T}[]                              # neighbour-slot scratch of the remaps, shared by the rounds
-    n_removed = _drop_empty!(hg, max_order, all_states)
-    n_inside, first_round = n_removed, true
+    n_inside  = count(i -> !_is_interior(geom, hg.core.positions[i], t), emptied)
+    n_removed = _drop_empty!(hg, max_order, emptied, all_states)
+    first_round = true
     while true
         cand = _covered_particles(hg, geom, shape_t, posed, t, inbox, clear)
         first_round && (n_inside += count(i -> !_is_interior(geom, hg.core.positions[i], t), cand); first_round = false)
@@ -286,6 +318,51 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_old, t_new, max_order::I
     return (inserted = n_inserted, removed = n_removed, mass_residual = interior_mass(pg) - mass0)
 end
 
+# The initial cloud by the sweep's own rules. `get_points` lays the lattice out next to the moving pieces (points within
+# half a spacing of a piece become its ghosts); what the jitter or a corner leaves that the sweep would change is
+# settled here, at grid construction, with the sweep's own tests (`_covered_particles`, `_uncovered_points`,
+# `_add_static_ghosts!`, the defaults of `sweep_boundaries!`): covered particles are removed, empty lattice points
+# within reach of a piece become interior particles, static ghosts are added where the band lacks them. There are no
+# states yet, so nothing is remapped (the volumes are estimated afterwards). A sweep of the grid at the pieces' poses
+# at `t = 0` is then a no-op (before, the first sweep of a body at rest inserted the particles a jittered cloud left
+# out). Returns the number of particles changed; the grid is reordered and searched again if any.
+function _settle_initial_cloud!(pg::ParticleGrid{D, M, T}; clearance::Real = 0.25, min_gap::Real = 0.5) where {D, M, T}
+    geom = pg.geometry
+    (geom.shape !== nothing && has_moving_pieces(geom) && pg.meta.N > 0) || return 0
+    t       = pg.meta.boundary_time
+    dx, R   = minimum(pg.meta.dx), pg.meta.R
+    cd      = pg.domain
+    clear, gap = T(clearance) * dx, T(min_gap) * dx
+    shape_t = at_time(geom.shape, t)
+    posed   = map(pc -> at_time(pc, t), geom.pieces)
+    boxes   = map(posed) do pc
+        lo, hi = bounding_box(pc)
+        (max.(lo .- (R + 2dx), cd.canvas_mins), min.(hi .+ (R + 2dx), cd.canvas_maxs))
+    end
+    inbox(x) = any(b -> all(b[1] .<= x .<= b[2]), boxes)
+    sts = _state_list(pg, ())
+    n_changed = 0
+    for _ in 1:8
+        cand = _covered_particles(pg, geom, shape_t, posed, t, inbox, clear)
+        pts  = _uncovered_points(pg, geom, shape_t, posed, boxes, gap, R + 2dx, t)
+        pts  = pts[_spaced(pg, pts, gap)]                  # (a point reached from two boxes or across a seam: once)
+        (isempty(cand) && isempty(pts)) && break
+        mask = pg.shared.bit_buffer
+        fill!(view(mask, 1:pg.meta.N), false)
+        foreach(i -> mask[i] = true, cand)
+        _apply_topology!(pg, mask, pts, [zeros(State{M, T}, length(pts)) for _ in sts], fill(prod(pg.meta.dx), length(pts)), 0;
+                         states = sts)
+        pg.neighbor(pg)
+        n_changed += length(cand) + length(pts)
+    end
+    n_changed += _add_static_ghosts!(pg, geom, shape_t, t, boxes, gap, 0, sts)
+    if n_changed > 0
+        pg.reorder(pg)
+        pg.neighbor(pg)
+    end
+    return n_changed
+end
+
 # The pieces are evaluated without periodic images (the cell lists wrap, the shapes do not): a piece whose box
 # reaches across a periodic end would lose its wrapped part (the region grew to the whole channel while the
 # piece's ghosts stayed, and interior particles overlapped them). Refused instead of a silently wrong region.
@@ -315,15 +392,21 @@ function _check_periodic_pieces(hg::ParticleGrid, geom::GeometricDomain{GEO, D, 
     return nothing
 end
 
-# Interior particles whose volume the region pass took entirely (covered by a piece): removed without a remap
-function _drop_empty!(hg::ParticleGrid{D, M, T}, max_order::Int, states = _state_list(hg, ())) where {D, M, T}
-    N, isb, V = hg.meta.N, hg.core.is_boundary, hg.core.volumes
-    vmin = T(1e-12) * prod(hg.meta.dx)
+# Interior particles whose volume the region pass of this call took entirely (`emptied`: covered by a piece): removed
+# without a remap. Only those: a volume estimator can give an interior particle no volume of its own (`MLSVolumes`
+# clamps negative weights to zero; degree 2 next to a piece's ghost shell), and dropping every particle without a
+# volume removed such particles in the middle of the fluid at the first sweep of a body at rest, the sweep inserted
+# lattice points into the holes (+400 particles in 17 rounds at 448²) and warned that they had been inside the piece.
+function _drop_empty!(hg::ParticleGrid{D, M, T}, max_order::Int, emptied::Vector{Int}, states = _state_list(hg, ())) where {D, M, T}
+    isempty(emptied) && return 0
+    N, isb = hg.meta.N, hg.core.is_boundary
     mask = hg.shared.bit_buffer
+    fill!(view(mask, 1:N), false)
     n = 0
-    @inbounds for i in 1:N
-        mask[i] = !isb[i] && V[i] <= vmin                 # (a piece beyond the speed limit left 1e-241)
-        n += mask[i]
+    @inbounds for i in emptied
+        isb[i] && continue
+        mask[i] = true
+        n += 1
     end
     n == 0 && return 0
     sts = _states_now(states, hg)
