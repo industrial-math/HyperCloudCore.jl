@@ -12,6 +12,8 @@ changelog.
 
 ### Changed
 
+- The moving-boundary sweep warning reports particles found inside a piece without asserting an unmeasured
+  displacement; it still advises checking wall displacement against the clearance.
 - Split kinetic walls reduce disjoint shares of the ghosts and exchange their wall parameters. Walls whose
   application uses only its local mirrored block gather all blocks for their own ghost share. The default
   keeps the full gather for operators that read the ghost rows during application. The per-stepper memory
