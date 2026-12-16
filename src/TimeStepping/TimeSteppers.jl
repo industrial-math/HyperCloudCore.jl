@@ -411,8 +411,11 @@ _moving_buffers(sb::_Stages) = (sb.x_n, sb.x_cand, sb.X_stages..., sb.K_X_stages
 # The buffers for `nb` blocks of `N` particles (`nb = 1`: one state): the state buffers `nb N` (block-major), the
 # positions and volumes of a moving grid and the MOOD masks per particle, the interaction buffer for the `nc` blocks of
 # a launch (`M_neighbors` slots each)
-function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bool, nc::Int; implicit::Bool = _has_implicit_terms(sb))
-    foreach(g -> ensure_capacity!(g, nb * N), _state_buffers(sb, implicit))
+_state_buffer_blocks(sb, g, nb, e2_width) = e2_width < nb && g === sb.K_E_stages[2] ? e2_width : nb
+
+function update_size!(sb::_Stages, N::Int, nb::Int, M_neighbors::Int, moving::Bool, nc::Int;
+                      implicit::Bool = _has_implicit_terms(sb), e2_width::Int = nb)
+    foreach(g -> ensure_capacity!(g, _state_buffer_blocks(sb, g, nb, e2_width) * N), _state_buffers(sb, implicit))
     foreach(g -> ensure_capacity!(g, nb * N), _substep_buffers(sb))
     moving && foreach(g -> ensure_capacity!(g, N), _moving_buffers(sb))
     uses_slot_buffers(sb.divergence_interpolator) && update_size!(sb.int_buffer, nc * M_neighbors)
@@ -653,7 +656,7 @@ function _advance_parts!(ex, parts, eq, time::Real, dt::T, body_moments!) where 
             _parts_checkpoint!(ex, parts, eq, i, dt, time)          # uses the geometry of stage i-1
             moving && _foreach_part(pt -> _part_stage_geometry!(pt, i, time, time + bt.c_t[i] * dt), parts)
         end
-        _parts_explicit!(ex, parts, sb1, eq, i, time + bt.c_t[i] * dt, true)
+        _parts_explicit!(ex, parts, sb1, eq, i, time + bt.c_t[i] * dt, true, dt)
     end
     _parts_checkpoint!(ex, parts, eq, s + 1, dt, time)              # uses the geometry of stage s
     _foreach_part(pt -> _step_diagnostics!(_part_work(pt).diagnostics, _part_stages(pt).mood, _part_work(pt), pt.pg, max_order), parts)
@@ -693,6 +696,9 @@ function _column_used(A, b, i::Int, from::Int)
     end
     return false
 end
+
+_parts_explicit!(ex, parts, sb::_Stages, eq, i::Int, t_i, full::Bool, dt) =
+    _parts_explicit!(ex, parts, sb, eq, i, t_i, full)
 
 function _parts_explicit!(ex, parts, sb::_Stages, eq, i::Int, t_i, full::Bool)
     if _explicit_rhs_written(sb, i)
@@ -816,6 +822,11 @@ function _part_predictor!(pt::_StepPart, i::Int, dt, mask = nothing)
     return _part_launch_predictor!(pt, _stage_array(sb, i), i, dt, mask)
 end
 function _part_launch_predictor!(pt::_StepPart, target, i::Int, dt, mask)
+    _part_launch(_stage_predictor!, pt, _predictor_args(pt, target, i, dt, mask))
+    return nothing
+end
+function _predictor_args(pt::_StepPart, target, i::Int, dt, mask,
+                         K_E = map(@inline(x -> _per(pt, x)), _written_rhs(_part_stages(pt), Val(:E))))
     sb, pg   = _part_stages(pt), pt.pg
     s        = sb.num_stages
     is_final = i > s
@@ -827,19 +838,17 @@ function _part_launch_predictor!(pt::_StepPart, target, i::Int, dt, mask)
     per = x -> _per(pt, x)
     # (boundary particles keep the state of the step start, `rho_n`: the stepper's copy, not the grid's state, so that the
     # stage can be formed for any state array)
-    _part_launch(_stage_predictor!, pt,
-        (per(target), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), map(per, _written_rhs(sb, Val(:E))),
-         map(per, _written_rhs(sb, Val(:I), _has_implicit(pt.ts))),
-         (sb.K_X_stages, sb.K_V_stages, sb.V_stages), per(sb.rho_n), pg.core.is_boundary, coef, dt, moving, _content_form(pt.ts, pg),
-         zero(dt), _zero_space(sb), mask, _geometry_writer(pt)))
-    return nothing
+    return (per(target), (x_target, v_target), per(sb.rho_n), (sb.x_n, sb.v_n), K_E,
+            map(per, _written_rhs(sb, Val(:I), _has_implicit(pt.ts))),
+            (sb.K_X_stages, sb.K_V_stages, sb.V_stages), per(sb.rho_n), pg.core.is_boundary, coef, dt, moving, _content_form(pt.ts, pg),
+            zero(dt), _zero_space(sb), mask, _geometry_writer(pt))
 end
 
 # The final combination of a stiffly accurate tableau (`stiff_final`): `Y_s* + Δt b_s K_I[s]` from the last stage's predictor
 # (`acc`), the term the full predictor adds last (`_stage_sum`, a zero coefficient adds nothing); the positions and volumes
 # of a moving grid as the full predictor sums them (they have buffers of their own). Not in the content form (never on
 # blocks, see `_content_form`; the low-storage plan is the block stepper's).
-function _part_stiff_final!(pt::_StepPart, dt)
+function _part_stiff_final!(pt::_StepPart, dt, acc = _part_stages(pt).acc)
     sb, pg = _part_stages(pt), pt.pg
     s      = sb.num_stages
     _content_form(pt.ts, pg) && throw(ArgumentError("the stiff final combination does not take the content form"))
@@ -847,7 +856,7 @@ function _part_stiff_final!(pt::_StepPart, dt)
     coef = first(_stage_coefficients(sb.tableau, s + 1, s, true, Val(length(sb.K_E_stages))))
     per = x -> _per(pt, x)
     _part_launch(_stiff_final_body!, pt,
-        (per(sb.rho_cand), per(sb.acc), per(_written_rhs(sb, Val(:I), _has_implicit(pt.ts))[s]), per(sb.rho_n), pg.core.is_boundary,
+        (per(_part_stage(pt, s + 1)), per(acc), per(_written_rhs(sb, Val(:I), _has_implicit(pt.ts))[s]), per(sb.rho_n), pg.core.is_boundary,
          (sb.x_cand, sb.v_cand, sb.x_n, sb.v_n), (sb.K_X_stages, sb.K_V_stages), coef, _is_moving(pg), dt, dt * c, c, _geometry_writer(pt)))
     return nothing
 end
@@ -1011,7 +1020,7 @@ end
 # volumes) of a moving grid
 function _part_end!(pt::_StepPart, eq, time, dt)
     sb, pg = _part_stages(pt), pt.pg
-    copyto!(_part_state(pt), 1, parent(sb.rho_cand), 1, _num_local(pt.ts) * pg.meta.N)
+    copyto!(_part_state(pt), 1, parent(_part_stage(pt, sb.num_stages + 1)), 1, _num_local(pt.ts) * pg.meta.N)
     _detach_reference!(pt)
     _warn_inadmissible!(sb.work, time, dt)
     _is_moving(pg) && _end_moving_step!(sb, pg, time, dt, _content_form(pt.ts, pg))
