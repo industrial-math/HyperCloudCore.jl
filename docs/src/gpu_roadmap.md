@@ -114,7 +114,9 @@ Without a reservation a buffer that grows takes the headroom `GROWTH_HEADROOM` (
 growing run does not reallocate at every step. HyperCloud's block runner marks static grids without adaptivity
 with `_exact_sizes!` before creating the state, including the scheme before the first CFL calculation. Registered
 buffers for such a run allocate without growth headroom. `memory_estimate(…).allocated` estimates their array payloads.
-Runtime allocations and the exchange scratch and gathered ghost rows of a split state are outside that estimate.
+Split exchange arrays are additional. Count the capacities of the gathered or send/receive rows, their index lists
+and maps, and the per-device reduction scratch separately from the stepper estimate. Host receive vectors,
+accumulators, ghost lists and any staging or allocator overhead are separate from that device payload.
 
 What a block step holds besides the grid and the scheme (a 3-D cube with 16³ velocities: about 6 state arrays at 64³):
 
@@ -127,6 +129,18 @@ What a block step holds besides the grid and the scheme (a 3-D cube with 16³ ve
   one state per (ghost, block). The fit also uses donor indices, degrees and stencil weights. On a growable grid a reservation budgets for the largest stencil its particle and
   neighbour capacities can hold;
 - the gradient cache of the blocks of a launch (`blocks_per_launch`), the CFL per (particle, block).
+
+The experimental internal switch `_CHUNK_E2[]` defaults to `false`. For an eligible ARS222 block step
+with all blocks on one part, implicit sources, and a static grid marked with `_exact_sizes!`, it sizes
+`K_E[2]` to the launch width. Each chunk finishes both flux paths
+before launching the stage-three predictor on those blocks. The predictor overwrites `K_E[1]` pointwise.
+`Y_2` remains available to the fluxes until the final chunk and then holds `Y_3` and the final candidate.
+The usual full implicit reduction and final gather still run. With `B` blocks and `C` per launch, an exact
+reservation saves `(B − C) * sizeof(State{W,T})` per particle. Set the switch before reserving scratch or
+taking the first step. Enabling it after full storage has been allocated keeps that capacity until calling
+`reserve!` again. After disabling it on a compact reservation, call `reserve!` for the full storage before
+stepping to avoid a `CapacityError`. One chunk, MOOD, explicit sources, conservative wall faces, diagnostics,
+motion, adaptivity, an unused E2 derivative and forced full stages use the ordinary plan.
 
 The neighbour slots per particle default to what the current lists occupy (the host grid's search, which
 every run starts with, is the CPU pretest of the run; on a device grid that is the maximum neighbour count,
@@ -179,10 +193,10 @@ work-items per group (private memory or registers grow with the state size: on P
 kernel's limit, and keeps that choice; the limit is checked before anything runs, so the first launch has
 no side effects.
 
-A split `BlockDevices` state does not support wall faces, moving boundary pieces, free bodies or a MOOD
-diagnostics recorder. The internal `_validate_split_options` checks these options from geometry flags, MOOD
-settings and wall-face selection, so runners can check them before building device parts. When MOOD is off,
-the diagnostics flag creates no recorder and is accepted.
+A split `BlockDevices` state refuses conservative wall faces, moving boundary pieces, free bodies and active MOOD
+diagnostics. When MOOD is off, the diagnostics flag creates no recorder and is accepted. Adaptivity and reordering
+are single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. See
+[Block state](@ref "A state split over devices") for the supported reductions, movers and restart behavior.
 
 ## Slot layout
 
@@ -257,7 +271,7 @@ the particles along the warp. How these were found and what they gained is on th
 | cloud-quality check (moving grids) | `_closest_neighbour!` | `TimeStepping/TimeSteppers.jl` |
 | block pipeline: every pass in one launch over the (particle, block) pairs (`foreach_block`, a two-dimensional launch through `foreach_pairs`: the stage kernels of the standard stepper on the views of the blocks; the passes with per-particle scratch over `blocks_per_launch` blocks at a time); passes over selected particles use index lists: interior and boundary flux passes use the lists through `foreach_block`, and ghost fits and walls use the ghosts of a tag or a group of tags with the same condition; by default the driver aliases the block state as its step-start reference (a stepper built from supplied stage buffers copies it) and copies out the final combination | `BlockTimeStepper`, `_block_pairs_body!`, `_listed_pairs_body!`, `_listed_body!`, `_pairs_linear_body!` (the pairs as one linear launch: the CPU backends, and a second dimension beyond 65535 on a `KABackend`), `_boundary_rhs_body!` | `TimeStepping/BlockStepper.jl`, `Backend.jl` |
 | block pipeline: the reduction of a block source over the blocks of a particle (`block_reduce`: the sum of the blocks' `block_partial`, then `finalize_reduction`), the per-block source and implicit solve, the cross-block admissibility flag and count of MOOD (the count's kernel takes the cross-block check as an argument: in the kernel for a whole state, from the exchanged partials on a split one), the regather of a block's gradients before its `MOODu2` / `MOODu3` / `MOODk` flag pass (the standard `_rhs_gather!`) | `_block_reduce_body!`, `_block_explicit_source!`, `_block_implicit_step!`, `_block_implicit_rhs!`, `_block_admissible_flag!`, `_block_inadmissible_body!` | `TimeStepping/BlockStepper.jl` |
-| block pipeline, a state split over devices (the step driver of both pipelines over the parts, `_step_parts!`, with the exchanges where a phase reduces over all blocks): the partial reductions of a part (the sums over its blocks of the sources' `block_partial`, of the equation's `block_moments` for the frame velocity and the admissibility, of a user's per-block contribution for `host_reduction`) and their finalization from the exchanged sums, the gather of the mirrored ghost rows of a wall or of a group of walls (the wall's reduction and application then run on them as on one device); the exchange of the partial sums and flags is host-side, the ghost rows are copied device to device (both scratches of a wall in one gather and one copy round); the parts run concurrently, one task per part and phase, whose launches do not synchronise one by one (the task synchronises its device once at the end of the phase) | `_block_partial_body!`, `_block_finalize_body!`, `_velocity_partial_body!`, `_velocity_finalize_body!`, `_admissible_partial_body!`, `_admissible_finalize_body!`, `_host_reduction_body!`, `_gather_rows_body!` | `TimeStepping/BlockDevices.jl` |
+| block pipeline, a state split over devices: partial reductions for sources, frame velocity, admissibility and user contributions, and finalization from the exchanged sums. Downloads and uploads use one task per device when concurrent, with the host reduction in part order between them. The wall gather packs either the full ghost rows or send rows grouped by the destination's ghost share. The parts copy the rows, reduce disjoint ghost shares and copy the parameters before applying the wall. Tasks finish their streams before the next phase. Peer copies use a barrier on the issuing task for every participating device. | `_block_partial_body!`, `_block_finalize_body!`, `_velocity_partial_body!`, `_velocity_finalize_body!`, `_admissible_partial_body!`, `_admissible_finalize_body!`, `_host_reduction_body!`, `_gather_rows_body!`, `_gather_share_body!` | `TimeStepping/BlockDevices.jl` |
 | block pipeline: the frame velocity of every particle on a moving grid, the wall reduction per ghost and the wall application over the (ghost, block) pairs; the outflow condition's donor passes once per tag and the copy per block; the ghost fits of a block state with the geometry per ghost (the fit as weights of the donor stencil's states) and the fit per (ghost, block) as a weighted sum | `_block_velocity_body!`, `_block_wall_reduce_body!`, `_block_wall_apply_body!`, `_outflow_donor_pass!`, `_outflow_copy!`, `_ghost_geometry_body!`, `_ghost_apply_pair!` | `TimeStepping/BlockStepper.jl`, `Grid/BoundaryConditions.jl` |
 | walls that close their pairs ([Wall Faces](@ref)): the roles of the particles, the partners' face vectors and the tag of the moving wall next to a particle, once per cloud; before the flux pass, over the layer, the half mass fluxes of every layer particle (block pipeline: reduced over its blocks, and the local face and those in the frame of a moving wall in a launch of their own), with the run's numerical flux; the flux pass of the band and the layer with the slots of the ghosts of closing walls skipped and the residual of the interior pairs (a hook of the flux body); the wall pairs of the layer after it, a kernel of their own over the layer (the density of the emission of a pair, the pair's flux difference, what the particle sends and the residual of the pairs that cannot be closed); the factors (three passes over the particles); the emission pass over the layer (the slots of the ghosts of closing walls only); the wall pairs and the emission split like the flux pass on a device (cached / dynamic slot weights); block pipeline: the residuals of a launch's blocks gathered per species, over the band and the layer (the lists are built on the host, once per cloud; the motion of the moving pieces is a host table of one entry per tag, refreshed before every pass) | `_wall_layer_body!`, `_wall_band_body!`, `_wall_tag_layer_body!`, `_wall_tag_band_body!`, `_wall_rev_body!`, `_wall_zz_body!`, `_wall_handover_body!`, `_wall_mu_body!`, `_wall_pair_body!`, `_wall_emit_body!`, `_wall_pre_body!`, `_wall_reset_body!`, `_wall_half_body!`, `_wall_local_block_body!`, `_wall_gather_body!` | `Interpolation/WallFaces.jl` |
 | MOOD candidate check, decrement, forcing, mask expansion; the scale of every particle's state for `MOODk` (over the blocks of a block state; the maximum over the parts of a split state is exchanged host-side); the neighbourhood minimum of the orders for the interface orders of `EPD2`, once per flux pass | `_mood_flag!`, `_mood_drop!`, `_mood_force!`, `_expand_body!`, `_scale_body!`, `_levels_body!` | `TimeStepping/MOOD.jl` |
