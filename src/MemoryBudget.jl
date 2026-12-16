@@ -41,8 +41,9 @@ fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bin
 # The stage buffers from their declaration (`StageBuffers`): the state buffers `nb` entries per particle (`_Blocked`), the
 # positions and volumes of a moving grid and the MOOD masks one, the diagnostics per (particle, block)
 particle_buffers(sb::_Stages, moving::Bool) = _stage_particle_buffers(sb, moving, 1, _has_implicit_terms(sb))
-_stage_particle_buffers(sb::_Stages, moving::Bool, nb::Int, implicit::Bool) = (
-    map(g -> _Blocked(g, nb), (_state_buffers(sb, implicit)..., _substep_buffers(sb)...))..., (moving ? _moving_buffers(sb) : ())...,
+_stage_particle_buffers(sb::_Stages, moving::Bool, nb::Int, implicit::Bool, e2_width::Int = nb) = (
+    map(g -> _Blocked(g, _state_buffer_blocks(sb, g, nb, e2_width)), _state_buffers(sb, implicit))...,
+    map(g -> _Blocked(g, nb), _substep_buffers(sb))..., (moving ? _moving_buffers(sb) : ())...,
     _mask_buffers(sb.work)..., _diagnostic_buffers(sb.work.diagnostics, nb)...)
 # The MOOD diagnostics: per (particle, block) and, the rejections per component, `W` entries per (particle, block)
 _diagnostic_buffers(::Nothing, nb::Int) = ()
@@ -129,7 +130,7 @@ struct _GhostFitWeights{G <: Growable}
 end
 _element_bytes(b::_GhostFitWeights) = cld(max(b.rows, 0) * b.stride * _element_bytes(b.g), max(b.particles, 1))
 # The scratch of the scheme (the interaction buffer, the gradient cache) is replicated for the blocks of one launch
-function particle_buffers(ts::BlockTimeStepper, moving::Bool)
+function particle_buffers(ts::BlockTimeStepper, moving::Bool, e2_width::Int = length(ts.blocks))
     sb, nb = ts.stages, length(ts.blocks)
     nc = _launch_width(ts, nb)
     geom = ts.ghost_geom
@@ -139,7 +140,7 @@ function particle_buffers(ts::BlockTimeStepper, moving::Bool)
     # Reserve unused weights at zero capacity so a change of boundary operator cannot grow them.
     target_weights = _GhostFitWeights(geom.wt, stride, target_rows, N)
     wall_weights = _GhostFitWeights(geom.wt_w, stride, wall_rows, N)
-    return (_stage_particle_buffers(sb, moving, nb, _has_implicit(ts))...,
+    return (_stage_particle_buffers(sb, moving, nb, _has_implicit(ts), e2_width)...,
             (moving ? (ts.grid_w,) : ())...,
             ts.donors,
             map(st -> st.params, (ts.explicit_sources..., ts.implicit_sources...))...,
@@ -224,11 +225,15 @@ function memory_estimate(pg::ParticleGrid, objs...; particles::Union{Int, Nothin
     return (; bytes, budget.per_particle, budget.per_slot, budget.fixed, particles, slots, allocated)
 end
 
+_budget_particle_buffers(o, pg, moving) = particle_buffers(o, moving)
+_budget_particle_buffers(ts::BlockTimeStepper, pg, moving) =
+    particle_buffers(ts, moving, _e2_width(_storage_plan(ts, pg), length(ts.blocks)))
+
 function _budget_layout(pg, objs)
     foreach(o -> _prepare_budget!(o, pg), objs)
     moving = _is_moving(pg)
     all = (pg, objs...)
-    particles = collect(Iterators.flatten(particle_buffers(o, moving) for o in all))
+    particles = collect(Iterators.flatten(_budget_particle_buffers(o, pg, moving) for o in all))
     slots = collect(Iterators.flatten(slot_buffers(o) for o in all))
     buffers = collect(Iterators.flatten(fixed_buffers(o) for o in all))
     ranges = pg.neighbor.ranges
