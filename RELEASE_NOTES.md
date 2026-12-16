@@ -7,6 +7,7 @@ break.
 
 ## Unreleased
 
+- Moving-boundary sweeps reconstruct the state of a newly inserted point with zero quadrature volume instead of dividing by zero. Under-resolved gaps still require care.
 - Kinetic wall reductions now share the ghost work across devices. A wall apply hook that opts out of the
   full gather receives its own mirrored block as `U` and `nothing` as `Y`.
 - The block stepper saves memory on 2-D kinetic runs with MUSCL order 1 or 2 and few velocity components (measured:

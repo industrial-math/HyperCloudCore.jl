@@ -27,6 +27,105 @@ function _aligned_coefficients(pg, eq, m, tableau, particles; prepare = identity
     return coefficients
 end
 
+@testset "Zero-share point-value remap" begin
+    # A point just beyond a boundary can have a donor in range while no
+    # quadrature point in the region is in its support. A sweep can reach the
+    # same geometry at the corner of a narrowing fluid region.
+    function zero_share_case(h, f; added = -2.3h, zero_survivor = false, strict = true)
+        geom = get_rectangular_domain(Float64, (0.0,), (1.0,))
+        pg = ParticleGrid(geom, (h,), ExponentialWeightFunction(1.0, 2.5h), 1)
+        for i in 1:pg.meta.N
+            pg.rhos[i] = State{1, Float64}(f(pg.core.positions[i][1]))
+        end
+        extra = [2u for u in view(pg.rhos, 1:pg.meta.N)]
+        if zero_survivor
+            i = findfirst(i -> !pg.core.is_boundary[i] && abs(pg.core.positions[i][1]) < h / 4, 1:pg.meta.N)
+            pg.core.volumes[i] = 0.0
+        end
+        before = copy(view(pg.rhos, 1:pg.meta.N))
+        mass = interior_mass(pg)
+        pos = Space{1, Float64}(added)
+        ev = HyperCloudCore._AdaptEvent{1, Float64}(pos, Int[], [pos])
+        np, nr, nv = Space{1, Float64}[], [State{1, Float64}[], State{1, Float64}[]], Float64[]
+        states = HyperCloudCore._state_list(pg, (extra,))
+        ok = HyperCloudCore._remap_event!(pg, ParticleAdaptivity(Float64; samples_per_dx = 1), ev, np, nr, nv;
+                                          point_values = true, states = states, strict = strict)
+        return (; pg, before, extra, mass, ok, np, nr, nv)
+    end
+
+    result = zero_share_case(0.1, x -> 2.0; zero_survivor = true)
+    @test result.ok !== false
+    @test result.nv == [0.0]
+    @test result.nr[1] == [State{1, Float64}(2.0)]
+    @test result.nr[2] == [State{1, Float64}(4.0)]
+    @test view(result.pg.rhos, 1:result.pg.meta.N) == result.before
+    @test all(==(State{1, Float64}(4.0)), result.extra)
+    @test interior_mass(result.pg) ≈ result.mass
+
+    refused = zero_share_case(0.1, x -> 2.0; strict = false)
+    @test refused.ok == false && isempty(refused.np) && isempty(refused.nv)
+    @test view(refused.pg.rhos, 1:refused.pg.meta.N) == refused.before
+
+    positive = zero_share_case(0.1, x -> 2.0; added = -0.2)
+    @test only(positive.nv) > 0
+    @test only(positive.nr[1]) ≈ State{1, Float64}(2.0)
+    @test interior_mass(positive.pg) + only(positive.nv) * only(positive.nr[1]) ≈ positive.mass
+
+    errors = Float64[]
+    for h in (0.1, 0.05, 0.025)
+        r = zero_share_case(h, x -> 1 + x)
+        @test only(r.nv) == 0
+        u = only(r.nr[1])[1]
+        @test minimum(first, r.before) <= u <= maximum(first, r.before)
+        push!(errors, abs(u - (1 - 2.3h)))
+    end
+    @test errors[2] <= 0.51errors[1] && errors[3] <= 0.51errors[2]
+
+    # The same zero-share case in single precision.
+    h = 0.1f0
+    geom32 = get_rectangular_domain(Float32, (0f0,), (1f0,))
+    pg32 = ParticleGrid(geom32, (h,), ExponentialWeightFunction(1f0, 2.5f0 * h), 1)
+    fill!(pg32.rhos, State{1, Float32}(2f0))
+    y = Space{1, Float32}(-2.3f0 * h)
+    ev32 = HyperCloudCore._AdaptEvent{1, Float32}(y, Int[], [y])
+    np32, nr32, nv32 = Space{1, Float32}[], [State{1, Float32}[]], Float32[]
+    HyperCloudCore._remap_event!(pg32, ParticleAdaptivity(Float32; samples_per_dx = 1), ev32, np32, nr32, nv32; point_values = true)
+    @test nv32 == [0f0] && nr32[1] == [State{1, Float32}(2f0)]
+
+    # An event with no usable local volume fails rather than inventing data.
+    far = Space{1, Float32}(-10f0)
+    evfar = HyperCloudCore._AdaptEvent{1, Float32}(far, Int[], [far])
+    @test_throws ErrorException HyperCloudCore._remap_event!(pg32, ParticleAdaptivity(Float32), evfar,
+        Space{1, Float32}[], [State{1, Float32}[]], Float32[]; point_values = true)
+end
+
+@testset "A sweep fills a zero-share point in a narrow gap" begin
+    outer = Cuboid((0.0, 0.0), (1.0, 1.0))
+    obstacle = Tagged(Cuboid((0.3, 0.0), (1.0, 0.98)), 5)
+    bc = Dict{Int, AbstractBoundaryCondition}(i => MirrorBC() for i in 1:5)
+    geom = GeometricDomain(outer - obstacle; mins = (0.0, 0.0), maxs = (1.0, 1.0), bc_map = bc)
+    h = 0.1
+    pg = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 3h), 1)
+    fill!(pg.rhos, State{1, Float64}(2.0))
+    point = Space{2, Float64}(0.6, 1.0)
+    mask = falses(pg.meta.N)
+    for i in 1:pg.meta.N
+        pg.core.positions[i] == point && (mask[i] = true)
+    end
+    @test count(mask) == 1
+    HyperCloudCore._apply_topology!(pg, mask, Space{2, Float64}[], State{1, Float64}[], Float64[], 1)
+    pg.neighbor(pg)
+    @test HyperCloudCore._is_interior(geom, point, 0.0)
+    mass = interior_mass(pg)
+    ev = HyperCloudCore._AdaptEvent{2, Float64}(point, Int[], [point])
+    HyperCloudCore._sweep_round!(pg, ParticleAdaptivity(Float64; samples_per_dx = 1), [ev], 1, State{1, Float64}[])
+    i = findfirst(i -> pg.core.positions[i] == point, 1:pg.meta.N)
+    @test i !== nothing
+    @test iszero(pg.core.volumes[i]) && pg.rhos[i] == State{1, Float64}(2.0)
+    @test all(i -> all(isfinite, pg.rhos[i]), 1:pg.meta.N)
+    @test interior_mass(pg) ≈ mass
+end
+
 @testset "Aligned dissipation: non-negative first-order coefficients with high-degree weights" begin
     # Linear advection with constant reconstructions (order 1 everywhere) and a fixed degree-3 divergence:
     # the RHS is linear, K_i = Σ_j a_ij (u_j - u_i), and a unit state at neighbour j returns a_ij directly.
