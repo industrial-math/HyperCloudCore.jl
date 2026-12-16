@@ -12,6 +12,10 @@ changelog.
 
 ### Changed
 
+- Experimental internal switch `_CHUNK_E2`, off by default. Eligible static unsplit ARS222 block steps can
+  keep the second explicit derivative in launch-sized scratch, with one stage-three predictor launch per
+  chunk. With 512 blocks of 8 Float64 components and a launch width of 32, this saves 30,720 bytes per
+  particle in an exact reservation.
 - The automatic launch width for 2-D MUSCL of order 1 or 2 (a linear reconstruction basis; order 3 keeps the former
   width) with block width 8 shrinks, from a width of at least 16 blocks, when the per-launch gradient scratch
   exceeds one full state. The measured 256-component wave and conservative lid

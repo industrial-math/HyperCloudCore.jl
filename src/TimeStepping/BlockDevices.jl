@@ -322,7 +322,21 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 # THE STEP: the phases of the block step in lockstep over the parts (`_step_parts!`, BlockStepper.jl), with the
 # exchanges below where a phase reduces over all blocks of a particle
 # =========================================================================
-(devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T} = _step_parts!(devs, devs.parts, devs.pde, time, dt)
+function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
+    if _CHUNK_E2[] && length(devs.parts) == 1
+        pt = only(devs.parts)
+        plan = _storage_plan(pt.ts, pt.pg)
+        if plan !== nothing
+            _activate(pt)
+            # Use the same stage storage as a whole-state step. Source and wall exchanges still use the BlockPart.
+            return _step_parts!(devs, (_OnePart(pt.pg, pt.ts, pt.bs, plan),), devs.pde, time, dt)
+        end
+    end
+    return _step_parts!(devs, devs.parts, devs.pde, time, dt)
+end
+
+_exchange_part(::BlockDevices, pt::BlockPart) = pt
+_exchange_part(devs::BlockDevices, ::_ChunkE2Part) = only(devs.parts)
 
 # The reduction of source `n` (explicit or implicit) at the stage array of index `i`: the partials over every part's
 # blocks, the sum, the parameters on every part
@@ -331,7 +345,7 @@ function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::I
     P  = _contribution_type(block_partial, (_part_source(first(parts), which, n).term, eq), eq)
     _foreach_part(parts) do pt
         st  = _part_source(pt, which, n)
-        buf = _part_scratch!(pt, P, N)
+        buf = _part_scratch!(_exchange_part(devs, pt), P, N)
         foreach_particle(_block_partial_body!, get_backend(), N,
             (buf, st.term, _keq(pt.ts, eq), parent(_part_stage(pt, i)), N, _num_local(pt.ts), _block_offset(pt.ts), pt.pg.core.is_boundary))
     end
@@ -340,7 +354,7 @@ function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::I
         st = _part_source(pt, which, n)
         ensure_capacity!(st.params, N)
         foreach_particle(_block_finalize_body!, get_backend(), N,
-            (st.params, st.term, pt.scratch[P], pt.pg, pt.pg.core.is_boundary, t_i, dt_coeff))
+            (st.params, st.term, _exchange_part(devs, pt).scratch[P], pt.pg, pt.pg.core.is_boundary, t_i, dt_coeff))
     end
     return nothing
 end
@@ -354,7 +368,8 @@ function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state:
     _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> scratch(pt, pt.ts.ghost_scratch_w))) : (rows,))
     return nothing
 end
-function _wall_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int)
+function _wall_rows(devs::BlockDevices, part::_BlockStepPart, bc::MirrorBC, tag, N::Int)
+    pt = _exchange_part(devs, part)
     ng = length(devs.ghosts[tag][1])
     return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing)
 end
