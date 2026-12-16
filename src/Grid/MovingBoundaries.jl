@@ -276,11 +276,11 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, _, t_new, max_order::Int;
         _sweep_round!(hg, ad, [_AdaptEvent{D, T}(pos[cand[a]], [cand[a]], Space{D, T}[]) for a in sel], max_order, df, all_states)
         n_removed += length(sel)
     end
-    # A piece that moves more than the clearance in one step covers particles before they are removed: their last
-    # stage was computed inside the solid. Keep |w| dt below `clearance` spacings.
+    # A piece moving too far in one step can cover particles before they are removed. Check its displacement
+    # against the clearance; an inside particle alone does not establish how far the piece moved.
     n_inside > 0 && !_WARNED_SWEEP[] && (_WARNED_SWEEP[] = true;
         @warn "sweep_boundaries!: $n_inside interior particle(s) were inside a moving piece at t = $t before being removed; " *
-              "the piece moved more than $clearance spacings in one step. Reduce the time step (|wall velocity| dt <= $clearance dx). " *
+              "Check the piece's displacement and the time step; keep the wall displacement per step at or below $clearance dx. " *
               "Reported once.")
 
     # 3. Uncovered: lattice points of the canvas inside the boxes and inside the region, at least `min_gap` from

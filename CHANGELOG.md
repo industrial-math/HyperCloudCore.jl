@@ -12,6 +12,8 @@ changelog.
 
 ### Changed
 
+- The moving-boundary sweep warning reports particles found inside a piece without asserting an unmeasured
+  displacement; it still advises checking wall displacement against the clearance.
 - The automatic launch width for 2-D MUSCL of order 1 or 2 (a linear reconstruction basis; order 3 keeps the former
   width) with block width 8 shrinks, from a width of at least 16 blocks, when the per-launch gradient scratch
   exceeds one full state. The measured 256-component wave and conservative lid
