@@ -1496,6 +1496,80 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test_throws ArgumentError pt.ts(eq2, pt.pg, pt.bs, 0.0, dt)
     end
 
+    @testset "Parameter-consuming split wall hooks" begin
+        function check_wall_path(op, backend)
+            speeds = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+            eq = DiscreteTransport(Val(2), speeds)
+            field(x, b) = State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b)
+            function part(r; activate = nothing, right = OutflowBC())
+                bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(op; bounded = false), 2 => right)
+                pg = block_pg_1d(40, 2; bc)
+                sc = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+                ts = BlockTimeStepper(eq, sc, RK2_SSP_Tableau(Float64); blocks = r)
+                bs = BlockState(eq, pg; blocks = r)
+                set_block_states!(field, bs, pg)
+                return BlockPart(pg, ts, bs; activate)
+            end
+            devices(P) = BlockDevices(eq, [part((div((k - 1) * 4, P) + 1):div(k * 4, P); activate = () -> nothing) for k in 1:P])
+            previous = HyperCloudCore.get_backend()
+            set_backend!(backend)
+            try
+                ref = part(1:4)
+                dt = 1e-3
+                ref.ts(eq, ref.pg, ref.bs, 0.0, dt)
+                ck = checkpoint_state(ref.pg, ref.bs)
+                ref.ts(eq, ref.pg, ref.bs, dt, dt)
+                continued = checkpoint_state(ref.pg, ref.bs)
+                for P in 1:4
+                    d = devices(P)
+                    @test allunique(pt -> pt.ts.stages.divergence_interpolator, d.parts)
+                    d(0.0, dt)
+                    @test isequal(host_state(d), ck.blocks)
+                    if P > 1
+                        shares = [pt.rows[(:share, 1)].r for pt in d.parts]
+                        ng = length(d.ghosts[1][1])
+                        @test collect(Iterators.flatten(shares)) == collect(1:ng)
+                        P == 4 && @test any(isempty, shares)
+                        if op isa WallSumLocal
+                            @test all(pt -> isempty(pt.rows[1][1]), d.parts)
+                        else
+                            @test all(pt -> length(pt.rows[1][1]) >= 4 * ng, d.parts)
+                        end
+                    else
+                        @test isempty(only(d.parts).rows)
+                    end
+                    restarted = devices(5 - P)
+                    restore_checkpoint!(restarted, checkpoint_state(d))
+                    @test isequal(host_state(restarted), ck.blocks)
+                    restarted(dt, dt)
+                    @test isequal(host_state(restarted), continued.blocks)
+                end
+
+                # Both walls contribute ghosts to one group. Reusing the first part keeps its geometry version
+                # when the three parts become two, but the first part then reduces a larger share of the ghosts.
+                mirror_part(r) = part(r; right = MirrorBC(op; bounded = false))
+                first_part, last_part = mirror_part(1:2), mirror_part(3:4)
+                old = BlockDevices(eq, [first_part, mirror_part(3:3), mirror_part(4:4)])
+                old(0.0, dt)
+                warm = BlockDevices(eq, [mirror_part(1:2), last_part])
+                warm(0.0, dt)
+                reused = BlockDevices(eq, [first_part, last_part])
+                set_block_states!(field, reused)
+                fresh = BlockDevices(eq, [mirror_part(1:2), mirror_part(3:4)])
+                @test isequal(host_state(reused), host_state(fresh))
+                reused(0.0, dt)
+                fresh(0.0, dt)
+                @test isequal(host_state(reused), host_state(fresh))
+            finally
+                set_backend!(previous)
+            end
+        end
+        for backend in (PolyesterBackend(), KABackend(HyperCloudCore.KA.CPU()))
+            check_wall_path(WallSumLocal(), backend)
+            check_wall_path(WallSumApply{true}(), backend)
+        end
+    end
+
     @testset "A wall operator that takes the state at the wall point (uses_wall_state): the same fit, evaluated at the wall" begin
         # a linear field on [-1, 1] with walls at both ends: the mirror value is the field at the mirror point, the wall-point
         # value the field at the wall, exactly (a degree-1 fit reproduces linear data)
@@ -1553,7 +1627,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         pgw = block_pg_1d(60, 2; bc = bcw())
         bsw = BlockState(eq2, pgw)
         set_block_states!((x, b) -> State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b), bsw, pgw)
-        sc  = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+        scheme() = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+        sc  = scheme()
         tsw = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
         e_w = memory_estimate(pgw, tsw, bsw, sc)
         @test length(parent(tsw.ghost_scratch_w)) >= 1                                 # made by the budget
@@ -1572,19 +1647,18 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             @test abs(prm[i] - (8 + 0.5 * 4 * x_m + 0.3 * 10)) > 1e-3
         end
         @test all(i -> all(isfinite, block_view(bsw, 1)[i]), 1:pgw.meta.N)
-        # split over host parts: the wall-point rows are gathered like the mirrored ones, every part's reduction is the
-        # single stepper's bit for bit
+        # Split over host parts: gathering the wall-point and mirrored rows gives the single stepper's reduction bit for bit.
         field2(x, b) = State{2, Float64}(1 + 0.2 * x[1] + 0.1b, 1 + 0.3 * x[1] + 0.2b)
         parts = map([1:1, 2:3, 4:4]) do r
             pgp = block_pg_1d(60, 2; bc = bcw())
-            tsp = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64); blocks = r)
+            tsp = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64); blocks = r)
             bsp = BlockState(eq2, pgp; blocks = r)
             set_block_states!(field2, bsp, pgp)
             BlockPart(pgp, tsp, bsp)
         end
         devs = BlockDevices(eq2, parts)
         pg1 = block_pg_1d(60, 2; bc = bcw())
-        ts1 = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        ts1 = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64))
         bs1 = BlockState(eq2, pg1)
         set_block_states!(field2, bs1, pg1)
         for k in 0:4
@@ -1594,20 +1668,21 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         gl = [i for i in 1:pg1.meta.N if pg1.core.is_boundary[i] && pg1.core.tags[i] == 1]
         @test all(pt -> parent(pt.ts.wall_params[1])[gl] == parent(ts1.wall_params[1])[gl], devs.parts)
         @test host_state(devs) == collect(view(parent(bs1.data), 1:(4 * bs1.N[])))
+        @test all(pt -> haskey(pt.rows, (:share, (1, 2))), devs.parts)
         # the kernels get the operator in its kernel form (`kernel_tables`), on a whole and on a split state; the host-side
         # hooks the operator itself
         bch() = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumHost(); bounded = false), 2 => MirrorBC(WallSumHost(); bounded = false))
         pgh = block_pg_1d(60, 2; bc = bch())
-        tsh = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        tsh = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64))
         bsh = BlockState(eq2, pgh)
         set_block_states!(field2, bsh, pgh)
         pg2 = block_pg_1d(60, 2; bc = bcw())
-        ts2 = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64))
+        ts2 = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64))
         bs2 = BlockState(eq2, pg2)
         set_block_states!(field2, bs2, pg2)
         partsh = map([1:1, 2:3, 4:4]) do r
             pgp = block_pg_1d(60, 2; bc = bch())
-            tsp = BlockTimeStepper(eq2, sc, RK2_SSP_Tableau(Float64); blocks = r)
+            tsp = BlockTimeStepper(eq2, scheme(), RK2_SSP_Tableau(Float64); blocks = r)
             bsp = BlockState(eq2, pgp; blocks = r)
             set_block_states!(field2, bsp, pgp)
             BlockPart(pgp, tsp, bsp)

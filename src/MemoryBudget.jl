@@ -206,8 +206,11 @@ per-block scratch. `allocated` includes growth headroom when estimating unreserv
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
-The estimate covers registered array payloads. Runtime overhead and the separate exchange scratch and
-gathered rows of a `BlockDevices` run are outside the per-stepper estimate.
+The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
+`BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps) and
+`BlockPart.scratch` (device reduction exchange arrays). The host also holds cached ghost lists and
+`BlockDevices.host` (one receive vector per part and an accumulator per exchange key). These
+arrays and any transfer staging or runtime allocation overhead are outside the per-stepper estimate.
 """
 function memory_estimate(pg::ParticleGrid, objs...; particles::Union{Int, Nothing} = nothing, slots::Union{Int, Nothing} = nothing)
     reservation = particles !== nothing || slots !== nothing
@@ -318,6 +321,9 @@ adaptive run whose neighbourhoods grow. Reserve again before stepping after a ch
 operators that requires more ghost-fit scratch. Throws an `ArgumentError` if the current particle count or
 neighbour lists do not fit the limit. Returns `(; particles, slots, bytes, limit)`: the reserved
 capacities and the bytes the buffers occupy.
+
+A reservation on the objects of one `BlockPart` covers the registered buffers and excludes the
+split exchange workspace described by `memory_estimate`. Split runs have no overall memory limit.
 """
 function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0.05,
                   slots_per_particle::Real = _slots_per_particle(pg))

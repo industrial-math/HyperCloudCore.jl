@@ -39,18 +39,49 @@ end
 # the state copied out at the step's end), so the next task and the host exchanges see finished work.
 _sync_device(b::KABackend) = KA.synchronize(b.backend)
 _sync_device(::ExecutionBackend) = nothing
+function _on_part(f::F, pt::BlockPart) where {F}
+    _activate(pt)
+    try
+        return f(pt)
+    finally
+        _sync_device(get_backend())
+    end
+end
 function _foreach_part(f::F, parts) where {F}
     if length(parts) > 1 && Threads.nthreads() > 1 && all(pt -> pt.activate !== nothing, parts)
         @sync for pt in parts
             # (the task's launches do not wait one by one, see `_sync_launch`)
-            Threads.@spawn (_activate(pt); Base.ScopedValues.with(() -> f(pt), _DEFERRED_SYNC => true); _sync_device(get_backend()); nothing)
+            Threads.@spawn Base.ScopedValues.with(() -> _on_part(f, pt), _DEFERRED_SYNC => true)
         end
     else
         for pt in parts
-            _activate(pt)
-            f(pt)
+            _on_part(f, pt)
         end
     end
+    return nothing
+end
+# Peer copies may enqueue on the source's or the destination's stream. Drain all the streams
+# on the issuing task before starting another phase, including when a copy throws.
+function _with_peer_copies(f::F, parts) where {F}
+    try
+        f()
+    finally
+        _sync_part_streams(parts)
+    end
+    return nothing
+end
+function _sync_part_streams(parts)
+    failures = nothing
+    for pt in parts
+        try
+            _activate(pt)
+            _sync_device(get_backend())
+        catch err
+            failures === nothing && (failures = CompositeException())
+            push!(failures.exceptions, err)
+        end
+    end
+    failures === nothing || throw(failures)
     return nothing
 end
 _storage(pt::BlockPart) = typeof(parent(pt.bs.data)).name.wrapper
@@ -82,25 +113,31 @@ device, the mirrored ghost rows of the kinetic walls:
   parts are formed in part order on the host. The same exchange handles the maximum state scale for `MOODk`;
 - the MOOD flag pass runs per part, the flags are OR-ed over the parts, the drop pass runs on every part (the same
   orders everywhere), as does every host-side decision;
-- a kinetic wall: the mirrored ghost rows of all blocks are gathered per tag, or per group of walls with the same
-  condition object as the single stepper groups them (`nb × ghosts` states, exchanged per application), and every
-  part runs the operator's reduction (`block_wall_reduce`, unchanged) and its application on them, so the walls are
-  those of the single stepper bit for bit.
+- for a kinetic wall, each part reduces a disjoint share of the ghosts in each tag or group of equal wall conditions.
+  The reduction reads every block of those ghosts in global block order, then the parts exchange the resulting
+  parameters. Wall application runs over each part's own blocks of all ghosts. Operators whose application reads the
+  cross-block rows retain the full gather. An operator that opts out with `wall_apply_reads_blocks` receives
+  `nothing` for `Y` and uses `U` for its own mirrored block. Each part then gathers rows only for its ghost share.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
-Julia runs with several threads (start it with at least as many threads as parts). Each task synchronises its device
-at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. The ghost rows
-are copied directly between parts.
+Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task
+that uploaded the parts, or finish the uploads on their issuing tasks first. Each task synchronises its device
+at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. Ghost rows and
+wall parameters are copied between parts, with peer access or staging according to the array backend.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
-`device_grid(Array, pg)`: every part moves its own positions and orders). Not supported on a split state: moving
-boundary pieces, free bodies, the particle adaptivity and the reordering (host events of the single stepper), the wall
-faces and the MOOD diagnostics. The result agrees
-with the single stepper to round-off (the partial sums are added in a different order).
+`device_grid(Array, pg)`), and each part moves its own positions and orders. A split state refuses conservative wall
+faces, moving boundary pieces, free bodies and active MOOD diagnostics. Particle adaptivity and reordering are
+single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
+with the single stepper to round-off because the per-part partial sums are grouped differently.
+
+The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
+buffers have a separate footprint. `checkpoint_state` stores the global block order, and `restore_checkpoint!`
+can distribute it over a different number of parts.
 """
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
     parts::Vector{P}
-    host::Dict{Any, Any}            # host exchange buffers: a partial type → (recv, acc); `(:max, T)` → those of `_exchange_max!`
+    host::Dict{Any, Any}            # a key per exchange type: one host receive array per part and one accumulator
     ghosts::Dict{Any, Any}          # per wall tag (or group of tags): (the ghost indices, the geometry version they belong to)
 end
 # A caller with the geometry, MOOD settings and flux selection can validate these options before
@@ -155,6 +192,8 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     end
     _lagrangian_type(p1.pg.mover) && _contribution_type(block_moments, (eq,), eq) === nothing &&
         throw(ArgumentError("BlockDevices: a Lagrangian mover in the block pipeline needs the equation's `block_moments` (and `finalize_fluid_velocity`)"))
+    # Setup can enqueue initial state and grid uploads on the caller's streams.
+    _sync_part_streams(parts)
     return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
 end
 # The type of the moments the cross-block admissibility exchanges: `nothing` for an equation without moments or without its
@@ -183,32 +222,32 @@ end
 # =========================================================================
 # THE EXCHANGES
 # =========================================================================
-# The host buffers of an exchange under `key` (a partial type, or `(:max, T)`): the receive buffer and the accumulator
+# The host buffers of an exchange under `key` (a partial type, or `(:max, T)`): a receive buffer per part and the
+# accumulator
 function _host_buffers!(devs::BlockDevices, key, ::Type{P}, N::Int) where {P}
     recv, acc = get!(devs.host, key) do
-        (Vector{P}(undef, 0), Vector{P}(undef, 0))
-    end::Tuple{Vector{P}, Vector{P}}
-    length(recv) < N && (resize!(recv, N); resize!(acc, N))
+        ([Vector{P}(undef, 0) for _ in devs.parts], Vector{P}(undef, 0))
+    end::Tuple{Vector{Vector{P}}, Vector{P}}
+    length(acc) < N && (foreach(r -> resize!(r, N), recv); resize!(acc, N))
     return recv, acc
 end
 # The reduction `op` over the parts (in part order, from `init`) of an array of each (`get(pt)`, one entry per particle),
-# written back into every part's array; returns the host result
+# written back into every part's array; returns the host result. The downloads and the uploads run concurrently, one
+# task per device (`_foreach_part`; they went one part after the other, P transfers in a row over the host's links);
+# the sum is formed on the host in part order as before: bit-identical.
 function _exchange!(op::O, devs::BlockDevices, key, ::Type{P}, init, get::F, N::Int) where {O, P, F}
     recv, acc = _host_buffers!(devs, key, P, N)
+    _foreach_part(pt -> copyto!(recv[_part_index(devs, pt)], 1, get(pt), 1, N), devs.parts)
     fill!(view(acc, 1:N), init)
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(recv, 1, get(pt), 1, N)
+    for r in recv
         @inbounds for i in 1:N
-            acc[i] = op(acc[i], recv[i])
+            acc[i] = op(acc[i], r[i])
         end
     end
-    for pt in devs.parts
-        _activate(pt)
-        copyto!(get(pt), 1, acc, 1, N)
-    end
+    _foreach_part(pt -> copyto!(get(pt), 1, acc, 1, N), devs.parts)
     return acc
 end
+_part_index(devs::BlockDevices, pt) = findfirst(p -> p === pt, devs.parts)::Int
 # The sum of the parts' exchange arrays of type `P` (`pt.scratch[P]`), the maximum of a real array, the OR of a Bool array
 _exchange_sum!(devs::BlockDevices, ::Type{P}, N::Int) where {P} =
     _exchange!(+, devs, P, P, zero(P), pt -> parent(pt.scratch[P]::Growable{P}), N)
@@ -257,10 +296,12 @@ end
 # The ghosts of a tag or a group of tags (host indices), cached by the geometry version of the first part's grid, with
 # the per-part device copies of the index list and of the map particle → position in the list
 function _ghost_list!(devs::BlockDevices, tag, N::Int)
-    pg1 = first(devs.parts).pg
+    pt1 = first(devs.parts)
+    pg1 = pt1.pg
     v   = pg1.meta.geometry_version
     cached = get(devs.ghosts, tag, nothing)
     cached !== nothing && cached[2] == v && return cached[1]::Vector{Int}
+    _activate(pt1)
     isb  = Array(view(pg1.core.is_boundary, 1:N))
     tags = Array(view(pg1.core.tags, 1:N))
     list = findall(i -> isb[i] && tags[i] in tag, 1:N)       # (`in` an integer: equality)
@@ -268,8 +309,7 @@ function _ghost_list!(devs::BlockDevices, tag, N::Int)
     for (j, g) in enumerate(list)
         gmap[g] = j
     end
-    for pt in devs.parts
-        _activate(pt)
+    _foreach_part(devs.parts) do pt
         AT = _storage(pt)
         E = eltype(parent(pt.ts.ghost_scratch))
         rows = (Growable{E}(AT), Growable(adapt(AT, list)), Growable(adapt(AT, gmap)), Growable{E}(AT))
@@ -299,19 +339,15 @@ function _gather_rows_slots!(devs::BlockDevices, tag, N::Int, slots::Tuple)
             foreach_particle(_gather_rows_body!, get_backend(), pt.bs.nb * ng, (rows, get(pt), idx, N, ng, (first(pt.bs.blocks) - 1) * ng))
         end
     end
-    for pt in devs.parts, src in devs.parts
-        src === pt && continue
-        _activate(pt)
-        off = (first(src.bs.blocks) - 1) * ng
-        for (slot, _) in slots
-            copyto!(parent(pt.rows[tag][slot]), off + 1, parent(src.rows[tag][slot]), off + 1, src.bs.nb * ng)
+    _with_peer_copies(devs.parts) do
+        for pt in devs.parts, src in devs.parts
+            src === pt && continue
+            _activate(pt)
+            off = (first(src.bs.blocks) - 1) * ng
+            for (slot, _) in slots
+                copyto!(parent(pt.rows[tag][slot]), off + 1, parent(src.rows[tag][slot]), off + 1, src.bs.nb * ng)
+            end
         end
-    end
-    # (a copy between devices may run on the source's or the destination's stream: every device finished before the
-    # rows are read)
-    for pt in devs.parts
-        _activate(pt)
-        _sync_device(get_backend())
     end
     return nothing
 end
@@ -359,19 +395,155 @@ function _reduce_source!(devs::BlockDevices, parts, eq, which::Val, n::Int, i::I
     return nothing
 end
 
+# The part's scratch stores rows for its boundary particles, read through the particle-to-row map.
+function _part_ghost_rows(pt::BlockPart, scratch, N::Int)
+    gmap, ng = _ghost_rows!(pt.ts, pt.pg)
+    return _GhostRows(parent(scratch), parent(gmap), N, ng)
+end
 # A kinetic wall on a split state: the mirrored ghost rows of all blocks of the tag (or group of tags), gathered from
 # the parts and given to every part
 function _gather_ghost_rows!(devs::BlockDevices, parts, tag, N::Int, wall_state::Bool)
-    # (the part's scratch holds the rows of its boundary particles, `_ghost_rows!`: read by the particle through the map)
-    scratch(pt, g) = ((gmap, ng) = _ghost_rows!(pt.ts, pt.pg); _GhostRows(parent(g), parent(gmap), N, ng))
-    rows = (1, pt -> scratch(pt, pt.ts.ghost_scratch))
-    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> scratch(pt, pt.ts.ghost_scratch_w))) : (rows,))
+    rows = (1, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch, N))
+    _gather_rows_slots!(devs, tag, N, wall_state ? (rows, (4, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch_w, N))) : (rows,))
     return nothing
 end
 function _wall_rows(devs::BlockDevices, part::_BlockStepPart, bc::MirrorBC, tag, N::Int)
     pt = _exchange_part(devs, part)
     ng = length(devs.ghosts[tag][1])
     return (_ghost_rows(pt, tag, N, ng), uses_wall_state(bc.op) ? _ghost_rows_w(pt, tag, N, ng) : nothing)
+end
+
+# The reduction of a kinetic wall split over the parts by ghosts: part `k` reduces the `k`-th of `P` consecutive shares
+# of the tag's ghost list (`_ghost_share`) and hands its parameters to the other parts (a copy of the particle range
+# of its share, device to device); every part then applies the wall to its blocks of all ghosts. Each ghost's reduction
+# reads the same rows in the same order as on one part: bit-identical, and the reduction (a loop over all blocks per
+# ghost, which every part repeated) is divided by P. An operator whose application does not read the rows
+# (`wall_apply_reads_blocks(op, eq) == false`, e.g. a fully diffuse wall) gets the rows of all blocks for the part's
+# share of the ghosts only: the rows held and copied per part fall from 2 × nb × ghosts to 2 × nb × ghosts / P (plus a
+# send buffer of the part's blocks, the size of its own ghost scratches).
+_ghost_share(ng::Int, P::Int, k::Int) = (div((k - 1) * ng, P) + 1):div(k * ng, P)
+# Per part and tag: the share's particle indices, the map particle → row in the share (0 elsewhere), and the send and
+# receive rows of the two slots (mirrored fit, wall-point state), cached by geometry version and share range. A part
+# can be reused in a new split with the same cloud and a different share of the ghosts.
+function _share_data!(devs::BlockDevices, tag, N::Int)
+    list = _ghost_list!(devs, tag, N)
+    v = devs.ghosts[tag][2]
+    P = length(devs.parts)
+    for (k, pt) in enumerate(devs.parts)
+        r = _ghost_share(length(list), P, k)
+        c = get(pt.rows, (:share, tag), nothing)
+        c !== nothing && c.v == v && c.r === r && continue
+        gmap = zeros(Int, N)
+        for (j, g) in enumerate(view(list, r))
+            gmap[g] = j
+        end
+        pt.rows[(:share, tag)] = _on_part(pt) do part
+            AT = _storage(part)
+            E = eltype(parent(part.ts.ghost_scratch))
+            mk(x) = (g = Growable(adapt(AT, x)); g.exact = part.ts.donors.exact; g)
+            mkE() = (g = Growable{E}(AT); g.exact = part.ts.donors.exact; g)
+            (; v, r, list = mk(list[r]), gmap = mk(gmap), send = (mkE(), mkE()), recv = (mkE(), mkE()))
+        end
+    end
+    return list
+end
+# (work item `q`: block `b` of the part, ghost `j` of the list; its share `k` holds the list positions `lo + 1 … lo + nk`,
+# and the part's rows of share `k` start after those of the shares before it, `nbl × lo`)
+@inline function _gather_share_body!(q, rows, S, ghost_idx, N, ng, P, nbl)
+    b = (q - 1) ÷ ng + 1
+    j = (q - 1) % ng + 1
+    k = 1
+    while div(k * ng, P) < j
+        k += 1
+    end
+    lo = div((k - 1) * ng, P)
+    nk = div(k * ng, P) - lo
+    @inbounds rows[nbl * lo + (b - 1) * nk + (j - lo)] = S[(b - 1) * N + ghost_idx[j]]
+    return nothing
+end
+# The rows of all blocks for every part's share of the ghosts (`slots`: pairs of the slot 1 or 2 and the scratch
+# `get(pt)`): every part gathers its blocks' rows of every share into its send rows (one launch per slot), then every part
+# copies its share's rows from the parts, device to device
+function _gather_share_rows!(devs::BlockDevices, tag, N::Int, slots::Tuple)
+    list = _share_data!(devs, tag, N)
+    ng, P, nb = length(list), length(devs.parts), num_blocks(devs.pde)
+    ng == 0 && return nothing
+    _foreach_part(devs.parts) do pt
+        idx = pt.rows[tag][2]
+        c = pt.rows[(:share, tag)]
+        for (slot, get) in slots
+            ensure_capacity!(c.send[slot], pt.bs.nb * ng)
+            foreach_particle(_gather_share_body!, get_backend(), pt.bs.nb * ng, (c.send[slot], get(pt), idx, N, ng, P, pt.bs.nb))
+        end
+    end
+    _with_peer_copies(devs.parts) do
+        for pt in devs.parts
+            c = pt.rows[(:share, tag)]
+            nk = length(c.r)
+            nk == 0 && continue
+            _activate(pt)
+            for (slot, _) in slots
+                ensure_capacity!(c.recv[slot], nb * nk)
+            end
+            for src in devs.parts, (slot, _) in slots
+                copyto!(parent(c.recv[slot]), (first(src.bs.blocks) - 1) * nk + 1, parent(src.rows[(:share, tag)].send[slot]),
+                        src.bs.nb * (first(c.r) - 1) + 1, src.bs.nb * nk)
+            end
+        end
+    end
+    return nothing
+end
+# The rows a part reduces its share of the ghosts from: the share's rows (stride the share), or the rows of all ghosts
+function _share_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::Int, shared::Bool)
+    shared || return _wall_rows(devs, pt, bc, tag, N)
+    c = pt.rows[(:share, tag)]
+    nk = length(c.r)
+    return (_GhostRows(parent(c.recv[1]), parent(c.gmap), N, nk),
+            uses_wall_state(bc.op) ? _GhostRows(parent(c.recv[2]), parent(c.gmap), N, nk) : nothing)
+end
+function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
+    length(parts) == 1 && return _parts_mirror!(_NoExchange(), parts, bc, tag, eq, i, t, N)
+    _foreach_part(pt -> _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, _num_local(pt.ts)), parts)
+    shared = !wall_apply_reads_blocks(_kop(first(parts).ts, bc), eq)
+    slots = ((1, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch, N)), (2, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch_w, N)))
+    if shared
+        _gather_share_rows!(devs, tag, N, uses_wall_state(bc.op) ? slots : (slots[1],))
+    else
+        _gather_ghost_rows!(devs, parts, tag, N, uses_wall_state(bc.op))
+        _share_data!(devs, tag, N)
+    end
+    nb = num_blocks(eq)
+    getp(pt) = _wall_params!(pt.ts, bc, _first_tag(tag), eq)
+    _foreach_part(parts) do pt
+        S, S_w = _share_rows(devs, pt, bc, tag, N, shared)
+        params = getp(pt)
+        ensure_capacity!(params, N)
+        c = pt.rows[(:share, tag)]
+        gm = _wall_motion(pt.pg, _first_tag(tag), t)
+        co = pt.pg.core
+        foreach_listed(_block_wall_reduce_body!, get_backend(), c.list, length(c.r),
+            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, N, nb, co.positions, co.is_boundary, co.tags, co.normals, co.wall_distances,
+             co.wall_curvatures, gm, _body_tag(tag), S_w, pt.ts.ghost_geom.donor))
+    end
+    # (every share's parameters to the other parts: the particle range of the share, sorted as the list)
+    list = devs.ghosts[tag][1]
+    _with_peer_copies(parts) do
+        for src in parts
+            r = src.rows[(:share, tag)].r
+            isempty(r) && continue
+            lo, hi = list[first(r)], list[last(r)]
+            for dst in parts
+                dst === src && continue
+                _activate(dst)
+                copyto!(parent(getp(dst)), lo, parent(getp(src)), lo, hi - lo + 1)
+            end
+        end
+    end
+    _foreach_part(parts) do pt
+        S = shared ? nothing : _ghost_rows(pt, tag, N, length(list))
+        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), getp(pt), S)
+    end
+    return nothing
 end
 
 # The frame velocity of a Lagrangian mover from the exchanged moments (`block_moments`); the other movers do not read the
@@ -428,7 +600,9 @@ function _count_inadmissible_flags(devs::BlockDevices, parts, eq, i::Int, N::Int
     P = _admissible_moments_type(eq)
     if P !== nothing
         sums = _devices_admissible_sums!(devs, parts, P, i, true, N)
-        isb  = Array(view(first(parts).pg.core.is_boundary, 1:N))
+        pt1 = first(parts)
+        _activate(pt1)
+        isb = Array(view(pt1.pg.core.is_boundary, 1:N))
         for p in 1:N
             isb[p] && continue
             flags[p] |= !finalize_admissible(eq, sums[p])
@@ -480,8 +654,9 @@ Sets every part's blocks from `f(x, b)` (the global block index `b`), as `set_bl
 """
 function set_block_states!(f, devs::BlockDevices)
     for pt in devs.parts
-        _activate(pt)
-        set_block_states!(f, pt.bs, pt.pg)
+        _on_part(pt) do part
+            set_block_states!(f, part.bs, part.pg)
+        end
     end
     return nothing
 end
