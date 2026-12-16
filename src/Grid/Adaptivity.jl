@@ -1421,7 +1421,47 @@ function _remap_event!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, ev:
     hi_s  = Vector{Vector{State{M, T}}}(undef, nS)
     for s in 1:nS
         U  = states[s]
-        Un = [mn[s][l] / Vn[l] for l in aff]
+        Un = Vector{State{M, T}}(undef, length(aff))
+        for (p, l) in enumerate(aff)
+            if point_values && iszero(Vn[l])
+                if l <= n_loc
+                    # A zero-volume survivor remains a collocation point; point-value
+                    # remaps leave its state unchanged.
+                    Un[p] = U_loc[s][l]
+                else
+                    iszero(mn[s][l]) || error("Remap has nonzero content at zero volume for a new particle at $(ev.center)")
+                    # No quadrature point belongs to this new particle. Evaluate
+                    # the same nearest-donor limited reconstruction used in the
+                    # quadrature, at the particle instead of a quadrature point.
+                    y = ev.added[l - n_loc]
+                    n = _collect_near!(pg, y, R_sq, qidx, qd)
+                    kstar, dstar = 0, T(Inf)
+                    for k in 1:n
+                        j = lmap[qidx[k]]
+                        (j == 0 || is_fixed[j] || is_removed[j]) && continue
+                        d2 = sum(abs2, qd[k])
+                        if d2 < dstar; kstar, dstar = k, d2; end
+                    end
+                    if kstar == 0
+                        for k in 1:n
+                            j = lmap[qidx[k]]
+                            j == 0 && continue
+                            d2 = sum(abs2, qd[k])
+                            if d2 < dstar; kstar, dstar = k, d2; end
+                        end
+                    end
+                    kstar != 0 || error("Remap has no reconstruction donor at $y")
+                    j = lmap[qidx[kstar]]
+                    value = U_loc[s][j]
+                    for d in 1:D
+                        value -= qd[kstar][d] * grads[s][j][d]
+                    end
+                    Un[p] = math_max.(lo[s][j], math_min.(hi[s][j], value))
+                end
+            else
+                Un[p] = mn[s][l] / Vn[l]
+            end
+        end
         lo_a = Vector{State{M, T}}(undef, length(aff)); hi_a = similar(lo_a)
         for (p, l) in enumerate(aff)
             if l <= n_loc
