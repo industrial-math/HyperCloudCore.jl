@@ -906,6 +906,12 @@ function _host_stress_moments(eq, pg::ParticleGrid{D, M, T}, launch!) where {D, 
     launch!(parent(buf))
     return Array(view(parent(buf), 1:N))
 end
+# Moments that are on the host already, in place of a `launch!` (a state split over devices: the sums of the parts' partials,
+# BlockDevices.jl); `values` is `nothing` for an equation without stress moments
+struct _HostMoments{V}
+    values::V
+end
+_host_stress_moments(eq, pg::ParticleGrid, moments::_HostMoments) = moments.values
 
 """
     advance_bodies!(eq, pg, t, dt, launch!)

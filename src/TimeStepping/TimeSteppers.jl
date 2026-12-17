@@ -1290,11 +1290,16 @@ end
 # a copy of the state in the first stage's buffer (after `_part_begin!`: the orders at the maximum and `rho_n` the
 # state, as in the step's first stage, whose predictor then overwrites the whole buffer), and the moments are taken
 # from there. Nothing else is written: the state, the orders and the MOOD state stay as they are.
-# `moments!(out, Y)` fills `out[p]` with the stress moments of particle `p` of the state array `Y` (of a part's layout).
+# `moments!(out, Y)` fills `out[p]` with the stress moments of particle `p` of the state array `Y` (of a part's layout); a
+# state split over devices has its own `_advance_bodies_from_load!` and form of `moments!` (BlockDevices.jl).
 function _advance_free_bodies!(ex, parts, eq, time, dt, moments!::F) where {F}
     _foreach_part(pt -> copyto!(parent(_part_stage(pt, 1)), 1, _part_state(pt), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
     _parts_apply_bcs!(ex, parts, eq, 1, time)
-    pt = only(parts)                                        # (a state split over devices has no free bodies)
+    _advance_bodies_from_load!(ex, parts, eq, time, dt, moments!)
+    return nothing
+end
+function _advance_bodies_from_load!(::_NoExchange, parts, eq, time, dt, moments!::F) where {F}
+    pt = only(parts)
     advance_bodies!(eq, pt.pg, time, dt, out -> moments!(out, parent(_part_stage(pt, 1))))
     return nothing
 end

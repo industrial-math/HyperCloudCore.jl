@@ -800,13 +800,13 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         finally
             set_backend!(PolyesterBackend())
         end
-        # a free body is refused on a state split over parts, like every moving piece
+        # a state split over parts takes a free body (the runs: bugs_devices_moving.jl)
         mk_part(r) = begin
             pg = ParticleGrid(GeometricDomain(tube(); mins = (0.0,), maxs = (1.5,), bc_map = bcm()), (h,), ExponentialWeightFunction(1.0, 2.5h), 2)
             BlockPart(pg, BlockTimeStepper(eq_b, MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux()), RK2_SSP_Tableau(Float64); blocks = r),
                       BlockState(eq_b, pg; blocks = r))
         end
-        @test_throws ArgumentError BlockDevices(eq_b, [mk_part(1:2), mk_part(3:4)])
+        @test BlockDevices(eq_b, [mk_part(1:2), mk_part(3:4)]) isa BlockDevices
     end
 
     @testset "MOODu2 on blocks and the per-block reductions" begin
@@ -1482,10 +1482,10 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test_throws "the MOOD diagnostics are not available" validate(on; wall_faces = false, moving_pieces = false, free_bodies = false)
         @test_throws "the MOOD diagnostics are not available" BlockDevices(eq2, [mkp(1:2, on), mkp(3:4, on)])
 
-        @test_throws "moving boundary pieces are not supported" validate(off; wall_faces = false, moving_pieces = true, free_bodies = false)
-        @test_throws "free bodies are not supported" validate(off; wall_faces = false, moving_pieces = false, free_bodies = true)
-        # Free bodies are also moving pieces. Preserve the existing error precedence.
-        @test_throws "moving boundary pieces are not supported" validate(off; wall_faces = false, moving_pieces = true, free_bodies = true)
+        # moving pieces and free bodies run on a split state (the keywords of 0.11.1 are still taken); conservative faces on
+        # their walls do not
+        @test isnothing(validate(off; wall_faces = false)) && isnothing(validate(off; wall_faces = false, moving_pieces = true, free_bodies = true))
+        @test_throws "wall faces (`wall_faces`, conservative walls) are not available" validate(off; wall_faces = true, moving_pieces = true, free_bodies = true)
 
         # reserved stage buffers (sized for one block) are refused when the block stepper is built
         inner_r = GeneralRKTimeStepper(BlockOf(eq2, 1), interp(2), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))

@@ -7,7 +7,7 @@
 # admissibility of MOOD, the kinetic walls' parameters): the devices exchange their partial sums, (D + 2) N numbers
 # at a time, through host buffers (summed in part order), plus the MOOD flags (an OR) and, for a kinetic wall whose
 # operator reads other blocks of a ghost, the mirrored ghost rows (copied device to device). The step runs in lockstep
-# phases over the parts.
+# phases over the parts, and so does the sweep of moving boundary pieces around it (`_parts_sweep!`).
 # =========================================================================
 export BlockDevices, BlockPart, host_state, host_reduction
 
@@ -125,8 +125,12 @@ that uploaded the parts, or finish the uploads on their issuing tasks first. Eac
 at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. Ghost rows and
 wall parameters are copied between parts, with peer access or staging according to the array backend.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
-`device_grid(Array, pg)`), and each part moves its own positions and orders. A split state refuses conservative wall
-faces, moving boundary pieces, free bodies and active MOOD diagnostics. Particle adaptivity and reordering are
+`device_grid(Array, pg)`), and each part moves its own positions and orders. Moving boundary pieces and free bodies run
+on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks (the sweeps are host
+work, one part after the other), and after every sweep the step compares the parts' clouds and throws an
+`ErrorException` if they differ. The load on a free body is the sum of the parts' partial stress moments
+([`block_stress_moments`](@ref)), formed on the host. The parts' grids must have the same pieces. A split state refuses
+conservative wall faces, on static and moving walls, and active MOOD diagnostics. Particle adaptivity and reordering are
 single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
 with the single stepper to round-off because the per-part partial sums are grouped differently.
 
@@ -142,13 +146,11 @@ struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
 end
 # A caller with the geometry, MOOD settings and flux selection can validate these options before
 # building the parts or fitting their initial states. A diagnostics flag with MOOD off creates no recorder.
-function _validate_split_options(mood::MOOD; wall_faces::Bool, moving_pieces::Bool, free_bodies::Bool)
+# (`moving_pieces` and `free_bodies` were refused up to 0.11.1; they are accepted for callers written for it.)
+function _validate_split_options(mood::MOOD; wall_faces::Bool, moving_pieces::Bool = false, free_bodies::Bool = false)
     # The wall face closure on a part would see only that part's blocks.
     wall_faces &&
         throw(ArgumentError("BlockDevices: wall faces (`wall_faces`, conservative walls) are not available on a split state"))
-    moving_pieces && throw(ArgumentError("BlockDevices: moving boundary pieces are not supported on a split state"))
-    # The load on a body needs a reduction over all blocks.
-    free_bodies && throw(ArgumentError("BlockDevices: free bodies are not supported on a split state"))
     _records_mood_diagnostics(mood) &&
         throw(ArgumentError("BlockDevices: the MOOD diagnostics are not available on a split state (build the steppers without `diagnostics`)"))
     return nothing
@@ -177,9 +179,10 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         (typeof(pt.ts.stages.mood) == typeof(p1.ts.stages.mood) && pt.ts.stages.mood == p1.ts.stages.mood &&
          _checks_substeps(pt.ts.stages) == _checks_substeps(p1.ts.stages)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the MOOD settings (criterion, strategy, `mood_substeps`)"))
-        _validate_split_options(pt.ts.stages.mood;
-                                wall_faces = _scheme_flux(pt.ts.stages.divergence_interpolator) isa WallFaces,
-                                moving_pieces = has_moving_pieces(pt.pg.geometry), free_bodies = has_free_bodies(pt.pg.geometry))
+        _validate_split_options(pt.ts.stages.mood; wall_faces = _scheme_flux(pt.ts.stages.divergence_interpolator) isa WallFaces)
+        # (the step asks the first part whether to sweep and whether to advance bodies)
+        _piece_kinds(pt.pg) == _piece_kinds(p1.pg) ||
+            throw(ArgumentError("BlockDevices: the parts' grids must have the same moving pieces and free bodies (copies of one cloud)"))
     end
     # every part owns its cloud and its sources' parameters: on a shared grid every part's drop pass lowered the orders
     # once more (MOOD silently wrong), shared parameter arrays race between the concurrent parts
@@ -196,6 +199,8 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     _sync_part_streams(parts)
     return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
 end
+# Per moving piece of a grid, whether it is a free body
+_piece_kinds(pg::ParticleGrid) = [pc.motion isa RigidBody for pc in pg.geometry.pieces]
 # The type of the moments the cross-block admissibility exchanges: `nothing` for an equation without moments or without its
 # own `finalize_admissible` (the default `true` needs no exchange). Host-only.
 function _admissible_moments_type(eq)
@@ -232,10 +237,10 @@ function _host_buffers!(devs::BlockDevices, key, ::Type{P}, N::Int) where {P}
     return recv, acc
 end
 # The reduction `op` over the parts (in part order, from `init`) of an array of each (`get(pt)`, one entry per particle),
-# written back into every part's array; returns the host result. The downloads and the uploads run concurrently, one
-# task per device (`_foreach_part`; they went one part after the other, P transfers in a row over the host's links);
-# the sum is formed on the host in part order as before: bit-identical.
-function _exchange!(op::O, devs::BlockDevices, key, ::Type{P}, init, get::F, N::Int) where {O, P, F}
+# formed on the host; `_exchange!` also writes it back into every part's array. Both return the host result. The downloads
+# and the uploads run concurrently, one task per device (`_foreach_part`; they went one part after the other, P transfers
+# in a row over the host's links); the sum is formed on the host in part order as before: bit-identical.
+function _host_reduce!(op::O, devs::BlockDevices, key, ::Type{P}, init, get::F, N::Int) where {O, P, F}
     recv, acc = _host_buffers!(devs, key, P, N)
     _foreach_part(pt -> copyto!(recv[_part_index(devs, pt)], 1, get(pt), 1, N), devs.parts)
     fill!(view(acc, 1:N), init)
@@ -244,6 +249,10 @@ function _exchange!(op::O, devs::BlockDevices, key, ::Type{P}, init, get::F, N::
             acc[i] = op(acc[i], r[i])
         end
     end
+    return acc
+end
+function _exchange!(op::O, devs::BlockDevices, key, ::Type{P}, init, get::F, N::Int) where {O, P, F}
+    acc = _host_reduce!(op, devs, key, P, init, get, N)
     _foreach_part(pt -> copyto!(get(pt), 1, acc, 1, N), devs.parts)
     return acc
 end
@@ -368,7 +377,121 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
             return _step_parts!(devs, (_OnePart(pt.pg, pt.ts, pt.bs, plan),), devs.pde, time, dt)
         end
     end
+    geom = first(devs.parts).pg.geometry
+    has_moving_pieces(geom) && return _step_moving_parts!(devs, time, dt, has_free_bodies(geom))
     return _step_parts!(devs, devs.parts, devs.pde, time, dt)
+end
+
+# =========================================================================
+# MOVING PIECES AND FREE BODIES: the moving-boundary machinery of the single stepper on every part, in lockstep
+#
+# Every part holds the whole cloud, so nothing of the moving boundaries is split: the sync of the pieces before the step,
+# the ghost placement and the neighbour searches of the stages (`_part_stage_geometry!`, `_part_end!`) and the sweep after
+# the step run on every part, each remapping its own blocks. What a sweep removes and inserts follows from the positions,
+# volumes, flags, neighbour lists and the pieces' poses, which are the same on every part as long as the clouds are; the
+# states enter only the reconstruction of the inserted particles, block by block as in the single stepper. The clouds are
+# compared after every sweep. The one new reduction over all blocks is the load on a free body.
+# =========================================================================
+function _step_moving_parts!(devs::BlockDevices{D, W, T}, time, dt::T, bodies::Bool) where {D, W, T}
+    parts = devs.parts
+    for pt in parts                                         # (before the sync, which remaps the states)
+        pt.bs.N[] == pt.pg.meta.N ||
+            throw(ArgumentError("BlockDevices: the state of the blocks $(pt.bs.blocks) was set for $(pt.bs.N[]) particles, the part's grid has $(pt.pg.meta.N)"))
+    end
+    max_order = scheme_order(first(parts).ts.stages.divergence_interpolator)
+    _parts_sweep!(devs, "sync of the moving pieces", time) do pt
+        _with_block_vectors(v -> _sync_boundaries!(pt.pg, T(time), max_order; states = v), pt.bs, pt.pg)
+    end
+    _step_parts!(devs, parts, devs.pde, time, dt, bodies ? _part_stress_moments! : nothing)
+    _parts_sweep!(devs, "sweep of the moving pieces", time + dt) do pt
+        _with_block_vectors(v -> sweep_boundaries!(pt.pg, time, time + dt, max_order; states = v), pt.bs, pt.pg)
+    end
+    return nothing
+end
+
+# The sweep `f(pt)` on one part after the other, not in concurrent tasks: it is host work, and the parts of a `device_grid`
+# share the geometry object. Then the comparison of the clouds.
+function _parts_sweep!(f::F, devs::BlockDevices, what::String, t) where {F}
+    foreach(pt -> _on_part(f, pt), devs.parts)
+    _check_same_cloud(devs, what, t)
+    return nothing
+end
+
+# The guard of the lockstep: per part the counts and a checksum of the bits of every particle's position, volume, tag and
+# flag. The particles' hashes hold their index and are added with wrap-around, so the sum does not depend on the order
+# of a device's reduction. One kernel (into the grid's integer scratch, which no pass reads across a sweep) and one
+# reduction per part.
+@inline function _mix64(h::UInt64)
+    h = (h ⊻ (h >> 30)) * 0xbf58476d1ce4e5b9
+    h = (h ⊻ (h >> 27)) * 0x94d049bb133111eb
+    return h ⊻ (h >> 31)
+end
+@inline _hash_float(h::UInt64, x::AbstractFloat) = _mix64(h ⊻ UInt64(reinterpret(Unsigned, x)))
+@inline function _cloud_hash_body!(p, out, X, V, tags, is_boundary)
+    @inbounds begin
+        h = foldl(_hash_float, Tuple(X[p]); init = _mix64(p % UInt64))
+        h = _hash_float(h, V[p])
+        h = _mix64(h ⊻ ((tags[p] % UInt64) << 1) ⊻ (is_boundary[p] % UInt64))
+        out[p] = h % Int
+    end
+    return nothing
+end
+function _cloud_checksum(pg::ParticleGrid)
+    N, c = pg.meta.N, pg.core
+    N == 0 && return 0
+    buf = pg.shared.int_buffer
+    ensure_capacity!(buf, N)
+    foreach_particle(_cloud_hash_body!, get_backend(), N, (buf, c.positions, c.volumes, c.tags, c.is_boundary))
+    return sum(view(parent(buf), 1:N))
+end
+function _check_same_cloud(devs::BlockDevices, what::String, t)
+    length(devs.parts) == 1 && return nothing
+    clouds = map(pt -> _on_part(p -> (p.pg.meta.N, p.pg.meta.N_ghost, _cloud_checksum(p.pg)), pt), devs.parts)
+    k = findfirst(!=(first(clouds)), clouds)
+    k === nothing && return nothing
+    throw(ErrorException("BlockDevices: the parts' clouds differ after the $what at t = $t: " *
+                         "$(_cloud_difference(devs.parts[1], devs.parts[k], k)). Every part sweeps its own copy of the cloud and must " *
+                         "take the same decisions, so the run cannot go on. A grid was changed on one part only, the parts' " *
+                         "pieces move differently, or a device's neighbour search or ghost placement is not reproducible."))
+end
+# What differs, for the message: the counts, else the first particle of the first array that differs
+function _cloud_difference(p1::BlockPart, pk::BlockPart, k::Int)
+    m1, mk = p1.pg.meta, pk.pg.meta
+    (m1.N, m1.N_ghost) == (mk.N, mk.N_ghost) ||
+        return "part 1 holds $(m1.N) particles ($(m1.N_ghost) ghosts), part $k $(mk.N) ($(mk.N_ghost) ghosts)"
+    for name in (:is_boundary, :tags, :positions, :volumes)
+        a, b = map(pt -> _on_part(p -> Array(view(getproperty(p.pg.core, name), 1:m1.N)), pt), (p1, pk))
+        i = findfirst(i -> a[i] !== b[i], 1:m1.N)
+        i === nothing || return "the $name of parts 1 and $k first differ at particle $i of $(m1.N) ($(a[i]) and $(b[i]))"
+    end
+    return "the checksums of parts 1 and $k"
+end
+
+# The load on the free bodies on a split state (`_advance_free_bodies!`): the stress moments of every particle over the
+# part's blocks, summed over the parts on the host in part order. The bodies are host objects of the geometry and are
+# advanced from the sums once per distinct geometry: the parts of a `device_grid` share it, copied host grids have one each.
+@inline function _part_stress_moments_body!(p, out, Y, eq, N, nb, off)
+    @inbounds out[p] = _sum_blocks(block_stress_moments, (eq,), Y, N, nb, off, p)
+    return nothing
+end
+_part_stress_moments!(out, pt::_BlockStepPart, eq) =
+    foreach_particle(_part_stress_moments_body!, get_backend(), pt.pg.meta.N,
+                     (out, parent(_part_stage(pt, 1)), _keq(pt.ts, eq), pt.pg.meta.N, _num_local(pt.ts), _block_offset(pt.ts)))
+function _advance_bodies_from_load!(devs::BlockDevices, parts, eq, time, dt, moments!::F) where {F}
+    N = first(parts).pg.meta.N
+    S = stress_moments_type(eq)
+    sums = nothing
+    if S !== nothing
+        _foreach_part(pt -> moments!(_part_scratch!(pt, S, N), pt, eq), parts)
+        sums = _host_reduce!(+, devs, S, S, zero(S), pt -> parent(pt.scratch[S]::Growable{S}), N)
+    end
+    advanced = Base.IdSet{Any}()
+    for pt in parts
+        pt.pg.geometry in advanced && continue
+        push!(advanced, pt.pg.geometry)
+        _on_part(p -> advance_bodies!(eq, p.pg, time, dt, _HostMoments(sums)), pt)
+    end
+    return nothing
 end
 
 _exchange_part(::BlockDevices, pt::BlockPart) = pt
