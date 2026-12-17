@@ -246,6 +246,45 @@ Queried on the host.
 wall_apply_reads_blocks(op, eq) = true
 
 """
+    wall_partial_type(op, eq) -> Type or nothing
+    block_wall_partial(op, eq, U::State{W}, b, wall::WallPoint[, Uw::State{W}]) -> s
+    block_wall_finalize(op, eq, s, wall::WallPoint) -> params
+
+The reduction of a wall operator ([`block_wall_reduce`](@ref)) written as a sum over the blocks, for a state split over
+devices ([`BlockDevices`](@ref)): the parts then exchange one sum per ghost instead of the mirrored rows of all blocks.
+Optional; an operator opts in with `wall_partial_type`, the type of the sum: a bits type with `+` and `zero`, e.g. an
+`SVector`. The default `nothing` keeps the rows.
+
+`block_wall_partial` is the contribution of block `b` (the global index) of a ghost, from the block's mirrored state `U`
+and, for an operator with [`uses_wall_state`](@ref), its wall-point state `Uw`. It reads no other block.
+`block_wall_finalize` makes the parameters of [`block_wall_apply`](@ref), a value of [`wall_reduction_type`](@ref), from
+the sum `s` over all blocks and the wall point, without the state. HyperCloudCore forms the sum in a fixed order: the
+blocks of a part in block order, then the parts in part order on the host.
+
+The operator must also return `false` from [`wall_apply_reads_blocks`](@ref HyperCloudCore.wall_apply_reads_blocks),
+otherwise the rows are gathered anyway and the reduction reads them. `block_wall_reduce` stays required: a whole state and
+a split with one part use it. The finalized sum must agree with it to round-off, which HyperCloudCore cannot check. The
+result of a split run then depends on the number of parts at round-off, and is reproducible for a given partition.
+
+`op` is the kernel form of the operator (`kernel_tables`). `wall_partial_type` is queried on the host, the other two are
+kernel functions.
+"""
+wall_partial_type(op, eq) = nothing
+block_wall_partial(op, eq, U, b, wall) = error("`block_wall_partial` not implemented for $(typeof(op)) on $(typeof(eq))")
+block_wall_partial(op, eq, U, b, wall, Uw) = error("`block_wall_partial` with the wall-point states not implemented for $(typeof(op)) on $(typeof(eq))")
+block_wall_finalize(op, eq, s, wall) = error("`block_wall_finalize` not implemented for $(typeof(op)) on $(typeof(eq))")
+@inline _wall_partial(op, eq, S, q, b, wall, ::Nothing) = block_wall_partial(op, eq, (@inbounds S[q]), b, wall)
+@inline _wall_partial(op, eq, S, q, b, wall, Sw) = block_wall_partial(op, eq, (@inbounds S[q]), b, wall, (@inbounds Sw[q]))
+# The sum over the `nb` blocks of a part (global block indices `off + 1 … off + nb`) of ghost `g`, in block order
+@inline function _sum_wall_partial(op, eq, S, Sw, N::Int, nb::Int, off::Int, g::Int, wall)
+    s = _wall_partial(op, eq, S, g, off + 1, wall, Sw)
+    for b in 2:nb
+        s += _wall_partial(op, eq, S, (b - 1) * N + g, off + b, wall, Sw)
+    end
+    return s
+end
+
+"""
     BlockOf(eq, b[, speeds]) <: HyperbolicPDE{D, W, T}
 
 Block `b` of a block equation as an ordinary PDE of `W` components: `flux` is `block_flux(eq, ·, b)`,
@@ -515,6 +554,22 @@ Adapt.adapt_structure(to, x::_GhostRows) = _GhostRows(adapt(to, x.rows), adapt(t
 @inline function _block_wall_reduce_body!(g, params, op, eq, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, Sw, donor)
     (is_boundary[g] && (tag == 0 || tags[g] == tag) && donor[g] != 0) || return nothing
     params[g] = _wall_reduce(op, eq, S, N, nb, g, _ghost_wall_point(g, pos, normals, wdist, curvs, gm), Sw)
+    return nothing
+end
+# The two halves of the reduction of an operator with `wall_partial_type` (BlockDevices.jl): work item `j` is the position
+# in the ghost list of the wall. A ghost without a donor has no mirrored state: it contributes zero (the host sums every
+# entry) and gets no parameters, as in the reduction above.
+@inline function _block_wall_partial_body!(j, sums, op, eq, S, Sw, N, nb, off, list, pos, normals, wdist, curvs, gm, donor)
+    g = list[j]
+    sums[j] = donor[g] == 0 ? zero(eltype(sums)) :
+              _sum_wall_partial(op, eq, S, Sw, N, nb, off, g, _ghost_wall_point(g, pos, normals, wdist, curvs, gm))
+    return nothing
+end
+# (`lo`: the ghosts of the list before the part's share)
+@inline function _block_wall_finalize_body!(k, params, op, eq, sums, list, lo, pos, normals, wdist, curvs, gm, donor)
+    g = list[lo + k]
+    donor[g] != 0 || return nothing
+    params[g] = block_wall_finalize(op, eq, sums[lo + k], _ghost_wall_point(g, pos, normals, wdist, curvs, gm))
     return nothing
 end
 @inline function _block_wall_apply_body!(g, Y_b, S_b, params, op, eq, b, S, N, nb, pos, is_boundary, tags, normals, wdist, curvs, gm, tag, donor)
