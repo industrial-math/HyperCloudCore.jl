@@ -521,6 +521,25 @@ function _copy_wall_params!(getp::F, parts, list) where {F}
     end
     return nothing
 end
+# The same through one host array: every part downloads the particle range of its share, then uploads the range of all
+# shares. That is 2 P transfers, concurrent on several devices, instead of P (P − 1) copies issued one after the other.
+# The entries between the ghosts of the wall are copied too (whatever they hold); nothing reads them.
+function _exchange_wall_params!(getp::F, devs::BlockDevices, parts, list, ::Type{R}) where {F, R}
+    lo, hi = first(list), last(list)
+    buf = get!(() -> Vector{R}(undef, 0), devs.host, (:wall_params, R))::Vector{R}
+    length(buf) < hi && resize!(buf, hi)
+    _foreach_part(parts) do pt
+        r = _ghost_share(length(list), length(parts), _part_index(devs, pt))
+        isempty(r) && return nothing
+        a, b = list[first(r)], list[last(r)]
+        copyto!(buf, a, parent(getp(pt)), a, b - a + 1)
+    end
+    _foreach_part(pt -> copyto!(parent(getp(pt)), lo, buf, lo, hi - lo + 1), parts)
+    return nothing
+end
+# How the parameters finalized from sums reach the other parts: through the host (the default, chosen from the count of the
+# copies; not measured on devices yet) or device to device. The same values; a switch for tests and benchmarks.
+const _WALL_PARAMS_HOST = Ref(true)
 function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
     length(parts) == 1 && return _parts_mirror!(_NoExchange(), parts, bc, tag, eq, i, t, N)
     _foreach_part(pt -> _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, _num_local(pt.ts)), parts)
@@ -559,8 +578,8 @@ end
 # The rest of `_parts_mirror!` for an operator whose reduction is a sum over the blocks (`wall_partial_type`) and whose
 # application reads its own block only: every part sums the contributions of its blocks for all ghosts of the wall, the sums
 # over the parts are formed on the host in part order, and every part finalizes its share of the ghosts and hands the
-# parameters to the others. One finalization per ghost: every part applies the same parameters, so the blocks of a ghost
-# stay consistent. No rows are gathered, and the share needs no map (it is a range of the ghost list).
+# parameters to the others through the host. One finalization per ghost: every part applies the same parameters, so the
+# blocks of a ghost stay consistent. No rows are gathered, and the share needs no map (it is a range of the ghost list).
 function _parts_reduce_sums!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int, ::Type{S}) where {S}
     _check_wall_partial(devs, _kop(first(parts).ts, bc), _keq(first(parts).ts, eq), S, uses_wall_state(bc.op))
     list = _ghost_list!(devs, tag, N)
@@ -585,7 +604,8 @@ function _parts_reduce_sums!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i
         foreach_particle(_block_wall_finalize_body!, get_backend(), length(r),
             (params, _kop(pt.ts, bc), _keq(pt.ts, eq), _wall_sums(pt, S), pt.rows[tag][2], first(r) - 1, geometry(pt)...))
     end
-    _copy_wall_params!(getp, parts, list)
+    _WALL_PARAMS_HOST[] ? _exchange_wall_params!(getp, devs, parts, list, wall_reduction_type(_kop(first(parts).ts, bc), eq)) :
+                          _copy_wall_params!(getp, parts, list)
     _foreach_part(parts) do pt
         _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), getp(pt), nothing)
     end

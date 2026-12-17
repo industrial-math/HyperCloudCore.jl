@@ -158,6 +158,15 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
                 @test all(pt -> has_sums(pt) && !has_rows(pt, 1), d.parts)
                 ng = length(d.ghosts[1][1])
                 @test all(pt -> length(pt.rows[(:sums, SVector{2, Float64})]) >= ng, d.parts)
+                # the parameters handed over device to device instead of through the host
+                d_peer = split_state(eq1, P, grid1(wall(:sums)), field1)
+                @test HyperCloudCore._WALL_PARAMS_HOST[]
+                HyperCloudCore._WALL_PARAMS_HOST[] = false
+                try
+                    @test isequal(steps!(d_peer, dt, 2), whole)
+                finally
+                    HyperCloudCore._WALL_PARAMS_HOST[] = true
+                end
                 # P = 4 parts and two ghosts: parts without a share
                 P == 4 && @test any(k -> isempty(HyperCloudCore._ghost_share(ng, P, k)), 1:P)
                 # another number of parts continues from the checkpoint
@@ -232,11 +241,11 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
             d = BlockDevices(eq1, parts)
             @test HyperCloudCore._exchange_bytes(d) == (; parts = zeros(Int, P), host = 0)
             d(0.0, 1e-3)
-            return HyperCloudCore._exchange_bytes(d), first(d.parts).pg.meta.N, length(d.ghosts[1][1])
+            return HyperCloudCore._exchange_bytes(d), first(d.parts).pg.meta.N, length(d.ghosts[1][1]), last(d.ghosts[1][1])
         end
         share(ng, k) = length(HyperCloudCore._ghost_share(ng, P, k))
-        held, N, ng = exchange_bytes(:sums)
-        @test held == (; parts = fill(8 * (N + ng) + ng * S, P), host = 8 * ng + (P + 1) * ng * S)
+        held, N, ng, last_ghost = exchange_bytes(:sums)
+        @test held == (; parts = fill(8 * (N + ng) + ng * S, P), host = 8 * ng + (P + 1) * ng * S + 8 * last_ghost)   # (the parameters: a Float64 each)
         held, N, ng = exchange_bytes(:rows)                                        # (two slots: the mirrored and the wall-point rows)
         @test held.parts == [8 * (2N + ng + share(ng, k)) + 2 * (length(r) * ng + 4 * share(ng, k)) * U for (k, r) in enumerate(ranges(4, P))]
         held, N, ng = exchange_bytes(:reads)
