@@ -176,6 +176,23 @@ end
         end
     end
 
+    # No wall orthogonal to the free axis: every surface point keeps the clearance, as for a body free along both axes,
+    # also those of the sides (the nearest ones to a steep wall)
+    box = Cuboid((0.42, 0.42), (0.58, 0.58))
+    body = free_body(Tagged(box, 5); mass = 1.0, center = (0.5, 0.5), rotate = false, translate = (false, true), clearance = 0.04).motion
+    surf = body_surface(box, 0.0125)
+    for a in (pi / 18, 17pi / 18, 19pi / 18, 35pi / 18)
+        n = SVector(cos(a), sin(a))
+        wall = HalfSpace(Tuple(0.5 .+ 0.3n), Tuple(n))
+        gap(X) = minimum(-signed_distance(wall, X + y - body.com) for y in surf.points)
+        X = SVector(0.5, 0.5); X += SVector(0.0, (gap(X) - 0.045) / n[2])
+        V = SVector(0.0, 0.01 / n[2]) / 0.01
+        Vstep, Vkept = HyperCloudCore._keep_clearance(body, surf, wall, X, one(SMatrix{2, 2, Float64}), V, zero(body.W0), 0.01)
+        @test gap(X + 0.01V) < 0.04
+        @test gap(X + 0.01Vstep) ≈ 0.04 atol = 1e-13
+        @test norm(Vkept) < 1e-12
+    end
+
     # through the stepper's entry point, on a grid whose two chambers the slab separates
     h = 0.025
     piece = free_body(Tagged(slab(0.0, 0.25), 5); mass = 0.25, center = (0.125, 0.5), rotate = false,

@@ -799,7 +799,9 @@ end
 # With an axis locked, a wall whose normal has no component along the free axes (`_orthogonal`) neither stops the body
 # nor can a correction move the body off it: the clearance to it is not enforced. It must not hide the others either (the
 # sides of a chamber that a slab guided along y fills have gap 0, less than the lid's: the slab ran on until it had
-# crossed the lid and was then put back by the whole clearance in one step). So:
+# crossed the lid and was then put back by the whole clearance in one step). So as soon as a point has such a wall within
+# the clearance, the body counts as guided and the scan starts again with these rules (without one, every point counts
+# as for a body that is free along every axis, the sides of a box at an oblique wall too):
 # - a face of the body parallel to the free axes slides along itself and counts nothing: the faces ahead of it meet a
 #   wall first (the side of a piston rod passes the edge of the hole it fills);
 # - a point of another face next to an orthogonal wall takes the wall ahead of it along the free axes (`_wall_ahead`);
@@ -810,13 +812,16 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
     Vk     = V
     h      = surf.spacing
     locked = !all(b.translate)
+    guided = false                                     # an axis is locked and a wall orthogonal to the free ones is near
     walls  = nothing                                   # the real walls near the body, made at the first seam
-    for _ in 1:(2 * D)
+    pass   = 0
+    while pass < 2 * D
         Re = _rotation(dt * W, Val(D)) * R
         Xe = Xc + dt * V
         worst, nw = T(Inf), zero(Space{D, T})
+        rescan = false
         for (k, y) in enumerate(surf.points)
-            locked && _orthogonal(b, Re * surf.normals[k]) && continue
+            guided && _orthogonal(b, Re * surf.normals[k]) && continue
             x = Xe + Re * (y - b.com)
             d = -signed_distance(rest, x)                 # the distance to the walls (the region is inside `rest`)
             n = boundary_normal(rest, x)                  # out of the region, into the wall
@@ -826,13 +831,18 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
                 d, n = _nearest_wall(walls, x)
             end
             if locked && d < b.clearance
-                d < zero(T) && _starts_behind(b, rest, Xc + R * (y - b.com)) && continue
-                _orthogonal(b, n) && ((d, n) = _wall_ahead(b, rest, x, d, n, h))
+                behind = d < zero(T) && _starts_behind(b, rest, Xc + R * (y - b.com))
+                side   = _orthogonal(b, n)
+                (behind || side) && !guided && (rescan = true; break)
+                behind && continue
+                side && ((d, n) = _wall_ahead(b, rest, x, d, n, h))
             end
             if d < worst
                 worst, nw = d, n
             end
         end
+        rescan && (guided = true; continue)
+        pass += 1
         worst >= b.clearance && break
         # A correction may only use the allowed axes. Divide by the squared
         # projected normal so it still supplies the full normal displacement.

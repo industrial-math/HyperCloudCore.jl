@@ -10,7 +10,8 @@ break.
 - **Free bodies with a locked axis** (`translate = (false, true)`, a guided slab or piston) now stop at the clearance
   from the walls ahead even when their sides touch the chamber. They ran past it and were thrown back by the whole
   clearance in one step, so such runs change. Walls that no permitted translation can move the body away from are
-  exempt from the clearance. Bodies free along every axis are unchanged.
+  exempt from the clearance. Bodies free along every axis, and guided ones with no such wall inside
+  the clearance, are unchanged.
 
 ## 0.11.1 (2026-12-17)
 
