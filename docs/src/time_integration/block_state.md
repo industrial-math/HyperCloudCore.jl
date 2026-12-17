@@ -135,6 +135,16 @@ a scratch array first (the even reflection), the reduction runs once per ghost o
 application gives every block's ghost state from its mirrored value, the parameters and, where it needs them,
 the other mirrored blocks of the ghost. An operator without a reduction acts block by block.
 
+A reduction that is a sum over the blocks plus work that reads no state can say so, for a state
+[split over devices](@ref "A state split over devices"). A fully diffuse wall is one: the incident flux is the sum, and
+the emitted flux of the wall Maxwellian needs only the wall. Three optional hooks describe it:
+[`wall_partial_type`](@ref) names the type of the sum, [`block_wall_partial`](@ref) gives the contribution of one block
+and [`block_wall_finalize`](@ref) makes the parameters from the sum. The devices then exchange one sum per ghost instead
+of the mirrored states of all blocks. This also needs an application that reads its own block only
+([`wall_apply_reads_blocks`](@ref HyperCloudCore.wall_apply_reads_blocks), which is not exported, returns `false`). A
+specular wall, whose application reads another block, keeps the rows. `block_wall_reduce` stays required: a whole state
+uses it and is not changed by the hooks.
+
 ## Adaptivity, reordering and moving pieces on blocks
 
 The host routines that change the particle set take further state arrays and treat them exactly like the grid's
@@ -212,6 +222,9 @@ add up to the whole; no hook of the physics package sees the split:
   An application that reads `Y` receives the gathered rows of all ghosts. An operator that returns `false` from
   `wall_apply_reads_blocks` receives `nothing` as `Y` and uses `U` for its mirrored value. Each part in that path
   receives the rows of all blocks for its share only. This includes the wall-point rows when the operator uses them;
+- for a kinetic wall whose operator also has a `wall_partial_type`, no rows are gathered. Every part sums the
+  contributions of its blocks for all ghosts, the host adds the sums of the parts, and each part finalizes its share of
+  the ghosts. Every ghost is finalized once, so all its blocks get the same parameters on every device;
 - [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
 
 The admissible split grid movers are static, prescribed and Lagrangian, including scaled Lagrangian for an equation
@@ -226,7 +239,12 @@ or staging. Reductions and flags use host buffers. Per-stepper [memory estimates
 reservations cover the registered buffers. The split exchange needs additional array capacity, and the split
 runner has no memory limit. For a wall group with `g` ghosts and a part with `L` local blocks and `h` assigned
 ghosts, the additional row payload per input to the reduction is `L*g + nb*h` states on the shared-row path and
-`nb*g` states on the full-row path. The row lists, maps and reduction exchange arrays are additional.
+`nb*g` states on the full-row path. An operator with a `wall_partial_type` has no row payload, only one array of `g`
+sums per part. The row lists, maps and reduction exchange arrays are additional.
+
+The sums over the blocks are formed in a fixed order, the blocks of a part in block order and the parts in part order, so
+a run is reproducible for a given partition. Another number of parts, or the whole state, groups the sums differently and
+agrees to round-off.
 
 [`checkpoint_state`](@ref) stores the full block order and [`restore_checkpoint!`](@ref) can redistribute it over
 a different number of parts. In HyperCloud the automatic checkpoint filename depends on the run parameters,
@@ -255,6 +273,10 @@ parent_equation
 wall_reduction_type
 block_wall_reduce
 block_wall_apply
+wall_partial_type
+block_wall_partial
+block_wall_finalize
+HyperCloudCore.wall_apply_reads_blocks
 reorder!
 HyperCloudCore.adapt_particles!(::ParticleGrid{D, W, T}, ::ParticleAdaptivity{T}, ::Int, ::BlockState{W, T}) where {D, W, T}
 BlockOf

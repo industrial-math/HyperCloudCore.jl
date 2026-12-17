@@ -119,8 +119,7 @@ device, the mirrored ghost rows of the kinetic walls:
   parameters. Wall application runs over each part's own blocks of all ghosts. Operators whose application reads the
   cross-block rows retain the full gather. An operator that opts out with `wall_apply_reads_blocks` receives
   `nothing` for `Y` and uses `U` for its own mirrored block. Each part then gathers rows only for its ghost share.
-  With a [`wall_partial_type`](@ref HyperCloudCore.wall_partial_type) as well, the parts exchange one partial sum per
-  ghost through the host and no rows.
+  With a [`wall_partial_type`](@ref) as well, the parts exchange one partial sum per ghost through the host and no rows.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task

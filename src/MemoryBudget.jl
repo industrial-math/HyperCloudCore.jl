@@ -218,7 +218,7 @@ The estimate can allocate buffers that are created lazily, such as tag lists and
 
 The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
 `BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps; for a wall with a
-[`wall_partial_type`](@ref HyperCloudCore.wall_partial_type) no rows but one sum per ghost) and
+[`wall_partial_type`](@ref) no rows but one sum per ghost) and
 `BlockPart.scratch` (device reduction exchange arrays). The host also holds cached ghost lists and
 `BlockDevices.host` (one receive vector per part and an accumulator per exchange key). These
 arrays and any transfer staging or runtime allocation overhead are outside the per-stepper estimate;

@@ -3,6 +3,7 @@ export BlockState, BlockTimeStepper, BlockOf, num_blocks, block_flux, block_max_
 export AbstractBlockSource, AbstractExplicitBlockSource, AbstractImplicitBlockSource, BlockSourceTerm
 export reduction_type, block_reduce, block_source, block_implicit_solve, block_partial, finalize_reduction
 export block_fluid_velocity, wall_reduction_type, block_wall_reduce, block_wall_apply
+export wall_partial_type, block_wall_partial, block_wall_finalize
 export finalize_fluid_velocity, finalize_admissible
 export reorder!
 
@@ -270,8 +271,17 @@ result of a split run then depends on the number of parts at round-off, and is r
 kernel functions.
 """
 wall_partial_type(op, eq) = nothing
+"""
+The contribution of block `b` (the global index) to the sum over the blocks of a wall operator's reduction, from the
+block's mirrored state `U` (see [`wall_partial_type`](@ref)). Reads no other block. Runs inside kernels.
+"""
 block_wall_partial(op, eq, U, b, wall) = error("`block_wall_partial` not implemented for $(typeof(op)) on $(typeof(eq))")
+"The contribution for an operator that takes the wall-point states too (`uses_wall_state`): `Uw` is the block's."
 block_wall_partial(op, eq, U, b, wall, Uw) = error("`block_wall_partial` with the wall-point states not implemented for $(typeof(op)) on $(typeof(eq))")
+"""
+The wall parameters (a value of [`wall_reduction_type`](@ref)) from the sum `s` of the contributions of all blocks (see
+[`wall_partial_type`](@ref)), once per ghost and without the state. Runs inside kernels.
+"""
 block_wall_finalize(op, eq, s, wall) = error("`block_wall_finalize` not implemented for $(typeof(op)) on $(typeof(eq))")
 @inline _wall_partial(op, eq, S, q, b, wall, ::Nothing) = block_wall_partial(op, eq, (@inbounds S[q]), b, wall)
 @inline _wall_partial(op, eq, S, q, b, wall, Sw) = block_wall_partial(op, eq, (@inbounds S[q]), b, wall, (@inbounds Sw[q]))

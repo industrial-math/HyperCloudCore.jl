@@ -343,7 +343,8 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
 
     @testset "Defaults and refusals" begin
         wall, U = WallPoint(Space{1, Float64}(0.0), Space{1, Float64}(1.0), 0.1, Space{1, Float64}(0.0)), State{2, Float64}(1, 2)
-        @test _WS.wall_partial_type(ReflectOp(), eq1) === nothing
+        @test all(name -> Base.isexported(HyperCloudCore, name), (:wall_partial_type, :block_wall_partial, :block_wall_finalize))
+        @test wall_partial_type(ReflectOp(), eq1) === nothing
         @test_throws "`block_wall_partial` not implemented" _WS.block_wall_partial(ReflectOp(), eq1, U, 1, wall)
         @test_throws "with the wall-point states not implemented" _WS.block_wall_partial(ReflectOp(), eq1, U, 1, wall, U)
         @test_throws "`block_wall_finalize` not implemented" _WS.block_wall_finalize(ReflectOp(), eq1, 1.0, wall)
