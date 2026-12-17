@@ -859,7 +859,6 @@ function _keep_clearance_box(b::RigidBody{D, T}, surf, rest, Xc, R, V, W, dt) wh
     free = abs.(Q) * translate
     locked = abs.(Q) * .!translate
     sides = .!box.open .& (free .<= tol)
-    any(sides) || return nothing
     # Inclined faces that couple locked and free translation use the nearest-wall rule.
     ends = .!box.open .& .!sides
     any(ends .& (locked .> tol)) && return nothing
@@ -867,21 +866,27 @@ function _keep_clearance_box(b::RigidBody{D, T}, surf, rest, Xc, R, V, W, dt) wh
     Re = Q * (_rotation(dt * W, Val(D)) * R)
     hi = Space{D, T}(ntuple(_ -> T(-Inf), Val(D)))
     lo = -hi
+    # Measure the sampled span from the trial centre so a distant origin
+    # cannot round away a clearance deficit. End faces act as planes.
     for y in surf.points
-        x = Xe + Re * (y - b.com)
+        x = Re * (y - b.com)
         lo = min.(lo, x)
         hi = max.(hi, x)
     end
     c = b.clearance
-    lower = box.mins .- lo .+ c
-    upper = box.maxs .- hi .- c
-    any(sides .& ((lower .> zero(T)) .| (upper .< zero(T)))) || return nothing
-
     # Each retained face gives a bound on the displacement from the trial
     # position. If the interval is empty, centre the samples between its faces.
-    infeasible = ends .& (lower .> upper)
-    scale = max.(abs.(lo), abs.(hi), c)
-    if any(infeasible .& (lower .- upper .> tol .* scale))
+    span = hi .- lo
+    extent = box.maxs .- box.mins
+    deficit = span .- extent .+ 2c
+    infeasible = ends .& (deficit .> zero(T))
+    lower = (box.mins .- Xe) .- lo .+ c
+    upper = (box.maxs .- Xe) .- hi .- c
+    nearby_side = any(sides .& ((lower .> zero(T)) .| (upper .< zero(T))))
+    (nearby_side || any(infeasible)) || return nothing
+
+    scale = max.(span, extent, c)
+    if any(infeasible .& (deficit .> tol .* scale))
         @warn "Rigid body cannot fit at the requested clearance between opposing chamber faces" clearance=c maxlog=1
     end
     shift = ifelse.(ends, ifelse.(infeasible, lower / 2 + upper / 2, min.(max.(zero(T), lower), upper)), zero(T))

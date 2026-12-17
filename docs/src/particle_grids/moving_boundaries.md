@@ -58,12 +58,16 @@ body_history(body.motion)      # the same without `rotation`, per time step take
 - **Walls.** The clearance test compares the body's sampled end pose with the end pose of each prescribed piece
   and the start pose of each other free body. The usual correction uses the nearest wall normal and the portion of it
   along the permitted translation axes. In a cuboid chamber (including a tagged, translated, rotated or prescribed
-  cuboid), a side face within the clearance can mask a lid. When at least one such side face is within the requested
-  clearance of a surface sample, as measured along the face normal, the correction omits the side faces and uses each
-  remaining face to bound the end displacement. This requires every closed face normal to lie in the locked or free
-  translation subspace. The sum of the absolute normal components in the other subspace must be at most
-  `8eps(T)` (where `T` is the coordinate type). If opposing remaining faces leave too little room for the sampled
-  body at the requested clearance, Core warns once and centres the samples along that chamber axis.
+  cuboid), the correction can omit the locked side faces and use each remaining face to bound the end displacement.
+  This requires every closed face's unit normal to lie in the locked or free translation subspace. The sum of its
+  absolute components in the other subspace must be at most `8eps(T)` (where `T` is the coordinate type).
+  For a feasible fit, at least one side gap measured along the face normal must be smaller than the clearance
+  for this correction to apply. If the available space along a free axis cannot fit the body at the requested
+  clearance, Core centres the samples and cancels the velocity along that axis even when the side gaps are wider
+  than the clearance. It warns once if the shortfall exceeds `8eps(T)` times the largest of the chamber extent,
+  sampled span, and clearance along that axis. Clearance is tested at facet-centroid samples against the end face
+  planes, including samples that overhang the sides. An under-resolved body can pass the test even when part of its
+  surface is too close to a face. Refine the body surface sampling in that case.
   Unions (including rods in a neck), intersections, curved obstacles and cuboids with coupled face normals use the
   nearest-wall rule, where a side wall can still mask a different wall. Rotation is never limited by clearance.
   `contact = PointRepulsion(strength, length; range)` adds short-range repulsion between sampled points of the body

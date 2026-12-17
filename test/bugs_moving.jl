@@ -142,6 +142,13 @@ end
     @test r.gaps[2:end] ≈ fill(0.02, 3) atol = 1e-13
     @test iszero(r.V) && all(v -> norm(v) < 1e-10, r.Vs[2:end])
 
+    # A correction after the trial pose approaches the lid clearance from
+    # inside it preserves the body's velocity directed away from the lid.
+    r = guided(slab(0.0, 0.25), chamber, (0.125, 0.94), (0.0, -0.1), lid;
+               along_y..., dt = 0.005, steps = 1)
+    @test r.gaps[end] ≈ 0.02
+    @test r.V == SVector(0.0, -0.1)
+
     # Approach and stop: never closer than the clearance, no step longer than the approach's, at rest afterwards
     up = (0.0, 0.5)
     for (name, shape, rest, X, V, gap, kw) in (
@@ -213,6 +220,38 @@ end
     @test r.gaps[2:end] ≈ fill(0.01, 3)
     @test iszero(r.V)
 
+    # Even motion away from the single violated face is cancelled when the
+    # opposing clearances cannot both be met.
+    r = guided(slab(0.0, 0.25), Cuboid((0.0, 0.0), (0.25, 0.12)), (0.125, 0.045), (0.0, 0.1), ground;
+               along_y..., dt = 0.005, steps = 1)
+    @test r.gaps[end] ≈ 0.01
+    @test iszero(r.V)
+
+    # The warning uses chamber-sized lengths even when the Float32 chamber
+    # is far from the origin. Its two sampled gaps can differ by one ulp.
+    offset = 32768f0
+    short32 = Cuboid((0f0, offset), (0.25f0, offset + 0.12f0))
+    piston32 = Cuboid((0f0, 0.45f0), (0.25f0, 0.55f0))
+    r = @test_logs (:warn, r"cannot fit at the requested clearance") guided(
+        piston32, short32, (0.125, offset + 0.055f0), (0, 0), X -> X[2] - offset;
+        along_y..., dt = 0.005, steps = 1)
+    @test r.gaps[end] ≈ (short32.maxs[2] - offset) / 2 atol = eps(offset) / 2
+    @test iszero(r.V)
+
+    # A sampled deficit of a few epsilons of the chamber extent is round-off.
+    height = 0.25f0 - 4eps(0.25f0)
+    @test_logs guided(Cuboid((0f0, 0f0), (0.25f0, 0.1875f0)), Cuboid((0f0, 0f0), (0.25f0, height)),
+                      (0.125, height / 2), (0, 0), X -> X[2]; along_y..., clearance = 0.03125f0, steps = 1)
+
+    # End faces are treated as planes. The upright of this L-shaped body
+    # is wholly beyond the locked side and still sets the upper bound.
+    arm = union(slab(-0.07, 0.25), Cuboid((-0.07, 0.5), (-0.03, 0.82)))
+    r = guided(arm, chamber, (0.09, 0.68), (0.0, 0.0), X -> X[2];
+               along_y..., dt = 0.005, steps = 1)
+    @test r.Vs[1][2] ≈ -4.0
+    @test r.gaps[end] ≈ 0.66
+    @test iszero(r.V)
+
     # A large Float32 clearance at a single orthogonal wall used to stall the
     # ray march once the increment fell below half an ulp of its position.
     shape32 = Cuboid((0f0, 0f0), (0.125f0, 0.125f0))
@@ -263,10 +302,19 @@ end
     V = SVector(0., 0.01)
     @test nearest_rule(small, chamber - obstacle, SVector(0.015, 0.5), V; h = 0.002) === (V, V)
 
-    # A 0.00017 free-axis component in Float32 exceeds the round-off allowance.
+    # Pin the round-off allowance and the nearby-side guard independently of
+    # whether the nearest-wall calculation gives the same displacement.
     b32 = Cuboid((0f0, 0f0), (0.25f0, 1f0))
-    s32 = Cuboid((0f0, 0.45f0), (0.25f0, 0.55f0))
-    nearest_rule(s32, Rotated(b32, 0.00017f0), SVector(0.125f0, 0.5f0), SVector(0f0, 0.1f0))
+    R32 = one(SMatrix{2, 2, Float32})
+    X32, v32 = SVector(0.125f0, 0.9299f0), SVector(0f0, 0.05f0)
+    for (inset, tilt, use_box) in ((0f0, 4eps(Float32), true), (0f0, 12eps(Float32), false), (0.03f0, 0f0, false))
+        s32 = Cuboid((inset, 0.45f0), (0.25f0 - inset, 0.55f0))
+        b = free_body(s32; mass = 1, center = (0.125f0, 0.5f0), rotate = false,
+                      translate = (false, true), clearance = 0.02f0).motion
+        rest = Rotated(b32, tilt; center = (0.125f0, 0.5f0))
+        result = HyperCloudCore._keep_clearance_box(b, body_surface(s32, 0.0125f0), rest, X32, R32, v32, b.W0, 0.005f0)
+        @test (result !== nothing) == use_box
+    end
 
     # No wall orthogonal to the free axis: every surface point keeps the clearance, as for a body free along both axes,
     # also those of the sides (the nearest ones to a steep wall)
@@ -306,4 +354,19 @@ end
     end
     @test body_state(piece.motion, 0.3).center[2] ≈ 0.93 atol = 1e-13
     @test all(v -> -1e-10 < v[2] < 2 + 1e-10, piece.motion.V) && iszero(piece.motion.Vc[end])
+
+    # With both side gaps wider than the clearance, the nearest-wall
+    # correction used to drive a stationary piston through the floor.
+    shallow = Cuboid((0.0, 0.0), (0.25, 0.115))
+    piece = free_body(Tagged(Cuboid((0.03, 0.005), (0.22, 0.105)), 5); mass = 1,
+                      center = (0.125, 0.055), rotate = false, translate = (false, true), clearance = 0.02)
+    h = 0.0025
+    pg = ParticleGrid(GeometricDomain(shallow - piece; mins = (0.0, 0.0), maxs = (0.25, 0.115)), (h, h),
+                      ExponentialWeightFunction(1.0, 2.5h), 1)
+    dt = 0.005
+    @test_logs (:warn, r"cannot fit at the requested clearance") advance_bodies!(nothing, pg, 0.0, dt, _ -> error("unexpected stress evaluation"))
+    b = piece.motion
+    @test body_state(b, dt).center[2] ≈ 0.0575
+    @test minimum(y -> HyperCloudCore.body_to_world(b(dt), y)[2], b.surface.points) ≈ 0.0075
+    @test iszero(b.Vc[end])
 end

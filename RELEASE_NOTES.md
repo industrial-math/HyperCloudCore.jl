@@ -7,9 +7,14 @@ break.
 
 ## Unreleased
 
-- A guided slab or piston in an aligned cuboid chamber stops at the clearance from its end walls even when
-  its sides are flush. Core warns once if the sampled body cannot fit at that clearance along a free axis.
-  Other chamber shapes retain the nearest-wall scan. See the changelog for details.
+- A guided slab or piston stops at the clearance from a cuboid's end walls when a side gap is smaller than
+  the clearance and each closed face's unit normal has at most `8eps(T)` in summed absolute components
+  outside the locked or free translation subspace it aligns with.
+  Infeasible axes centre the sampled body and cancel its velocity even with ample side gaps. Core warns
+  once when the shortfall exceeds `8eps(T)` times the largest of the chamber extent, sampled span, and clearance.
+  The test uses facet centroids, including overhangs, so refine the sampling for under-resolved shapes.
+  Rods in a neck and inclined composites retain the nearest-wall scan and its potential to miss an end wall.
+  Rotation remains unrestricted.
 
 ## 0.11.1 (2026-12-17)
 
