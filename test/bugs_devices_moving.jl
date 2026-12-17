@@ -75,7 +75,8 @@ function _mv_compare(eq, grid, stepper, ic, steps; ranges = _MV_RANGES)
         ref = _mv_cloud(s.pg)
         for devs in splits
             devs(t, dt)
-            flags_equal &= all(pt -> mood_flags(pt.ts)[1:N0] == flags, devs.parts)
+            # (a run that has diverged may hold fewer particles: a failed test, not a bounds error)
+            flags_equal &= all(pt -> (f = mood_flags(pt.ts); length(f) >= N0 && f[1:N0] == flags), devs.parts)
             cloud = _mv_cloud(first(devs.parts).pg)
             parts_equal &= all(pt -> _mv_cloud(pt.pg) == cloud && pt.bs.N[] == length(cloud[1]), devs.parts)
             same = cloud[1:2] == ref[1:2]
