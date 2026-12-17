@@ -501,6 +501,23 @@ function _share_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::In
     return (_GhostRows(parent(c.recv[1]), parent(c.gmap), N, nk),
             uses_wall_state(bc.op) ? _GhostRows(parent(c.recv[2]), parent(c.gmap), N, nk) : nothing)
 end
+# Every share's wall parameters (`getp(pt)`, one entry per particle) to the other parts, device to device: the particle
+# range of the share in the ghost `list`, which is sorted
+function _copy_wall_params!(getp::F, parts, list) where {F}
+    _with_peer_copies(parts) do
+        for (k, src) in enumerate(parts)
+            r = _ghost_share(length(list), length(parts), k)
+            isempty(r) && continue
+            lo, hi = list[first(r)], list[last(r)]
+            for dst in parts
+                dst === src && continue
+                _activate(dst)
+                copyto!(parent(getp(dst)), lo, parent(getp(src)), lo, hi - lo + 1)
+            end
+        end
+    end
+    return nothing
+end
 function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
     length(parts) == 1 && return _parts_mirror!(_NoExchange(), parts, bc, tag, eq, i, t, N)
     _foreach_part(pt -> _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, _num_local(pt.ts)), parts)
@@ -525,20 +542,8 @@ function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int
             (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, N, nb, co.positions, co.is_boundary, co.tags, co.normals, co.wall_distances,
              co.wall_curvatures, gm, _body_tag(tag), S_w, pt.ts.ghost_geom.donor))
     end
-    # (every share's parameters to the other parts: the particle range of the share, sorted as the list)
     list = devs.ghosts[tag][1]
-    _with_peer_copies(parts) do
-        for src in parts
-            r = src.rows[(:share, tag)].r
-            isempty(r) && continue
-            lo, hi = list[first(r)], list[last(r)]
-            for dst in parts
-                dst === src && continue
-                _activate(dst)
-                copyto!(parent(getp(dst)), lo, parent(getp(src)), lo, hi - lo + 1)
-            end
-        end
-    end
+    _copy_wall_params!(getp, parts, list)
     _foreach_part(parts) do pt
         S = shared ? nothing : _ghost_rows(pt, tag, N, length(list))
         _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), getp(pt), S)
