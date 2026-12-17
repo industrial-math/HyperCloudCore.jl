@@ -246,10 +246,10 @@ end
     # End faces are treated as planes. The upright of this L-shaped body
     # is wholly beyond the locked side and still sets the upper bound.
     arm = union(slab(-0.07, 0.25), Cuboid((-0.07, 0.5), (-0.03, 0.82)))
-    r = guided(arm, chamber, (0.09, 0.68), (0.0, 0.0), X -> X[2];
+    r = guided(arm, chamber, (0.09, 0.815), (0.0, 0.0), X -> 1 - (X[2] + 0.185);
                along_y..., dt = 0.005, steps = 1)
     @test r.Vs[1][2] ≈ -4.0
-    @test r.gaps[end] ≈ 0.66
+    @test r.gaps[end] ≈ 0.02
     @test iszero(r.V)
 
     # A large Float32 clearance at a single orthogonal wall used to stall the
