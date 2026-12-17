@@ -127,6 +127,19 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         end
     end
 
+    @testset "A wall pair opens when its density overflows" begin
+        for T in (Float32, Float64)
+            z, u = zero(T), one(T)
+            tiny = nextfloat(z)
+            axis = SVector(u)
+            open_pair = (z, u, z)
+            @test HyperCloudCore._face_closure_q((u, z), (z, -tiny), axis, axis, 1) === open_pair
+            @test HyperCloudCore._face_closure_q((T(Inf), z), (z, -T(Inf)), axis, axis, 1) === open_pair
+            @test HyperCloudCore._face_closure_q((T(3), z), (z, -T(2)), axis, axis, 1) === (T(1.5), z, T(3))
+            @test HyperCloudCore._face_closure_q((tiny, z), (z, -T(2)), axis, axis, 1) === (z, z, tiny)
+        end
+    end
+
     @testset "The content of a closed tube: to round-off with the faces and the closure, standard pipeline" begin
         # the mirrored ghosts alone: the walls leak
         pg0 = full_grid(false)
