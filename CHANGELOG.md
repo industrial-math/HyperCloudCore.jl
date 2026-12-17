@@ -12,16 +12,12 @@ changelog.
 
 ### Fixed
 
-- The clearance of a free body with a locked axis is kept along its free axes whatever the gap at its sides. The
-  routine took the one nearest wall of all surface points: for a slab guided along y that fills its chamber (side gap 0)
-  that was the side, which no permitted motion can correct, so the lid was ignored until the slab had crossed it, and
-  the whole clearance was then restored in one step (gap 0.0201, clearance 0.02, speed 0.05, step 0.005: 0.01985
-  after the step instead of 0.02; a correction velocity of -3.98 once the lid was crossed). With a wall
-  orthogonal to the free axes inside the clearance, the body's faces parallel to them no longer count, and a point next
-  to that wall takes the wall ahead of it instead. The clearance to such a side wall is exempt (documented; not an
-  error, since a guided piston has no side gap by design). A slab wider than its chamber and a chamber turned by 90° (a
-  round-off component of the side's normal gave a correction of 1e14) are covered as well. Every other body is unchanged
-  bit for bit: free along every axis, or guided with no such wall inside the clearance.
+- A guided slab that fills a cuboid chamber now stops at the requested clearance from a lid. The former
+  nearest-wall scan picked the zero side gap, so a trial gap of 0.01985 went uncorrected with clearance 0.02.
+  In a guide whose faces align with the locked and free translation subspaces, the correction omits the side
+  faces and constrains the sampled end pose against each remaining face. This also covers narrow guides and
+  prescribed chamber motion. An infeasible clearance along a free axis centres the samples along that axis and
+  emits a one-time warning. Composite chambers and cuboids with coupled face normals retain the nearest-wall scan.
 - A moving-boundary sweep no longer divides by zero when quadrature misses a newly inserted point's share. It uses the remap's bounded nearest-donor reconstruction at that point; the volume remains zero. Finite donor data give a finite state, but this fallback does not resolve an under-resolved gap.
 
 ### Changed
