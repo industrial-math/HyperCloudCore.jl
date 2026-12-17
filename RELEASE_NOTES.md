@@ -5,6 +5,13 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
+## Unreleased
+
+- A kinetic wall operator can give its reduction as a sum over the blocks (`wall_partial_type`, `block_wall_partial`,
+  `block_wall_finalize`). On a block state split over devices the parts then exchange one small sum per wall ghost instead
+  of the ghost's whole state, which frees the memory of those rows on every device. Optional: nothing changes for
+  operators without the hooks. With them, split runs change at round-off.
+
 ## 0.11.1 (2026-12-17)
 
 - Moving-boundary sweeps reconstruct the state of a newly inserted point with zero quadrature volume instead of dividing by zero. Under-resolved gaps still require care.

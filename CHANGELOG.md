@@ -10,6 +10,17 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- Three optional hooks for a kinetic wall whose reduction is a sum over the blocks, on a state split over devices
+  (`BlockDevices`): `wall_partial_type`, `block_wall_partial` and `block_wall_finalize`. The parts then exchange one sum
+  per ghost through the host instead of the mirrored rows of all blocks, and hold no rows. With 16³ velocities in Float64
+  a ghost's rows are 2 × 32 kB (the mirrored and the wall-point state), the sum of a fully diffuse wall 48 B. The wall
+  parameters go through the host too, in 2 P transfers instead of P (P − 1) copies between devices. The time per step on
+  devices is not measured yet. HyperCloud's walls do not define the hooks yet and exchange the rows as before.
+  An operator that does not define the hooks, a whole state and a split with one part give the same bits as before. With
+  the hooks, a split run agrees with the whole state to round-off and repeats its bits for the same number of parts.
+
 ### Fixed
 
 - A moving-boundary sweep no longer divides by zero when quadrature misses a newly inserted point's share. It uses the remap's bounded nearest-donor reconstruction at that point; the volume remains zero. Finite donor data give a finite state, but this fallback does not resolve an under-resolved gap.

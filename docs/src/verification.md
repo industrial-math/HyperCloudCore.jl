@@ -388,6 +388,12 @@ inflow and outflow, with MOOD u1 and the cross-block admissibility (the same fla
 a Lagrangian mover and with reflecting walls whose operator reads the mirror partner's block from another part,
 all within 1e-12 of the single stepper.
 
+The walls from sums over the blocks (`test/unit_block_wall_sums.jl`) were checked on two, three and four host parts with
+the Polyester and the KernelAbstractions CPU backends. With an operator whose contributions are integers, every
+association of the sum has the same bits: the sums, the rows and the single stepper agree bit for bit. Diffuse walls of a
+discrete-velocity gas (a fixed temperature, the temperature of the gas, two species, a box with a sliding lid) agree with
+the single stepper within 100 ulp of the largest state after 10 to 20 steps, and the same partition gives the same bits.
+
 Checked against the standard pipeline: the number of launches
 of a step does not depend on the number of blocks, every chunking of the passes with scratch gives the standard run
 bit for bit, a one-block Burgers run is bit-identical, a discrete transport with four blocks of two velocities reproduces the eight-component run
