@@ -217,9 +217,12 @@ end
     # ray march once the increment fell below half an ulp of its position.
     shape32 = Cuboid((0f0, 0f0), (0.125f0, 0.125f0))
     plane32 = HalfSpace((0f0, 0f0), (-1f0, 0f0))
-    r = guided(shape32, plane32, (0.0625f0, 0.0625f0), (0f0, 0.5f0), _ -> 0f0;
-               translate = (false, true), clearance = 10000f0, h = 1 / 256, steps = 1)
-    @test r.Vs[1] === r.V === SVector(0f0, 0.5f0)
+    large = free_body(shape32; mass = 1, center = (0.0625f0, 0.0625f0), rotate = false,
+                      translate = (false, true), clearance = 10000f0).motion
+    sf32 = HyperCloudCore.BodySurface([SVector(0f0, 0.125f0)], [SVector(0f0, 1f0)], [1f0], 1f0 / 256)
+    Vlarge = SVector(0f0, 0.5f0)
+    @test HyperCloudCore._keep_clearance(large, sf32, plane32, large.com, one(SMatrix{2, 2, Float32}),
+                                        Vlarge, large.W0, 0.01f0) === (Vlarge, Vlarge)
 
     # The nearest-wall rule still applies to non-cuboid chambers.
     function nearest_rule(shape::AbstractShape{D, T}, rest, X, V; h = 0.005) where {D, T}
