@@ -105,3 +105,86 @@ end
     advance_bodies!(nothing, pg, dt, dt, _ -> error("unexpected stress evaluation"))
     @test norm(body_state(body, dt).velocity) < 1e-12
 end
+
+@testset "A guided free body keeps its clearance whatever the gap at its sides" begin
+    # `steps` steps of `dt` without a load from the centre `X`: the gaps `gap(X)` (the start first), the velocities
+    # of the steps and the one the body keeps
+    function guided(shape::AbstractShape{D, T}, rest, X, V, gap; translate, clearance, h, dt = 0.01, steps = 20) where {D, T}
+        lo, hi = bounding_box(shape)
+        body = free_body(Tagged(shape, 5); mass = 1.0, center = Tuple((lo + hi) / 2), rotate = false, translate, clearance).motion
+        surf = body_surface(shape, T(h))
+        R, W = one(SMatrix{D, D, T}), zero(body.W0)
+        X, V = SVector{D, T}(X), SVector{D, T}(V)
+        gaps, Vs = [gap(X)], typeof(V)[]
+        for _ in 1:steps
+            Vstep, V = HyperCloudCore._keep_clearance(body, surf, rest, X, R, V, W, T(dt))
+            X += T(dt) * Vstep
+            push!(gaps, gap(X)); push!(Vs, Vstep)
+        end
+        return (; gaps, Vs, V)
+    end
+    chamber = Cuboid((0.0, 0.0), (0.25, 1.0))
+    slab(a, b) = Cuboid((a, 0.45), (b, 0.55))
+    lid(X) = 1 - 0.05 - X[2]
+    ground(X) = X[2] - 0.05
+    along_y = (translate = (false, true), clearance = 0.02, h = 0.0125)
+
+    # One step from just outside the clearance ends on it (the full-width slab went on to 0.01985), up and down, with
+    # the sides at gap 0, inside the clearance and outside it
+    for inset in (0.0, 0.01, 0.03), (y, v, gap) in ((0.95 - 0.0201, 0.05, lid), (0.05 + 0.0201, -0.05, ground))
+        r = guided(slab(inset, 0.25 - inset), chamber, (0.125, y), (0.0, v), gap; along_y..., dt = 0.005, steps = 1)
+        @test r.gaps[end] ≈ 0.02 atol = 1e-14
+        @test r.Vs[1] ≈ SVector(0.0, sign(v) * 0.02) atol = 1e-11
+        @test iszero(r.V)
+    end
+    # a body that starts inside the clearance is still moved out once, and keeps none of it
+    r = guided(slab(0.0, 0.25), chamber, (0.125, 0.95 - 0.0001), (0.0, 0.05), lid; along_y..., dt = 0.005, steps = 3)
+    @test r.gaps[2:end] ≈ fill(0.02, 3) atol = 1e-13
+    @test iszero(r.V) && all(v -> norm(v) < 1e-10, r.Vs[2:end])
+
+    # Approach and stop: never closer than the clearance, no step longer than the approach's, at rest afterwards
+    neck = union(chamber, Cuboid((0.1, 0.9), (0.15, 1.6)))
+    rod(a, b) = union(slab(0.0, 0.25), Cuboid((a, 0.5), (b, 1.2)))
+    up = (0.0, 0.5)
+    for (name, shape, rest, X, V, gap, kw) in (
+            ("up", slab(0.0, 0.25), chamber, (0.125, 0.9), up, lid, along_y),
+            ("down", slab(0.0, 0.25), chamber, (0.125, 0.1), (0.0, -0.5), ground, along_y),
+            ("Float32", Cuboid((0.0f0, 0.45f0), (0.25f0, 0.55f0)), Cuboid((0.0f0, 0.0f0), (0.25f0, 1.0f0)), (0.125, 0.9), up, lid, along_y),
+            # every point of the lid's side is nearer to a side wall than the clearance
+            ("channel narrower than two clearances", Cuboid((0.0, 0.45), (0.03, 0.55)), Cuboid((0.0, 0.0), (0.03, 1.0)),
+             (0.015, 0.9), up, lid, (; along_y..., h = 0.005)),
+            ("wider than the chamber", slab(-0.06, 0.31), chamber, (0.125, 0.9), up, lid, along_y),
+            # the sides' normals have a round-off component along the free axis
+            ("turned chamber", Cuboid((-0.55, 0.0), (-0.45, 0.25)), Rotated(chamber, pi / 2; center = (0.0, 0.0)),
+             (-0.9, 0.125), (-0.5, 0.0), X -> 0.95 + X[1], (; along_y..., translate = (true, false))),
+            # the seam of a union at y = 0.9 is no wall
+            ("chamber of two boxes", slab(0.0, 0.25), union(Cuboid((0.0, 0.0), (0.25, 0.9)), Cuboid((0.0, 0.9), (0.25, 1.0))),
+             (0.125, 0.85), up, lid, (; along_y..., steps = 40)),
+            # a rod through a neck passes its edge with its sides at gap 0 and inside the clearance: its tip stops at the end
+            ("rod in a neck", rod(0.1, 0.15), neck, (0.125, 1.125), up, X -> 1.6 - 0.375 - X[2], (; along_y..., steps = 40)),
+            ("rod with play", rod(0.11, 0.14), neck, (0.125, 1.125), up, X -> 1.6 - 0.375 - X[2], (; along_y..., steps = 40)),
+            # 3-D, one axis locked: the edge between two walls, along both free axes
+            ("3-D", Cuboid((0.0, 0.2, 0.2), (0.2, 0.3, 0.3)), Cuboid((0.0, 0.0, 0.0), (0.2, 0.6, 0.6)), (0.1, 0.5, 0.5),
+             (0.0, 0.5, 0.5), X -> 0.55 - max(X[2], X[3]), (translate = (false, true, true), clearance = 0.03, h = 0.02)))
+        @testset "$name" begin
+            r = guided(shape, rest, X, V, gap; kw...)
+            tol = 100 * eps(eltype(shape))
+            @test minimum(r.gaps) >= kw.clearance - tol
+            @test r.gaps[end] ≈ kw.clearance atol = tol
+            @test maximum(norm, r.Vs) <= norm(V) * (1 + tol)
+            @test norm(r.V) <= tol && norm(r.Vs[end]) <= tol / 0.01
+        end
+    end
+
+    # through the stepper's entry point, on a grid whose two chambers the slab separates
+    h = 0.025
+    piece = free_body(Tagged(slab(0.0, 0.25), 5); mass = 0.25, center = (0.125, 0.5), rotate = false,
+                      translate = (false, true), velocity = (0.0, 2.0), clearance = 0.02)
+    pg = ParticleGrid(GeometricDomain(chamber - piece; mins = (0.0, 0.0), maxs = (0.25, 1.0)), (h, h),
+                      ExponentialWeightFunction(1.0, 2.5h), 1)
+    for k in 0:29
+        advance_bodies!(nothing, pg, 0.01k, 0.01, _ -> error("unexpected stress evaluation"))
+    end
+    @test body_state(piece.motion, 0.3).center[2] ≈ 0.93 atol = 1e-13
+    @test all(v -> -1e-10 < v[2] < 2 + 1e-10, piece.motion.V) && iszero(piece.motion.Vc[end])
+end

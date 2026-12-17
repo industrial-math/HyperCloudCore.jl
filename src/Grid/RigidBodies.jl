@@ -143,6 +143,9 @@ tags.
   velocity without what it had into that wall; the correction itself moves the body for the step only (a corner that
   turns into the clearance pushes the centre away, a body that starts inside it is moved out in its first step).
   Clearance tests the body's end pose against each prescribed piece's end pose and each other free body's start pose.
+  With an axis locked, the clearance is kept along the free axes only: a wall whose normal has no component along them
+  (the side of a chamber that a guided slab or piston fills) is exempt, at any gap, since no permitted translation
+  changes the distance to it. A rotation is never limited: a corner that turns towards an exempt wall is not stopped.
 - **Load.** The equation provides it (`stress_moments`, `wall_traction`); `fit_degree` (0 or 1) is the degree of
   the fit of the moments at the surface points. With an equation without them the body moves under gravity and
   contact alone.
@@ -792,16 +795,28 @@ end
 # A nearest point beyond which the region continues is such a seam: for that surface point the distance is taken from
 # the real walls instead, the facets of the zero set of `rest` near the body (`_clearance_walls`, only those with the
 # outside beyond them): the plane distance to the facet with the nearest centroid.
+#
+# With an axis locked, a wall whose normal has no component along the free axes (`_orthogonal`) neither stops the body
+# nor can a correction move the body off it: the clearance to it is not enforced. It must not hide the others either (the
+# sides of a chamber that a slab guided along y fills have gap 0, less than the lid's: the slab ran on until it had
+# crossed the lid and was then put back by the whole clearance in one step). So:
+# - a face of the body parallel to the free axes slides along itself and counts nothing: the faces ahead of it meet a
+#   wall first (the side of a piston rod passes the edge of the hole it fills);
+# - a point of another face next to an orthogonal wall takes the wall ahead of it along the free axes (`_wall_ahead`);
+# - a point that starts the step behind an orthogonal wall (a slab wider than its chamber) is not in the region and
+#   counts nothing.
 function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, R, V, W, dt::T) where {D, T}
-    (b.clearance > zero(T) && rest !== nothing && dt > zero(T)) || return V, V
-    Vk    = V
-    h     = surf.spacing
-    walls = nothing                                    # the real walls near the body, made at the first seam
+    (b.clearance > zero(T) && rest !== nothing && dt > zero(T) && any(b.translate)) || return V, V
+    Vk     = V
+    h      = surf.spacing
+    locked = !all(b.translate)
+    walls  = nothing                                   # the real walls near the body, made at the first seam
     for _ in 1:(2 * D)
         Re = _rotation(dt * W, Val(D)) * R
         Xe = Xc + dt * V
         worst, nw = T(Inf), zero(Space{D, T})
-        for y in surf.points
+        for (k, y) in enumerate(surf.points)
+            locked && _orthogonal(b, Re * surf.normals[k]) && continue
             x = Xe + Re * (y - b.com)
             d = -signed_distance(rest, x)                 # the distance to the walls (the region is inside `rest`)
             n = boundary_normal(rest, x)                  # out of the region, into the wall
@@ -810,6 +825,10 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
                 walls === nothing && (walls = _clearance_walls(b, surf, rest, Xc, R, Xe, Re, h))
                 d, n = _nearest_wall(walls, x)
             end
+            if locked && d < b.clearance
+                d < zero(T) && _starts_behind(b, rest, Xc + R * (y - b.com)) && continue
+                _orthogonal(b, n) && ((d, n) = _wall_ahead(b, rest, x, d, n, h))
+            end
             if d < worst
                 worst, nw = d, n
             end
@@ -817,7 +836,7 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
         worst >= b.clearance && break
         # A correction may only use the allowed axes. Divide by the squared
         # projected normal so it still supplies the full normal displacement.
-        nfree = Space{D, T}(ntuple(d -> b.translate[d] ? nw[d] : zero(T), Val(D)))
+        nfree = _free_part(b, nw)
         nfree_sq = sum(abs2, nfree)
         iszero(nfree_sq) && break
         V -= ((b.clearance - worst) / dt / nfree_sq) * nfree
@@ -825,6 +844,44 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
         into > zero(T) && (Vk -= (into / nfree_sq) * nfree)
     end
     return V, Vk
+end
+
+# The part of `n` along the axes the body may move on, and whether a wall with the unit normal `n` has none up to
+# round-off (`√eps`: the sides of a rotated chamber, normals from central differences)
+@inline _free_part(b::RigidBody{D, T}, n) where {D, T} =
+    Space{D, T}(ntuple(@inline(d -> b.translate[d] ? n[d] : zero(T)), Val(D)))
+@inline _orthogonal(b::RigidBody{D, T}, n) where {D, T} = sum(abs2, _free_part(b, n)) <= eps(T)
+
+# Whether the point `x` of the body at the start of the step is outside the region, behind a wall orthogonal to the free axes
+_starts_behind(b::RigidBody{D, T}, rest, x) where {D, T} =
+    signed_distance(rest, x) > zero(T) && _orthogonal(b, boundary_normal(rest, x))
+
+# The distance from `x` to the nearest wall ahead of it along the free axes, and that wall's normal, for a point whose
+# nearest wall (distance `d`, normal `n`) is orthogonal to them (no wall ahead: `Inf`). The rays start just inside the
+# region and take steps of the distance to the walls, at least `h / 4` (along a side wall that distance is ~0); a ray
+# has left the region where it is `h / 64` outside, so the seam of a union is no wall. The distance is that to the plane
+# of the wall it left through, as for every other point. Walls inclined to the ray by 30° or more are found within the
+# clearance: a ray of twice the clearance.
+function _wall_ahead(b::RigidBody{D, T}, rest, x::Space{D, T}, d::T, n::Space{D, T}, h::T) where {D, T}
+    δ  = h / 64
+    x0 = d < δ ? x + (d - δ) * n : x
+    best, nb = T(Inf), zero(Space{D, T})
+    for axis in 1:D, s in (-one(T), one(T))
+        b.translate[axis] || continue
+        e = Space{D, T}(ntuple(k -> k == axis ? s : zero(T), Val(D)))
+        a, φ = zero(T), signed_distance(rest, x0)
+        while φ <= δ && a < 2 * b.clearance
+            a += max(-φ, h / 4)
+            φ = signed_distance(rest, x0 + a * e)
+        end
+        φ > δ || continue
+        z = x0 + a * e
+        m = boundary_normal(rest, z)
+        s * m[axis] >= T(0.5) || continue
+        dz = sum((z - x) .* m) - φ
+        dz < best && ((best, nb) = (dz, m))
+    end
+    return best, nb
 end
 
 # The real walls near the body for `_keep_clearance`: the facets of the zero set of `rest` within the clearance (twice,
