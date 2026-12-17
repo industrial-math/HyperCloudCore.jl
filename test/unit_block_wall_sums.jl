@@ -43,69 +43,116 @@ end
 DiffuseTestWall{S}(theta::T, velocity::NTuple{D, Real}) where {S, D, T} = DiffuseTestWall{S, D, T}(theta, Space{D, T}(velocity))
 _WS.uses_wall_state(::DiffuseTestWall) = true
 _WS.wall_apply_reads_blocks(::DiffuseTestWall, eq) = false
-_WS.wall_reduction_type(::DiffuseTestWall{S, D, T}, ::DiscreteTransport) where {S, D, T} = Tuple{T, SVector{S, T}}
-_WS.wall_partial_type(::DiffuseTestWall{S, D, T}, ::DiscreteTransport) where {S, D, T} = SVector{S * (D + 3), T}
-@inline _species(::DiffuseTestWall{S}, ::DiscreteTransport{D, W, T, NB}, b::Int) where {S, D, W, T, NB} = (b - 1) ÷ (NB ÷ S) + 1
+_WS.wall_reduction_type(::DiffuseTestWall{S, D, T}, ::TabledTransport) where {S, D, T} = Tuple{T, SVector{S, T}, SVector{S, T}}
+_WS.wall_partial_type(::DiffuseTestWall{S, D, T}, ::TabledTransport) where {S, D, T} = SVector{S * (D + 3), T}
+@inline _species(::DiffuseTestWall{S}, ::TabledTransport{D, W, T, <:DiscreteTransport{D, W, T, NB}}, b::Int) where {S, D, W, T, NB} = (b - 1) ÷ (NB ÷ S) + 1
 @inline _mass(::Type{T}, s::Int) where {T} = T(1 << (2 * (s - 1)))
-@inline _maxwellian(m, θ, c) = exp(-m * sum(abs2, c) / (2θ))
+@inline _maxwellian(m, θ, c², shift) = exp(-m * (c² - shift) / (2θ))
 # (per species: the incident flux, the density, the momentum, twice the energy; the last three only for the gas temperature)
 @inline function _species_entry(op::DiffuseTestWall{S, D, T}, f, v, wall) where {S, D, T}
     c = sum((v - wall.velocity - op.velocity) .* wall.normal)
     flux = c > zero(T) ? c * f : zero(T)
-    return isnan(op.theta) ? SVector{D + 3, T}(flux, f, (f * v)..., f * sum(abs2, v)) : SVector{D + 3, T}(flux, ntuple(_ -> zero(T), Val(D + 2))...)
+    return isnan(op.theta) ? SVector{D + 3, T}(flux, f, (f * v)..., f * sum(abs2, v)) : SVector{D + 3, T}(flux, ntuple(@inline(_ -> zero(T)), Val(D + 2))...)
 end
-@inline function _WS.block_wall_partial(op::DiffuseTestWall{S, D, T}, eq::DiscreteTransport{D, W, T}, U::State, b::Int, wall, Uw::State) where {S, D, W, T}
-    m = sum(ntuple(@inline(j -> _species_entry(op, Uw[j], eq.speeds[(b - 1) * W + j], wall)), Val(W)))
+@inline function _WS.block_wall_partial(op::DiffuseTestWall{S, D, T}, eq::TabledTransport{D, W, T}, U::State, b::Int, wall, Uw::State) where {S, D, W, T}
+    m = sum(ntuple(@inline(j -> _species_entry(op, Uw[j], _tspeed(eq, (b - 1) * W + j), wall)), Val(W)))
     s = _species(op, eq, b)
-    return SVector{S * (D + 3), T}(ntuple(i -> (i - 1) ÷ (D + 3) + 1 == s ? m[(i - 1) % (D + 3) + 1] : zero(T), Val(S * (D + 3))))
+    return SVector{S * (D + 3), T}(ntuple(@inline(i -> (i - 1) ÷ (D + 3) + 1 == s ? m[(i - 1) % (D + 3) + 1] : zero(T)), Val(S * (D + 3))))
 end
 @inline function _wall_temperature(op::DiffuseTestWall{S, D, T}, q) where {S, D, T}
     isnan(op.theta) || return op.theta
-    n = sum(ntuple(s -> q(s, 2), Val(S)))
-    ρ = sum(ntuple(s -> _mass(T, s) * q(s, 2), Val(S)))
-    u = Space{D, T}(ntuple(d -> sum(ntuple(s -> _mass(T, s) * q(s, 2 + d), Val(S))) / ρ, Val(D)))
-    e = sum(ntuple(s -> _mass(T, s) * q(s, D + 3), Val(S)))
+    n = sum(ntuple(@inline(s -> q(s, 2)), Val(S)))
+    ρ = sum(ntuple(@inline(s -> _mass(T, s) * q(s, 2)), Val(S)))
+    u = Space{D, T}(ntuple(@inline(d -> sum(ntuple(@inline(s -> _mass(T, s) * q(s, 2 + d)), Val(S))) / ρ), Val(D)))
+    e = sum(ntuple(@inline(s -> _mass(T, s) * q(s, D + 3)), Val(S)))
     return (e - ρ * sum(abs2, u)) / (D * n)
 end
-@inline function _wall_params(op::DiffuseTestWall{S, D, T}, eq::DiscreteTransport{D, W, T, NB, L}, q, wall) where {S, D, W, T, NB, L}
+@inline function _wall_params(op::DiffuseTestWall{S, D, T}, eq::TabledTransport{D, W, T, <:DiscreteTransport{D, W, T, NB, L}}, q, wall) where {S, D, W, T, NB, L}
     θ = _wall_temperature(op, q)
+    # Scale each outgoing Maxwellian by its largest value. A cold gas can otherwise produce an overflowing
+    # normalization and a zero Maxwellian, even though their product is representable.
+    shifts = SVector{S, T}(ntuple(Val(S)) do s
+        @inline
+        shift = T(Inf)
+        for k in ((s - 1) * (L ÷ S) + 1):(s * (L ÷ S))
+            c = _tspeed(eq, k) - wall.velocity - op.velocity
+            sum(c .* wall.normal) < zero(T) && (shift = min(shift, sum(abs2, c)))
+        end
+        shift
+    end)
     ρ = SVector{S, T}(ntuple(Val(S)) do s
+        @inline
         out = zero(T)
         for k in ((s - 1) * (L ÷ S) + 1):(s * (L ÷ S))
-            c = eq.speeds[k] - wall.velocity - op.velocity
+            c = _tspeed(eq, k) - wall.velocity - op.velocity
             cn = sum(c .* wall.normal)
-            cn > zero(T) || (out -= cn * _maxwellian(_mass(T, s), θ, c))
+            cn < zero(T) && (out -= cn * _maxwellian(_mass(T, s), θ, sum(abs2, c), shifts[s]))
         end
-        max(q(s, 1), zero(T)) / out
+        iszero(out) ? zero(T) : max(q(s, 1), zero(T)) / out
     end)
-    return (θ, ρ)
+    return (θ, ρ, shifts)
 end
-@inline _WS.block_wall_finalize(op::DiffuseTestWall{S, D}, eq::DiscreteTransport, m::SVector, wall) where {S, D} =
-    _wall_params(op, eq, (s, i) -> m[(s - 1) * (D + 3) + i], wall)
+@inline _WS.block_wall_finalize(op::DiffuseTestWall{S, D}, eq::TabledTransport, m::SVector, wall) where {S, D} =
+    _wall_params(op, eq, @inline((s, i) -> m[(s - 1) * (D + 3) + i]), wall)
 # (the whole-state form: one sum over the velocities of a species, not over the blocks, so another rounding)
-@inline function _WS.block_wall_reduce(op::DiffuseTestWall{S, D, T}, eq::DiscreteTransport{D, W, T, NB, L}, Y, N, nb, g, wall, Yw) where {S, D, W, T, NB, L}
+@inline function _WS.block_wall_reduce(op::DiffuseTestWall{S, D, T}, eq::TabledTransport{D, W, T, <:DiscreteTransport{D, W, T, NB, L}}, Y, N, nb, g, wall, Yw) where {S, D, W, T, NB, L}
     q = function (s, i)
+        @inline
         m = zero(T)
         for k in ((s - 1) * (L ÷ S) + 1):(s * (L ÷ S))
-            m += _species_entry(op, Yw[((k - 1) ÷ W) * N + g][(k - 1) % W + 1], eq.speeds[k], wall)[i]
+            m += _species_entry(op, Yw[((k - 1) ÷ W) * N + g][(k - 1) % W + 1], _tspeed(eq, k), wall)[i]
         end
         return m
     end
     return _wall_params(op, eq, q, wall)
 end
-@inline function _WS.block_wall_apply(op::DiffuseTestWall{S, D, T}, eq::DiscreteTransport{D, W, T}, U::State, b::Int, prm, wall, ::Nothing, N, nb, g) where {S, D, W, T}
+@inline function _WS.block_wall_apply(op::DiffuseTestWall{S, D, T}, eq::TabledTransport{D, W, T}, U::State, b::Int, prm, wall, ::Nothing, N, nb, g) where {S, D, W, T}
     s = _species(op, eq, b)
+    density = sum(ntuple(@inline(k -> ifelse(k == s, prm[2][k], zero(T))), Val(S)))
+    shift² = sum(ntuple(@inline(k -> ifelse(k == s, prm[3][k], zero(T))), Val(S)))
     return State{W, T}(ntuple(Val(W)) do j
-        c = eq.speeds[(b - 1) * W + j] - wall.velocity - op.velocity
-        sum(c .* wall.normal) > zero(T) ? U[j] : prm[2][s] * _maxwellian(_mass(T, s), prm[1], c)
+        @inline
+        c = _tspeed(eq, (b - 1) * W + j) - wall.velocity - op.velocity
+        sum(c .* wall.normal) >= zero(T) ? U[j] : density * _maxwellian(_mass(T, s), prm[1], sum(abs2, c), shift²)
     end)
 end
+
+# Serial instrumentation for a single wall pass. Every finalizer call records its wall point and ghost depth.
+struct OrderedWall end
+const WALL_FINALIZATIONS = Dict{Tuple{Float64, Float64}, Int}()
+_WS.wall_reduction_type(::OrderedWall, eq) = SVector{2, Float64}
+_WS.wall_apply_reads_blocks(::OrderedWall, eq) = false
+_WS.wall_partial_type(::OrderedWall, eq) = SVector{2, Float64}
+@inline function _WS.block_wall_partial(::OrderedWall, eq, U, b, wall)
+    A = 2.0^54
+    return SVector((A, -A, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)[b],
+                   (A, 0.0, 0.0, -A, 0.0, 0.0, 1.0, 0.0, 0.0)[b])
+end
+function _WS.block_wall_finalize(::OrderedWall, eq, s, wall)
+    key = (wall.position[1], wall.distance)
+    WALL_FINALIZATIONS[key] = get(WALL_FINALIZATIONS, key, 0) + 1
+    return s
+end
+_WS.block_wall_apply(::OrderedWall, eq, U, b, prm, wall, Y, N, nb, g) = U
+struct SerialWallBackend <: _WS.ExecutionBackend end
+_WS.foreach_particle(body, ::SerialWallBackend, N::Int, args::Tuple) =
+    foreach(i -> body(i, _WS.kernel_view(args)...), 1:N)
 
 # Operators that opt in without the hooks, or with a sum that a kernel cannot hold
 struct HalfWall{MISSING} end
 _WS.wall_reduction_type(::HalfWall, eq) = Float64
 _WS.wall_apply_reads_blocks(::HalfWall, eq) = false
-_WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bits ? Vector{Float64} : Float64
+_WS.wall_partial_type(::HalfWall{:bits}, eq) = Vector{Float64}
+_WS.wall_partial_type(::HalfWall{:non_type}, eq) = 1
+struct MissingZero end
+struct WrongZero end
+struct MissingAdd end
+struct WrongAdd end
+Base.zero(::Type{WrongZero}) = 0
+Base.zero(::Type{MissingAdd}) = MissingAdd()
+Base.zero(::Type{WrongAdd}) = WrongAdd()
+Base.:+(::WrongAdd, ::WrongAdd) = 0
+_WS.wall_partial_type(::HalfWall{S}, eq) where {S} = S isa Type ? S : Float64
 @inline _WS.block_wall_partial(::HalfWall{:finalize}, eq, U::State, b::Int, wall) = sum(U)
 @inline _WS.block_wall_finalize(::HalfWall{:partial}, eq, s, wall) = s
 @inline _WS.block_wall_reduce(::HalfWall, eq, Y, N, nb, g, wall) = 1.0
@@ -117,7 +164,7 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
     maxdiff(a, b) = maximum(maximum(abs.(u - v)) for (u, v) in zip(a, b))
     # a part of `eq` over the blocks `r` (its own cloud), a split over `P` parts (with a no-op device each: concurrent
     # parts when there are threads), and `n` steps from t = 0
-    function part(eq::DiscreteTransport{D, W, T}, r, make_grid, field; activate = () -> nothing) where {D, W, T}
+    function part(eq::HyperbolicPDE{D, W, T}, r, make_grid, field; activate = () -> nothing) where {D, W, T}
         pg = make_grid()
         ts = BlockTimeStepper(eq, MUSCL(T, D, W, 2, D == 1 ? MinmodLimiter(:hard) : NoLimiter(), RusanovFlux()), RK2_SSP_Tableau(T); blocks = r)
         bs = BlockState(eq, pg; blocks = r)
@@ -202,6 +249,36 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
         end
     end
 
+    @testset "Block order, part order and one finalization per ghost" begin
+        eq = DiscreteTransport(Val(2), repeat(speeds[1:2], 9))
+        op = OrderedWall()
+        wall = MirrorBC(op; bounded = false)
+        d = split_state(eq, 3, grid1(wall, wall), field1; activate = nothing)
+        with_backend(SerialWallBackend()) do
+            d(0.0, 1e-3)
+            empty!(WALL_FINALIZATIONS)
+            tag, i = (1, 2), 1
+            _WS._parts_reduce_sums!(d, d.parts, wall, tag, eq, i, 0.0, first(d.parts).pg.meta.N, SVector{2, Float64})
+            list = first(d.ghosts[tag])
+            pt = first(d.parts)
+            c = pt.pg.core
+            donor = pt.ts.ghost_geom.donor
+            # The first component has ((A + -A) + 1) in part 1 and zeros elsewhere.
+            # The second has one nonzero term per part, giving ((A + -A) + 1) on the host.
+            expected = SVector(1.0, 1.0)
+            ghosts = filter(g -> donor[g] != 0, list)
+            @test length(ghosts) >= length(d.parts)
+            @test all(p -> all(g -> p.ts.wall_params[1][g] === expected, ghosts), d.parts)
+            gm = _WS._wall_motion(pt.pg, 1, 0.0)
+            keys = map(ghosts) do g
+                point = _WS._ghost_wall_point(g, c.positions, c.normals, c.wall_distances, c.wall_curvatures, gm)
+                (point.position[1], point.distance)
+            end
+            @test length(unique(keys)) == length(ghosts)
+            @test WALL_FINALIZATIONS == Dict(key => 1 for key in keys)
+        end
+    end
+
     @testset "The kernel bodies: a ghost without a donor, the offsets of a part and of a share" begin
         op = TallyWall{:sums, true}()
         N, nb, off = 5, 2, 1                                                       # the blocks 2 and 3 of a part
@@ -223,11 +300,15 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
         foreach(k -> HyperCloudCore._block_wall_finalize_body!(k, params, op, eq1, sums, list, 1, geometry...), 1:2)   # the share 2:3
         @test params == [-1, -1, -1, -1, _WS.block_wall_finalize(op, eq1, sums[3], point(5))]
         # both bodies follow the kernel rules that the host can check
-        rb = RecordingBackend(Any[])
-        with_backend(() -> split_state(eq1, 2, grid1(MirrorBC(op; bounded = false)), field1; activate = nothing)(0.0, 1e-3), rb)
-        found = filter(f -> f.label in ("_block_wall_partial_body!", "_block_wall_finalize_body!"),
-                       HyperCloudCore.kernel_ir_findings(rb.launches))
-        @test length(found) == 2 && all(f -> isempty(f.dynamic) && isempty(f.calls), found)
+        for (eq, wall_op) in ((eq1, op), (TabledTransport(eq1), DiffuseTestWall{1}(NaN, (0,))))
+            rb = RecordingBackend(Any[])
+            with_backend(() -> split_state(eq, 2, grid1(MirrorBC(wall_op; bounded = false)), field1; activate = nothing)(0.0, 1e-3), rb)
+            launches = filter(((body, _),) -> body in (_WS._block_wall_partial_body!, _WS._block_wall_finalize_body!), rb.launches)
+            found = _WS.kernel_ir_findings(launches)
+            @test length(found) == 2
+            # The scalar exponential is supported on the device and takes no argument by reference.
+            @test all(f -> isempty(f.dynamic) && all(c -> wall_op isa DiffuseTestWall && startswith(c, "exp at "), f.calls), found)
+        end
     end
 
     @testset "What the exchange holds: the rows of the ghosts, or one sum per ghost" begin
@@ -254,9 +335,9 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
 
     two(v) = vcat(v, v)
     speeds2 = [(vx, vy) for vx in (-1.5, -0.5, 0.5, 1.5) for vy in (-1.5, -0.5, 0.5, 1.5)]
-    equation(T) = DiscreteTransport(Val(2), speeds; T)
-    mixture(T) = DiscreteTransport(Val(2), two(speeds); T)                         # 8 blocks, the species change at 4 | 5
-    planar(T) = DiscreteTransport(Val(2), speeds2; T)
+    equation(T) = TabledTransport(DiscreteTransport(Val(2), speeds; T))
+    mixture(T) = TabledTransport(DiscreteTransport(Val(2), two(speeds); T))                         # 8 blocks, the species change at 4 | 5
+    planar(T) = TabledTransport(DiscreteTransport(Val(2), speeds2; T))
 
     @testset "Finalized sums against the reduction ($T)" for T in (Float64, Float32)
         # the hooks of the sum over the parts (part order) of the sums over their blocks (block order)
@@ -274,15 +355,17 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
         cases = [(equation(T), DiffuseTestWall{1}(T(1), (0,))), (equation(T), DiffuseTestWall{1}(T(NaN), (0,))),
                  (mixture(T), DiffuseTestWall{2}(T(1.2), (0,))), (mixture(T), DiffuseTestWall{2}(T(NaN), (0,))),
                  (planar(T), DiffuseTestWall{1}(T(1), (0.1, -0.2))), (planar(T), DiffuseTestWall{1}(T(NaN), (0.1, -0.2)))]
-        for (eq, op) in cases
-            D, nb = length(first(eq.speeds)), HyperCloudCore.num_blocks(eq)
+        for (host_eq, op) in cases
+            eq = kernel_tables(Array, host_eq)
+            D, nb = length(first(eq.table)), HyperCloudCore.num_blocks(eq)
             Y  = [State{2, T}(1 + rand(rng, T), 1 + rand(rng, T)) for _ in 1:nb]
             Yw = [State{2, T}(1 + rand(rng, T), 1 + rand(rng, T)) for _ in 1:nb]
             for wall in (at_rest(D), moving(D))
                 θ, ρ = _WS.block_wall_reduce(op, eq, Y, 1, nb, 1, wall, Yw)
                 for P in unique((1, 2, 3, 4, nb))
-                    (θp, ρp), _ = reduced(op, eq, Y, Yw, wall, P)
-                    @test typeof((θp, ρp)) === _WS.wall_reduction_type(op, eq)
+                    params, _ = reduced(op, eq, Y, Yw, wall, P)
+                    θp, ρp = params
+                    @test typeof(params) === _WS.wall_reduction_type(op, eq)
                     @test close_to(θp, θ) && close_to(ρp, ρ)
                     isnan(op.theta) || @test θp === θ
                 end
@@ -294,8 +377,25 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
         end
     end
 
+    @testset "Cold Float32 emission stays finite across partitions" begin
+        eq = kernel_tables(Array, equation(Float32))
+        wall = WallPoint(Space{1, Float32}(0), Space{1, Float32}(1), 0.02f0, Space{1, Float32}(0))
+        op = DiffuseTestWall{1}(NaN32, (0,))
+        tiny = 8.2927996f-5
+        Y = fill(State{2, Float32}(tiny, tiny), 4)
+        Y[3] = State{2, Float32}(1, tiny)
+        whole = block_wall_reduce(op, eq, Y, 1, 4, 1, wall, Y)
+        left = _WS._sum_wall_partial(op, eq, view(Y, 1:2), view(Y, 1:2), 1, 2, 0, 1, wall)
+        right = _WS._sum_wall_partial(op, eq, view(Y, 3:4), view(Y, 3:4), 1, 2, 2, 1, wall)
+        split = block_wall_finalize(op, eq, left + right, wall)
+        emitted(params) = block_wall_apply(op, eq, Y[2], 2, params, wall, nothing, 1, 4, 1)
+        @test all(isfinite, emitted(split))
+        @test emitted(split) ≈ emitted(whole)
+        @test emitted(split)[2] ≈ 2 * (0.5f0 + (1.0f0 + 1.5f0 + 2.0f0) * tiny)
+    end
+
     # Runs of a gas between diffuse walls: no source and no moments, so the wall is the only sum over the blocks
-    function gas_runs(eq::DiscreteTransport{D, W, T}, make_grid, field, backend; dt, n = 20, Ps = 2:4, tol = 100 * eps(T)) where {D, W, T}
+    function gas_runs(eq::TabledTransport{D, W, T}, make_grid, field, backend; dt, n = 20, Ps = 2:4, tol = 100 * eps(T)) where {D, W, T}
         with_backend(backend) do
             whole = steps!(part(eq, 1:HyperCloudCore.num_blocks(eq), make_grid, field), eq, dt, n)
             start = host_state(split_state(eq, 2, make_grid, field))
@@ -315,10 +415,10 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
         end
     end
     tube(T, left, right) = () -> block_pg_1d(40, 2; T, bc = _WallBCs(1 => MirrorBC(left; bounded = false), 2 => MirrorBC(right; bounded = false)))
-    gas(T, eq, masses = (1, 1)) = function (x, b)
+    gas(T, eq::TabledTransport, masses = (1, 1)) = function (x, b)
         nb = HyperCloudCore.num_blocks(eq)
         m = masses[length(masses) * (b - 1) ÷ nb + 1]
-        State{2, T}(ntuple(j -> (v = eq.speeds[2 * (b - 1) + j]; (1 + T(0.2) * x[1]) * exp(-m * sum(abs2, v) / T(2.4))), Val(2)))
+        State{2, T}(ntuple(j -> (v = eq.eq.speeds[2 * (b - 1) + j]; (1 + T(0.2) * x[1]) * exp(-m * sum(abs2, v) / T(2.4))), Val(2)))
     end
     cold, warm = DiffuseTestWall{1}(1.0, (0.0,)), DiffuseTestWall{1}(2.0, (0.0,))
     @testset "Diffuse walls against the whole state ($(nameof(typeof(backend))))" for backend in backends
@@ -357,15 +457,18 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
 
     @testset "Defaults and refusals" begin
         wall, U = WallPoint(Space{1, Float64}(0.0), Space{1, Float64}(1.0), 0.1, Space{1, Float64}(0.0)), State{2, Float64}(1, 2)
-        @test all(name -> Base.isexported(HyperCloudCore, name), (:wall_partial_type, :block_wall_partial, :block_wall_finalize))
+        @test all(name -> Base.isexported(HyperCloudCore, name), (:wall_apply_reads_blocks, :wall_partial_type, :block_wall_partial, :block_wall_finalize))
+        @test wall_apply_reads_blocks(ReflectOp(), eq1)
         @test wall_partial_type(ReflectOp(), eq1) === nothing
         @test_throws "`block_wall_partial` not implemented" _WS.block_wall_partial(ReflectOp(), eq1, U, 1, wall)
         @test_throws "with the wall-point states not implemented" _WS.block_wall_partial(ReflectOp(), eq1, U, 1, wall, U)
         @test_throws "`block_wall_finalize` not implemented" _WS.block_wall_finalize(ReflectOp(), eq1, 1.0, wall)
         for (what, message) in ((:partial, "no `block_wall_partial(op, eq, U, b, wall)`"), (:finalize, "no `block_wall_finalize(op, eq, s::Float64, wall)`"),
-                                (:bits, "must be a bits type"))
+                                (:bits, "must be a bits type"), (:non_type, "must return a bits type or nothing"),
+                                (MissingZero, "requires `zero("), (WrongZero, "must return WrongZero"),
+                                (MissingAdd, "requires `+(MissingAdd"), (WrongAdd, "requires `+(WrongAdd"))
             make_grid = grid1(MirrorBC(HalfWall{what}(); bounded = false))
-            @test_throws message split_state(eq1, 2, make_grid, field1)(0.0, 1e-3)
+            @test_throws message split_state(eq1, 2, make_grid, field1)
             # (a whole state and a split with one part do not ask for the hooks)
             @test isequal(steps!(part(eq1, 1:4, make_grid, field1), eq1, 1e-3, 1), steps!(split_state(eq1, 1, make_grid, field1), 1e-3, 1))
         end

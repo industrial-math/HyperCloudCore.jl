@@ -3,7 +3,7 @@ export BlockState, BlockTimeStepper, BlockOf, num_blocks, block_flux, block_max_
 export AbstractBlockSource, AbstractExplicitBlockSource, AbstractImplicitBlockSource, BlockSourceTerm
 export reduction_type, block_reduce, block_source, block_implicit_solve, block_partial, finalize_reduction
 export block_fluid_velocity, wall_reduction_type, block_wall_reduce, block_wall_apply
-export wall_partial_type, block_wall_partial, block_wall_finalize
+export wall_apply_reads_blocks, wall_partial_type, block_wall_partial, block_wall_finalize
 export finalize_fluid_velocity, finalize_admissible
 export reorder!
 
@@ -240,8 +240,8 @@ block_wall_apply(op, eq, U, b, params, wall, Y, N, nb, g) = error("`block_wall_a
 
 Whether `block_wall_apply` of the kernel form `op` reads its `Y` argument. Default `true`.
 Returning `false` gives the apply hook `nothing` for `Y`. The hook can use its own mirrored block
-through `U`. The reduction still sees all blocks of each ghost it handles. On a
-[`BlockDevices`](@ref) state this lets each part receive the mirrored rows for its own share of ghosts.
+through `U`. On a [`BlockDevices`](@ref) state this lets each part receive the mirrored rows for its
+own share of ghosts, or skip the rows entirely if the operator also implements [`wall_partial_type`](@ref).
 Queried on the host.
 """
 wall_apply_reads_blocks(op, eq) = true
@@ -253,19 +253,21 @@ wall_apply_reads_blocks(op, eq) = true
 
 The reduction of a wall operator ([`block_wall_reduce`](@ref)) written as a sum over the blocks, for a state split over
 devices ([`BlockDevices`](@ref)): the parts then exchange one sum per ghost instead of the mirrored rows of all blocks.
-Optional; an operator opts in with `wall_partial_type`, the type of the sum: a bits type with `+` and `zero`, e.g. an
-`SVector`. The default `nothing` keeps the rows.
+Optional; an operator opts in with `wall_partial_type`, the type of the sum: a bits type `S` with additive identity
+`zero(S)`. Both `zero(S)` and the sum of two values of type `S` must return `S`, e.g. for an `SVector`. The default `nothing` keeps the rows.
 
 `block_wall_partial` is the contribution of block `b` (the global index) of a ghost, from the block's mirrored state `U`
-and, for an operator with [`uses_wall_state`](@ref), its wall-point state `Uw`. It reads no other block.
+and, for an operator with [`uses_wall_state`](@ref), its wall-point state `Uw`. Contributions must be deterministic and additive, with no reads of other blocks.
 `block_wall_finalize` makes the parameters of [`block_wall_apply`](@ref), a value of [`wall_reduction_type`](@ref), from
-the sum `s` over all blocks and the wall point, without the state. HyperCloudCore forms the sum in a fixed order: the
-blocks of a part in block order, then the parts in part order on the host.
+the sum `s` over all blocks and the wall point, without the state. Finalization must be deterministic.
+HyperCloudCore forms the sum in a fixed order, first in block order within each part, then in part order on the host.
+This gives a deterministic reduction for a fixed partition.
 
-The operator must also return `false` from [`wall_apply_reads_blocks`](@ref HyperCloudCore.wall_apply_reads_blocks),
+The operator must also return `false` from [`wall_apply_reads_blocks`](@ref),
 otherwise the rows are gathered anyway and the reduction reads them. `block_wall_reduce` stays required: a whole state and
-a split with one part use it. The finalized sum must agree with it to round-off, which HyperCloudCore cannot check. The
-result of a split run then depends on the number of parts at round-off, and is reproducible for a given partition.
+a split with one part use it. The operator must make both forms compute the same mathematical reduction.
+Changing the partition or using the whole-state hook can regroup the sum. The numerical agreement depends on the
+conditioning of the sum and of the finalization, which can amplify round-off from regrouping.
 
 `op` is the kernel form of the operator (`kernel_tables`). `wall_partial_type` is queried on the host, the other two are
 kernel functions.
@@ -273,14 +275,15 @@ kernel functions.
 wall_partial_type(op, eq) = nothing
 """
 The contribution of block `b` (the global index) to the sum over the blocks of a wall operator's reduction, from the
-block's mirrored state `U` (see [`wall_partial_type`](@ref)). Reads no other block. Runs inside kernels.
+block's mirrored state `U` (see [`wall_partial_type`](@ref)). Contributions must be deterministic and additive.
+Reads no other block. Runs inside kernels.
 """
 block_wall_partial(op, eq, U, b, wall) = error("`block_wall_partial` not implemented for $(typeof(op)) on $(typeof(eq))")
 "The contribution for an operator that takes the wall-point states too (`uses_wall_state`): `Uw` is the block's."
 block_wall_partial(op, eq, U, b, wall, Uw) = error("`block_wall_partial` with the wall-point states not implemented for $(typeof(op)) on $(typeof(eq))")
 """
 The wall parameters (a value of [`wall_reduction_type`](@ref)) from the sum `s` of the contributions of all blocks (see
-[`wall_partial_type`](@ref)), once per ghost and without the state. Runs inside kernels.
+[`wall_partial_type`](@ref)), once per ghost with a donor and without the state. Must be deterministic. Runs inside kernels.
 """
 block_wall_finalize(op, eq, s, wall) = error("`block_wall_finalize` not implemented for $(typeof(op)) on $(typeof(eq))")
 @inline _wall_partial(op, eq, S, q, b, wall, ::Nothing) = block_wall_partial(op, eq, (@inbounds S[q]), b, wall)

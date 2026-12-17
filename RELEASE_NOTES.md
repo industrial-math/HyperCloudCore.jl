@@ -9,8 +9,8 @@ break.
 
 - A kinetic wall operator can give its reduction as a sum over the blocks (`wall_partial_type`, `block_wall_partial`,
   `block_wall_finalize`). On a block state split over devices the parts then exchange one small sum per wall ghost instead
-  of the ghost's whole state, which frees the memory of those rows on every device. Optional: nothing changes for
-  operators without the hooks. With them, split runs change at round-off.
+  of the ghost's whole state when the operator also opts in through the now exported `wall_apply_reads_blocks`.
+  The numerical effect of regrouping the sum depends on the conditioning of the wall reduction.
 
 ## 0.11.1 (2026-12-17)
 

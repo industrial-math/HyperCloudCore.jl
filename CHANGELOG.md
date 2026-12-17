@@ -16,10 +16,11 @@ changelog.
   (`BlockDevices`): `wall_partial_type`, `block_wall_partial` and `block_wall_finalize`. The parts then exchange one sum
   per ghost through the host instead of the mirrored rows of all blocks, and hold no rows. With 16³ velocities in Float64
   a ghost's rows are 2 × 32 kB (the mirrored and the wall-point state), the sum of a fully diffuse wall 48 B. The wall
-  parameters go through the host too, in 2 P transfers instead of P (P − 1) copies between devices. The time per step on
-  devices is not measured yet. HyperCloud's walls do not define the hooks yet and exchange the rows as before.
-  An operator that does not define the hooks, a whole state and a split with one part give the same bits as before. With
-  the hooks, a split run agrees with the whole state to round-off and repeats its bits for the same number of parts.
+  parameters on the sum path pass through the host by default. HyperCloud's walls use the row paths until they
+  implement the hooks. For operators using the sum path, partitioning changes the grouping of the sum and
+  numerical agreement depends on conditioning.
+- Export `wall_apply_reads_blocks`. An operator returns `false` to declare that its apply hook can use its own
+  mirrored block from `U`. The partial-sum path requires this opt-in.
 
 ### Fixed
 

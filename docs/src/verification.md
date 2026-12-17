@@ -392,7 +392,9 @@ The walls from sums over the blocks (`test/unit_block_wall_sums.jl`) were checke
 the Polyester and the KernelAbstractions CPU backends. With an operator whose contributions are integers, every
 association of the sum has the same bits: the sums, the rows and the single stepper agree bit for bit. Diffuse walls of a
 discrete-velocity gas (a fixed temperature, the temperature of the gas, two species, a box with a sliding lid) agree with
-the single stepper within 100 ulp of the largest state after 10 to 20 steps, and the same partition gives the same bits.
+the single stepper with maximum absolute error below `100 * eps(T) * maximum(abs, state)` after 10 to 20 steps,
+where the maximum is over all components of the whole state's reference solution. Repeating the same partition gives
+the same bits in these tests.
 
 Checked against the standard pipeline: the number of launches
 of a step does not depend on the number of blocks, every chunking of the passes with scratch gives the standard run

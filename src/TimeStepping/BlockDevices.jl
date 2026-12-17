@@ -125,12 +125,14 @@ The parts' device work runs concurrently, one task per part, when every part has
 Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task
 that uploaded the parts, or finish the uploads on their issuing tasks first. Each task synchronises its device
 at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. Ghost rows and
-wall parameters are copied between parts, with peer access or staging according to the array backend.
+wall parameters on the row paths are copied between parts, with peer access or staging according to the array
+backend. On the wall sum path, parameters pass through a host buffer by default.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`), and each part moves its own positions and orders. A split state refuses conservative wall
 faces, moving boundary pieces, free bodies and active MOOD diagnostics. Particle adaptivity and reordering are
-single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
-with the single stepper to round-off because the per-part partial sums are grouped differently.
+single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. A partition fixes the
+order of its reductions. Agreement with the single stepper depends on the numerical conditioning of the
+regrouped sums and how they are used.
 
 The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
 buffers have a separate footprint. `checkpoint_state` stores the global block order, and `restore_checkpoint!`
@@ -196,7 +198,18 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         throw(ArgumentError("BlockDevices: a Lagrangian mover in the block pipeline needs the equation's `block_moments` (and `finalize_fluid_velocity`)"))
     # Setup can enqueue initial state and grid uploads on the caller's streams.
     _sync_part_streams(parts)
-    return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
+    devs = BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
+    if length(parts) > 1
+        for bc in values(p1.pg.geometry.bc_map)
+            _is_block_wall(bc, eq) || continue
+            _activate(p1)
+            op = _kop(p1.ts, bc)
+            wall_apply_reads_blocks(op, eq) && continue
+            S = wall_partial_type(op, eq)
+            S === nothing || _check_wall_partial(devs, op, _keq(p1.ts, eq), S, uses_wall_state(bc.op))
+        end
+    end
+    return devs
 end
 # The type of the moments the cross-block admissibility exchanges: `nothing` for an equation without moments or without its
 # own `finalize_admissible` (the default `true` needs no exchange). Host-only.
@@ -542,9 +555,13 @@ const _WALL_PARAMS_HOST = Ref(true)
 function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
     length(parts) == 1 && return _parts_mirror!(_NoExchange(), parts, bc, tag, eq, i, t, N)
     _foreach_part(pt -> _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, _num_local(pt.ts)), parts)
-    shared = !wall_apply_reads_blocks(_kop(first(parts).ts, bc), eq)
-    sum_type = shared ? wall_partial_type(_kop(first(parts).ts, bc), eq) : nothing
-    sum_type === nothing || return _parts_reduce_sums!(devs, parts, bc, tag, eq, i, t, N, sum_type)
+    op = _kop(first(parts).ts, bc)
+    shared = !wall_apply_reads_blocks(op, eq)
+    sum_type = shared ? wall_partial_type(op, eq) : nothing
+    if sum_type !== nothing
+        _check_wall_partial(devs, op, _keq(first(parts).ts, eq), sum_type, uses_wall_state(bc.op))
+        return _parts_reduce_sums!(devs, parts, bc, tag, eq, i, t, N, sum_type)
+    end
     slots = ((1, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch, N)), (2, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch_w, N)))
     if shared
         _gather_share_rows!(devs, tag, N, uses_wall_state(bc.op) ? slots : (slots[1],))
@@ -580,7 +597,6 @@ end
 # parameters to the others through the host. One finalization per ghost: every part applies the same parameters, so the
 # blocks of a ghost stay consistent. No rows are gathered, and the share needs no map (it is a range of the ghost list).
 function _parts_reduce_sums!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int, ::Type{S}) where {S}
-    _check_wall_partial(devs, _kop(first(parts).ts, bc), _keq(first(parts).ts, eq), S, uses_wall_state(bc.op))
     list = _ghost_list!(devs, tag, N)
     ng = length(list)
     getp(pt) = _wall_params!(pt.ts, bc, _first_tag(tag), eq)
@@ -621,10 +637,21 @@ function _wall_sums!(pt::BlockPart, ::Type{S}, ng::Int) where {S}
     ensure_capacity!(g, ng)
     return g
 end
-# An operator that names the type of its sum must have the two hooks: checked on the host, an error inside a kernel can end
-# the process. (`op`, `eq`: the kernel forms the hooks get.)
+# Check on the host before launching kernels, also covering operators later installed in the boundary map.
+function _check_wall_partial(devs::BlockDevices, op, eq, S, wall_state::Bool)
+    throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) must return a bits type or nothing, got $S"))
+end
 function _check_wall_partial(::BlockDevices{D, W, T}, op, eq, ::Type{S}, wall_state::Bool) where {D, W, T, S}
     isbitstype(S) || throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) must be a bits type with `+` and `zero`, got $S"))
+    z = try
+        zero(S)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) requires `zero($S)` returning $S. Got $(sprint(showerror, err))"))
+    end
+    z isa S || throw(ArgumentError("BlockDevices: `zero($S)` must return $S for $(typeof(op)), got $(typeof(z))"))
+    Base.promote_op(+, S, S) === S ||
+        throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) requires `+($S, $S)` returning $S"))
     U, wall = State{W, T}, WallPoint{D, T, D * D}
     args = wall_state ? (U, Int, wall, U) : (U, Int, wall)
     _overrides(block_wall_partial, Tuple{typeof(op), typeof(eq), args...}, NTuple{2 + length(args), Any}) ||
