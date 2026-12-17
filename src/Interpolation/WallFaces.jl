@@ -655,12 +655,23 @@ function _check_wall_scheme(interp)
 end
 # A grid whose conditions close their wall pairs with a scheme whose flux has no wall faces: the walls are the ordinary
 # ghost walls (warned once; checked when the scheme's geometry changes)
+function _has_closing_walls(pg)
+    geom = pg.geometry
+    return hasproperty(geom, :bc_map) && any(closes_wall_pairs, values(geom.bc_map))
+end
+
 _warn_unwrapped_walls(::WallFaces, pg) = nothing
 function _warn_unwrapped_walls(::Any, pg)
-    geom = pg.geometry
-    (hasproperty(geom, :bc_map) && any(closes_wall_pairs, values(geom.bc_map))) &&
+    _has_closing_walls(pg) &&
         @warn "The grid has boundary conditions that close their wall pairs, but the scheme's flux has no wall faces: the " *
               "walls are not conservative. Wrap the flux with `wall_faces(flux, eq, pg)`." maxlog = 1
+    return nothing
+end
+
+function _warn_discarded_wall_faces(scheme, flux, pg)
+    if flux isa WallFaces || (pg isa ParticleGrid && _has_closing_walls(pg))
+        @warn "The $scheme scheme uses ordinary ghost walls. Conservative wall closure requires MUSCL with a wall-face flux." maxlog = 1 _id = Symbol(:discarded_wall_faces_, scheme)
+    end
     return nothing
 end
 

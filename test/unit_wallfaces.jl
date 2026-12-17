@@ -104,6 +104,29 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         @test_throws ArgumentError GeneralRKTimeStepper(eq_f, scheme(8, wb), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))(eq_f, pg, 0.0, dt)
     end
 
+    @testset "Schemes that ignore a wall-face flux warn once" begin
+        conf = Dict{Symbol, Any}(:order => 2)
+        schemes = (:Central, :WENO)
+        context = Dict{Symbol, Any}(:T => Float64, :D => 1, :M => 1, :Flux => RusanovFlux(), :Grid => grid(1, false))
+        @test_logs for name in schemes
+            build_scheme(Val(name), conf, context)
+        end
+        context[:Grid] = grid(1, true)
+        @test_logs (:warn, r"Central scheme uses ordinary ghost walls") (:warn, r"WENO scheme uses ordinary ghost walls") begin
+            for _ in 1:2, name in schemes
+                build_scheme(Val(name), conf, context)
+            end
+        end
+        flux = wall_faces(RusanovFlux(), eq_f, full_grid(true))
+        delete!(context, :Grid)
+        context[:Flux] = flux
+        @test_logs (:warn, r"Central scheme uses ordinary ghost walls") (:warn, r"WENO scheme uses ordinary ghost walls") begin
+            for name in schemes
+                build_scheme(Val(name), conf, context)
+            end
+        end
+    end
+
     @testset "The content of a closed tube: to round-off with the faces and the closure, standard pipeline" begin
         # the mirrored ghosts alone: the walls leak
         pg0 = full_grid(false)

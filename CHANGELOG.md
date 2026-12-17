@@ -12,6 +12,7 @@ changelog.
 
 ### Fixed
 
+- The Central and WENO builders warn once per scheme when conservative walls are requested and the scheme uses ordinary ghost walls.
 - A moving-boundary sweep no longer divides by zero when quadrature misses a newly inserted point's share. It uses the remap's bounded nearest-donor reconstruction at that point; the volume remains zero. Finite donor data give a finite state, but this fallback does not resolve an under-resolved gap.
 
 ### Changed
