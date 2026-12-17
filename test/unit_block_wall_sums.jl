@@ -336,6 +336,20 @@ _WS.wall_partial_type(::HalfWall{MISSING}, eq) where {MISSING} = MISSING === :bi
         end
         gas_runs(box, cavity, gas(Float64, box), backend; dt = 5e-3, n = 10)
     end
+    @testset "Diffuse walls of a moving cloud: the ghost list is made again in every step, the sums stay" begin
+        eq = equation(Float64)
+        function moving_tube()
+            geom = get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = _WallBCs(1 => MirrorBC(cold; bounded = false), 2 => MirrorBC(warm; bounded = false)))
+            return ParticleGrid(geom, (0.05,), ExponentialWeightFunction(1.0, 0.125), 2; mover = PrescribedMover((x, t) -> SVector(0.4 * sinpi(x[1]))))
+        end
+        gas_runs(eq, moving_tube, gas(Float64, eq), PolyesterBackend(); dt = 5e-3, Ps = 3:3)
+        d = split_state(eq, 2, moving_tube, gas(Float64, eq))
+        S = SVector{4, Float64}
+        d(0.0, 5e-3)
+        version, sums = last(first(values(d.ghosts))), first(d.parts).rows[(:sums, S)]
+        d(5e-3, 5e-3)
+        @test last(first(values(d.ghosts))) > version && first(d.parts).rows[(:sums, S)] === sums
+    end
     @testset "Diffuse walls in single precision" begin
         eq = equation(Float32)
         gas_runs(eq, tube(Float32, DiffuseTestWall{1}(1.0f0, (0,)), DiffuseTestWall{1}(NaN32, (0,))), gas(Float32, eq), PolyesterBackend(); dt = 5.0f-3)
