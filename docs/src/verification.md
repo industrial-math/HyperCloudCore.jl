@@ -388,12 +388,13 @@ inflow and outflow, with MOOD u1 and the cross-block admissibility (the same fla
 a Lagrangian mover and with reflecting walls whose operator reads the mirror partner's block from another part,
 all within 1e-12 of the single stepper.
 
-With moving pieces on two and four host parts (`test/bugs_devices_moving.jl`), prescribed pistons moving in and out and
-a bar rotating in a 2-D cavity give the states, positions and volumes of the single block stepper bit for bit, through
-the removals and insertions of the sweeps. With a free piston and a ball falling in the cavity the states agree to
-1e-12 and the positions and the body's centre to 1e-13; a free piston with MOOD, the cross-block admissibility and the
-mean relaxation flags the same particles. The ball falls off the symmetry line of the cavity: on it, changing the initial
-state of the single stepper by one ulp changed the state by 2e-5 within 13 steps (ties of the hard limiter).
+With moving pieces on two and four host parts (`test/bugs_devices_moving.jl`), the prescribed pistons without
+sources and the bar rotating in a 2-D cavity give the states, positions and volumes of the single block stepper
+bit for bit through particle removals and insertions. A prescribed piston with MOOD, cross-block admissibility and
+implicit mean relaxation gives identical positions and volumes, with states agreeing to within 1e-12 on two host
+parts. With a free piston and a ball falling off the cavity's symmetry line the states agree to 1e-12 and the
+positions and the body's centre to 1e-13. A free piston with MOOD, cross-block admissibility and mean relaxation
+flags the same particles.
 
 Checked against the standard pipeline: the number of launches
 of a step does not depend on the number of blocks, every chunking of the passes with scratch gives the standard run

@@ -217,21 +217,28 @@ add up to the whole; no hook of the physics package sees the split:
 - [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
 
 [Moving boundary pieces](@ref "Moving Boundaries") and free bodies run on every part in lockstep, because every part holds
-the whole cloud. Each part places the ghosts at the stage times, searches its neighbours and, after the step, sweeps its
-own cloud and remaps its own blocks. What a sweep removes and inserts depends on the positions, volumes, flags, neighbour
-lists and the poses of the pieces, not on the states, so the parts take the same decisions as long as their clouds are
-the same. After every sweep the step compares the particle counts and a checksum of the positions, volumes, tags and
-flags of the parts, and stops with an `ErrorException` that names the first difference. A body is advanced once per
-step from the summed load; the parts of a `device_grid` share it, and copied host grids advance their copies alike.
-The parts' grids must have the same moving pieces and free bodies.
+the whole cloud. Each part places its ghosts at the stage times, searches its neighbours and sweeps its own
+cloud. The sweep decides which particles to remove or insert from the geometry, then remaps the part's blocks.
+After each sweep, including each sub-interval of a delayed start, the step compares particle and ghost counts
+and a checksum of the ordered positions, volumes, tags, boundary flags, wall distances, normals and curvatures.
+The tags and flags also identify the ghost rows. The comparison covers these fields at sweep boundaries.
+A mismatch raises an `ErrorException` with the first differing count or field.
+Each distinct body is advanced once per step from the load summed in part order. Parts may share an entire
+geometry, as with `device_grid`, or hold independent copies. A body shared by distinct geometries is rejected
+during construction. Parts must have matching shapes, motion parameters, free-body settings and stage neighbour
+search settings. Reuse the same
+deterministic callable for prescribed motion, or use callables of the same type that compare equal with `isequal`
+(for example, `translating` with identical velocities).
 
 The sweep is host work that is not divided: each part sweeps in turn, a device part on a host copy of its whole grid, and
 downloads and uploads its blocks when particles come or go. The parts' share of a step therefore grows with their number.
 The load on a body adds one download of `K N` numbers per part and step (`K` = 3, 6, 10 stress moments of the kinetic
-equations in 1-D, 2-D, 3-D).
+equations in 1-D, 2-D, 3-D). The split exchange needs a device buffer of `K N` numbers per part plus host
+receive buffers and an accumulator. The per-stepper memory estimate excludes this exchange workspace.
 
-The admissible split grid movers are static, prescribed and Lagrangian, including scaled Lagrangian for an equation
-with moments and a fluid-velocity finalizer. Split stepping refuses conservative wall faces and active MOOD
+For domains without moving pieces, the admissible split grid movers are static, prescribed and Lagrangian,
+including scaled Lagrangian for an equation with moments and a fluid-velocity finalizer. Every part must use
+the same mover type and parameters. Split stepping refuses conservative wall faces and active MOOD
 diagnostics, and a grid mover together with moving pieces, as on one device. The particle adaptivity and reordering events are available on the single
 stepper only. The block pipeline refuses the whole-state MOOD criteria `MOODsmin`, `MOODsprod`, `ShockOnly`,
 `OnComponents` and `MOODNAD(; primitive = true)`, including when wrapped in `BeforeImplicit`. The two pipelines

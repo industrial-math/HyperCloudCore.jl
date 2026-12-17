@@ -8,8 +8,9 @@ break.
 ## Unreleased
 
 - Moving boundary pieces and free bodies now run on a block state split over devices (`BlockDevices`). Every part sweeps
-  its own copy of the cloud on the host, so the sweep's share of a step grows with the number of devices. The step
-  stops with an error if the parts' clouds ever differ. Conservative wall faces stay refused there.
+  its own copy of the cloud on the host. The step compares particle counts and checksums of the particle and wall
+  geometry after each sweep. Use matching shapes and motions across the parts. Conservative wall faces remain
+  unavailable on a split state.
 
 ## 0.11.1 (2026-12-17)
 
