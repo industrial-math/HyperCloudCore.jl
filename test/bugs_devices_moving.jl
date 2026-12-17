@@ -96,6 +96,18 @@ function _mv_check_body(devs, ref; tol = 1e-13)
     end
 end
 
+# A smooth displacement that vanishes before and after the sixth sub-interval of the delayed start.
+function _mv_transient(amplitude)
+    function motion(t)
+        z = (t - 6/128) * 128
+        bump = max(0.0, 1 - z*z)
+        m = RigidMotion(1)
+        return RigidMotion(SVector(-0.5t + amplitude * bump^2), m.R,
+                           SVector(-0.5 - 4*128*amplitude*z*bump), m.Ω)
+    end
+    return Moving(_mv_face(), motion)
+end
+
 @testset "Moving pieces and free bodies on a split state" begin
     eq = DiscreteTransport(Val(2), _MV_SYM)                                     # 4 blocks
 
@@ -130,6 +142,11 @@ end
         @test _mv_state_diff(devs, r.s) <= 1e-12
         _mv_check_body(devs, _mv_history(r.s.pg))
         @test r.flagged > 0 && r.flags_equal
+        prescribed() = _mv_grid(_mv_geometry(_mv_piston(-0.5)(), _GuardedReflect()))
+        r = _mv_compare(g, prescribed, stepper, _mv_ic, _mv_steps(0.2, _MV_DT); ranges = ([1:2, 3:4],))
+        @test r.parts_equal && r.set_equal && r.cloud_diff == 0
+        @test _mv_state_diff(only(r.splits), r.s) <= 1e-12
+
     end
 
     @testset "2-D: a rotating bar and a falling ball in a cavity" begin
@@ -145,8 +162,7 @@ end
         stepper(eq; kw...) = BlockTimeStepper(eq, MUSCL(Float64, 2, 2, 2, BarthJespersenLimiter(:hard), RusanovFlux()), RK2_SSP_Tableau(Float64); kw...)
         ic(x, b) = State{2, Float64}(1 + 0.2 * exp(-20 * sum(abs2, x - SVector(0.7, 0.3))) * b, 1.0 + 0.05b)
         bar()  = Moving(Tagged(Cuboid((0.3, 0.45), (0.7, 0.55)), 5), rotating(3.0; center = (0.5, 0.5)))
-        # (off the cavity's symmetry line: on it the hard limiter has ties, and one ulp in the initial state of the single
-        # stepper alone changed its state by 2e-5 within 13 steps)
+        # Place the ball off the symmetry line of the cavity.
         ball() = free_body(Tagged(Ball((0.513, 0.6), 0.15), 5); density = 2.0, gravity = (0.0, -5.0))
         r = _mv_compare(eq2, grid(bar, WallSumOp()), stepper, ic, _mv_steps(0.15, 0.3h))
         @test r.removed > 0 && r.inserted > 0
@@ -216,10 +232,15 @@ end
         # stopped before the step touches the state, the message names the part, the array and the particle
         @test_throws ["clouds differ after the sync", "volumes of parts 1 and 3", "particle $k of"] devs(steps[4]...)
         @test host_state(devs) == before
-        # pieces that move differently: found after the first sweep
-        pistons = [_mv_tube(_mv_piston(v)) for v in (-0.5, 0.5)]
-        devs = _mv_split(eq, () -> popfirst!(pistons)(), _mv_stepper, _mv_ic, [1:2, 3:4])
-        @test_throws ["clouds differ after the sweep", "positions of parts 1 and 2"] devs(0.0, _MV_DT)
+        # Wall geometry is used by the boundary fits even when the particle positions agree.
+        for (field, perturb) in ((:wall_distances, x -> x / 4), (:normals, -), (:wall_curvatures, x -> x .+ 1))
+            devs = _mv_split(eq, _mv_tube(_mv_piston(-0.5)), _mv_stepper, _mv_ic, [1:2, 3:4])
+            pg = devs.parts[2].pg
+            k = findfirst(i -> pg.core.tags[i] == 2, 1:pg.meta.N)
+            a = getproperty(pg.core, field)
+            a[k] = perturb(a[k])
+            @test_throws ["clouds differ after the sync", "$field of parts 1 and 2", "particle $k of"] devs(0.0, _MV_DT)
+        end
         # another number of particles
         devs = _mv_split(eq, _mv_tube(_mv_piston(-0.5)), _mv_stepper, _mv_ic, [1:2, 3:4])
         devs.parts[2].pg.meta.N -= 1
@@ -232,14 +253,78 @@ end
         mixed(pieces) = (grids = [_mv_tube(p) for p in pieces]; _mv_split(eq, () -> popfirst!(grids)(), _mv_stepper, _mv_ic, [1:2, 3:4]))
         @test_throws ArgumentError mixed((_mv_piston(-0.5), _mv_face))          # (a static wall there: another cloud)
         @test_throws "the same moving pieces and free bodies" mixed((_mv_piston(-0.5), _mv_free))
+        @test_throws "same prescribed motion and parameters" mixed((_mv_piston(-0.5), _mv_piston(0.5)))
+        @test_throws "same rigid-body `mass`" mixed((_mv_free, () -> _mv_free(mass = 21.0)))
+        @test_throws "same rigid-body `V0`" mixed((_mv_free, () -> _mv_free(velocity = (0.25,))))
+        free(; kw...) = free_body(_mv_face(); mass = 20.0, center = (1.0,), kw...)
+        @test_throws "same rigid-body `translate`" mixed((_mv_free, () -> free(translate = false)))
+        @test_throws "same rigid-body `clearance`" mixed((_mv_free, () -> free(clearance = 0.1)))
+        @test_throws "same rigid-body `rotate`" mixed((_mv_free, () -> free(rotate = false)))
+        b = _mv_free()
+        @test_throws "shares a rigid body already owned" _mv_split(eq, () -> _mv_grid(_mv_geometry(b)), _mv_stepper, _mv_ic, [1:2, 3:4])
+        function accelerated()
+            piece = _mv_free()
+            piece.motion.acc[1] = SVector(1.0)
+            return piece
+        end
+        @test_throws "same rigid-body `acc`" mixed((_mv_free, accelerated))
+
+        full_search = [false, true]
+        configured(eq; kw...) = _mv_stepper(eq; full_search_per_stage = popfirst!(full_search), kw...)
+        @test_throws "same `full_search_per_stage`" _mv_split(eq, _mv_tube(_mv_free), configured, _mv_ic, [1:2, 3:4])
         diagnosed(eq; kw...) = BlockTimeStepper(eq, _mv_scheme(), MOOD(EPD1(), MOODu1(1e-3); diagnostics = true), (), RK2_SSP_Tableau(Float64); kw...)
         @test_throws "the MOOD diagnostics are not available" _mv_split(eq, _mv_tube(_mv_free), diagnosed, _mv_ic, [1:2, 3:4])
         # a grid mover with moving pieces is refused as on one device, before anything changes
         moved() = ParticleGrid(_mv_geometry(_mv_piston(-0.5)()), (_MV_H,), ExponentialWeightFunction(1.0, 2.5_MV_H), 2; mover = LagrangianMover())
-        devs = _mv_split(eq, moved, _mv_stepper, _mv_ic, [1:2, 3:4])
-        before = host_state(devs)
-        @test_throws "static interior cloud" devs(0.0, _MV_DT)
-        @test host_state(devs) == before
+        @test_throws "static interior cloud (NoGridMover)" _mv_split(eq, moved, _mv_stepper, _mv_ic, [1:2, 3:4])
+
+        movers = (ScaledLagrangianMover(0.5), ScaledLagrangianMover(0.75))
+        function static_grid(mover)
+            pg = block_pg_1d(40, 2)
+            return ParticleGrid(pg.geometry, Tuple(pg.meta.dx), pg.neighbor.weight_func, 2; mover)
+        end
+        grids = [static_grid(m) for m in movers]
+        @test_throws "same grid mover and parameters" _mv_split(eq, () -> popfirst!(grids), _mv_stepper, _mv_ic, [1:2, 3:4])
+    end
+
+    @testset "Each delayed-start sweep is checked" begin
+        # Inject a different part after construction to exercise the runtime guard independently of preflight.
+        make(a) = _mv_split(eq, _mv_tube(() -> _mv_transient(a)), _mv_stepper, _mv_ic, [1:2, 3:4])
+        devs = make(0.0)
+        ref = _mv_single(eq, _mv_tube(() -> _mv_transient(0.0)), _mv_stepper, _mv_ic)
+        ref.ts(eq, ref.pg, ref.bs, 0.25, _MV_DT)
+        devs(0.25, _MV_DT)
+        @test _mv_state_diff(devs, ref) == 0
+        devs = make(0.0)
+        devs.parts[2] = make(2.0^-15).parts[2]
+        @test all(pt -> HyperCloudCore._sync_substeps(pt.pg, 0.0, 0.25) == 32, devs.parts)
+        @test_throws ["clouds differ after the sync", "at t = 0.046875", "positions of parts 1 and 2"] devs(0.25, _MV_DT)
+        @test all(pt -> pt.pg.meta.sweep_time == 6/128 && pt.bs.N[] == pt.pg.meta.N, devs.parts)
+    end
+
+    @testset "Remapped blocks are reused with a fresh host grid" begin
+        pg = _mv_tube(_mv_piston(-0.5))()
+        copied = deepcopy(pg)
+        block = copy(parent(pg.rhos))
+        make_calls = Ref(0)
+        states = HyperCloudCore._LazyStates(() -> (make_calls[] += 1; [block]))
+        @test HyperCloudCore._states_now(states, pg)[1] === pg.rhos
+        arrays = HyperCloudCore._states_now(states, copied)
+        @test arrays[1] === copied.rhos && arrays[2] === block && make_calls[] == 1
+    end
+
+    @testset "Partial stress moments are summed in part order" begin
+        devs = _mv_split(eq, _mv_tube(_mv_free), _mv_stepper, _mv_ic, [1:1, 2:2, 3:3, 4:4])
+        pg = first(devs.parts).pg
+        # In Float64, ((2^54 + 1) - 2^54) + 2 = 2. In reverse order the sum is 4.
+        partials = (2.0^54, 1.0, -2.0^54, 2.0)
+        moments!(out, pt, _) = fill!(parent(out), SVector(0.0, 0.0, partials[first(pt.bs.blocks)]))
+        N, c = pg.meta.N, pg.core
+        expected, _ = body_load(eq, pg, only(pg.geometry.pieces), fill(SVector(0.0, 0.0, 2.0), N),
+                                c.positions, c.is_boundary, 0.0)
+        @test !iszero(expected)
+        HyperCloudCore._advance_bodies_from_load!(devs, devs.parts, eq, 0.0, _MV_DT, moments!)
+        @test [only(_mv_history(pt.pg).force) for pt in devs.parts] == fill(expected, 4)
     end
 
     @testset "Checkpoints: the same split bit for bit, other splits and a single state to round-off" begin
