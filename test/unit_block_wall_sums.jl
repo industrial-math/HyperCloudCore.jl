@@ -49,13 +49,19 @@ _WS.wall_partial_type(::DiffuseTestWall{S, D, T}, ::TabledTransport) where {S, D
 @inline _mass(::Type{T}, s::Int) where {T} = T(1 << (2 * (s - 1)))
 @inline _maxwellian(m, θ, c², shift) = exp(-m * (c² - shift) / (2θ))
 # (per species: the incident flux, the density, the momentum, twice the energy; the last three only for the gas temperature)
-@inline function _species_entry(op::DiffuseTestWall{S, D, T}, f, v, wall) where {S, D, T}
+@inline function _species_entry(op::DiffuseTestWall{S, D, T}, f, v, wall, gas_temperature = isnan(op.theta)) where {S, D, T}
     c = sum((v - wall.velocity - op.velocity) .* wall.normal)
     flux = c > zero(T) ? c * f : zero(T)
-    return isnan(op.theta) ? SVector{D + 3, T}(flux, f, (f * v)..., f * sum(abs2, v)) : SVector{D + 3, T}(flux, ntuple(@inline(_ -> zero(T)), Val(D + 2))...)
+    return gas_temperature ? SVector{D + 3, T}(flux, f, (f * v)..., f * sum(abs2, v)) : SVector{D + 3, T}(flux, ntuple(@inline(_ -> zero(T)), Val(D + 2))...)
 end
 @inline function _WS.block_wall_partial(op::DiffuseTestWall{S, D, T}, eq::TabledTransport{D, W, T}, U::State, b::Int, wall, Uw::State) where {S, D, W, T}
-    m = sum(ntuple(@inline(j -> _species_entry(op, Uw[j], _tspeed(eq, (b - 1) * W + j), wall)), Val(W)))
+    off = (b - 1) * W
+    # Choose the moment set once per block so each velocity contribution can inline it.
+    m = if isnan(op.theta)
+        sum(ntuple(@inline(j -> _species_entry(op, Uw[j], _tspeed(eq, off + j), wall, true)), Val(W)))
+    else
+        sum(ntuple(@inline(j -> _species_entry(op, Uw[j], _tspeed(eq, off + j), wall, false)), Val(W)))
+    end
     s = _species(op, eq, b)
     return SVector{S * (D + 3), T}(ntuple(@inline(i -> (i - 1) ÷ (D + 3) + 1 == s ? m[(i - 1) % (D + 3) + 1] : zero(T)), Val(S * (D + 3))))
 end
