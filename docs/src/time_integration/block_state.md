@@ -212,11 +212,27 @@ add up to the whole; no hook of the physics package sees the split:
   An application that reads `Y` receives the gathered rows of all ghosts. An operator that returns `false` from
   `wall_apply_reads_blocks` receives `nothing` as `Y` and uses `U` for its mirrored value. Each part in that path
   receives the rows of all blocks for its share only. This includes the wall-point rows when the operator uses them;
+- the stress moments of the fluid at a free body ([`block_stress_moments`](@ref)), summed on the host, where the body is
+  advanced;
 - [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
 
+[Moving boundary pieces](@ref "Moving Boundaries") and free bodies run on every part in lockstep, because every part holds
+the whole cloud. Each part places the ghosts at the stage times, searches its neighbours and, after the step, sweeps its
+own cloud and remaps its own blocks. What a sweep removes and inserts depends on the positions, volumes, flags, neighbour
+lists and the poses of the pieces, not on the states, so the parts take the same decisions as long as their clouds are
+the same. After every sweep the step compares the particle counts and a checksum of the positions, volumes, tags and
+flags of the parts, and stops with an `ErrorException` that names the first difference. A body is advanced once per
+step from the summed load; the parts of a `device_grid` share it, and copied host grids advance their copies alike.
+The parts' grids must have the same moving pieces and free bodies.
+
+The sweep is host work that is not divided: each part sweeps in turn, a device part on a host copy of its whole grid, and
+downloads and uploads its blocks when particles come or go. The parts' share of a step therefore grows with their number.
+The load on a body adds one download of `K N` numbers per part and step (`K` = 3, 6, 10 stress moments of the kinetic
+equations in 1-D, 2-D, 3-D).
+
 The admissible split grid movers are static, prescribed and Lagrangian, including scaled Lagrangian for an equation
-with moments and a fluid-velocity finalizer. Split stepping refuses conservative wall faces, moving boundary pieces,
-free bodies and active MOOD diagnostics. The particle adaptivity and reordering events are available on the single
+with moments and a fluid-velocity finalizer. Split stepping refuses conservative wall faces and active MOOD
+diagnostics, and a grid mover together with moving pieces, as on one device. The particle adaptivity and reordering events are available on the single
 stepper only. The block pipeline refuses the whole-state MOOD criteria `MOODsmin`, `MOODsprod`, `ShockOnly`,
 `OnComponents` and `MOODNAD(; primitive = true)`, including when wrapped in `BeforeImplicit`. The two pipelines
 agree to round-off because the per-part partial sums are grouped differently.
@@ -229,7 +245,7 @@ ghosts, the additional row payload per input to the reduction is `L*g + nb*h` st
 `nb*g` states on the full-row path. The row lists, maps and reduction exchange arrays are additional.
 
 [`checkpoint_state`](@ref) stores the full block order and [`restore_checkpoint!`](@ref) can redistribute it over
-a different number of parts. In HyperCloud the automatic checkpoint filename depends on the run parameters,
+a different number of parts. The record of a free body is restored on every part. In HyperCloud the automatic checkpoint filename depends on the run parameters,
 including `:PDE_devices`.
 
 Scope of this version: host and single-device storage, and a split state over devices of one process. How the block pipeline was checked against the standard one (bit for bit or to round-off, with sources, MOOD, movers and walls, split over parts) is listed on the [Verification](@ref "Block pipeline against the standard pipeline") page.

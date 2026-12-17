@@ -10,6 +10,16 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- Moving boundary pieces and free bodies on a block state split over devices (`BlockDevices`), which refused them. Every
+  part sweeps its own copy of the cloud in lockstep. After every sweep the step compares the parts' clouds and throws an
+  `ErrorException` if they differ. The load on a free body is the sum of the parts' partial stress moments. On two and
+  four host parts, prescribed pieces reproduce the single block stepper bit for bit and free bodies to round-off.
+  Checkpoints restore into another number of parts. The sweep is host work that every part repeats, so it does not
+  scale with the number of devices; runs on real devices are not yet measured. Conservative wall faces stay refused on a
+  split state.
+
 ### Fixed
 
 - A moving-boundary sweep no longer divides by zero when quadrature misses a newly inserted point's share. It uses the remap's bounded nearest-donor reconstruction at that point; the volume remains zero. Finite donor data give a finite state, but this fallback does not resolve an under-resolved gap.

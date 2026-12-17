@@ -5,6 +5,12 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
+## Unreleased
+
+- Moving boundary pieces and free bodies now run on a block state split over devices (`BlockDevices`). Every part sweeps
+  its own copy of the cloud on the host, so the sweep's share of a step grows with the number of devices. The step
+  stops with an error if the parts' clouds ever differ. Conservative wall faces stay refused there.
+
 ## 0.11.1 (2026-12-17)
 
 - Moving-boundary sweeps reconstruct the state of a newly inserted point with zero quadrature volume instead of dividing by zero. Under-resolved gaps still require care.
