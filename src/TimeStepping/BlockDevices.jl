@@ -127,11 +127,12 @@ wall parameters are copied between parts, with peer access or staging according 
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`), and each part moves its own positions and orders. Moving boundary pieces and free bodies run
 on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks (the sweeps are host
-work, one part after the other), and after every sweep the step compares the parts' clouds and throws an
-`ErrorException` if they differ. The load on a free body is the sum of the parts' partial stress moments
-([`block_stress_moments`](@ref)), formed on the host. The parts' grids must have the same pieces. A split state refuses
-conservative wall faces, on static and moving walls, and active MOOD diagnostics. Particle adaptivity and reordering are
-single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
+work, one part after the other). The step checks particle counts and checksums of the ordered geometry after each
+sweep, including each synchronisation sub-interval. The load on a free body is the sum of the parts' partial stress
+moments ([`block_stress_moments`](@ref)), formed on the host in part order. The parts' grids must have matching pieces
+and motions, and moving pieces require a static interior (`NoGridMover`). Share the entire geometry across parts or
+give each geometry independent copies of its free bodies. A split state refuses conservative wall faces, on static
+and moving walls, and active MOOD diagnostics. Particle adaptivity and reordering are single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
 with the single stepper to round-off because the per-part partial sums are grouped differently.
 
 The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
@@ -167,7 +168,7 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     N = first(parts).pg.meta.N
     all(pt -> pt.pg.meta.N == N && pt.bs.N[] == N, parts) || throw(ArgumentError("BlockDevices: the parts' grids and states must hold the same particles"))
     p1 = first(parts)
-    for pt in parts
+    for (k, pt) in enumerate(parts)
         _check_block_mover(pt.pg.mover)
         pt.ts.pde === eq || pt.ts.pde == eq || throw(ArgumentError("BlockDevices: every part's stepper must be built for the equation"))
         (pt.ts.stages.num_stages == p1.ts.stages.num_stages && pt.ts.stages.tableau == p1.ts.stages.tableau &&
@@ -180,10 +181,10 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
          _checks_substeps(pt.ts.stages) == _checks_substeps(p1.ts.stages)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the MOOD settings (criterion, strategy, `mood_substeps`)"))
         _validate_split_options(pt.ts.stages.mood; wall_faces = _scheme_flux(pt.ts.stages.divergence_interpolator) isa WallFaces)
-        # (the step asks the first part whether to sweep and whether to advance bodies)
-        _piece_kinds(pt.pg) == _piece_kinds(p1.pg) ||
-            throw(ArgumentError("BlockDevices: the parts' grids must have the same moving pieces and free bodies (copies of one cloud)"))
+        typeof(pt.pg.mover) === typeof(p1.pg.mover) && isequal(pt.pg.mover, p1.pg.mover) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same grid mover and parameters as part 1"))
     end
+    _check_split_boundaries(parts)
     # every part owns its cloud and its sources' parameters: on a shared grid every part's drop pass lowered the orders
     # once more (MOOD silently wrong), shared parameter arrays race between the concurrent parts
     for k in 2:length(parts), j in 1:(k - 1)
@@ -199,8 +200,67 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     _sync_part_streams(parts)
     return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
 end
-# Per moving piece of a grid, whether it is a free body
-_piece_kinds(pg::ParticleGrid) = [pc.motion isa RigidBody for pc in pg.geometry.pieces]
+# Compare the CSG structure as well as the ordered pieces: an identical piece can bound the fluid on
+# either side, and the rest of the domain controls contact, clearance and which particles a sweep uncovers.
+_same_split_shape(a, b) = isequal(a, b)
+_same_split_shape(::Moving, ::Moving) = true   # the pieces are compared separately, with part and piece diagnostics
+function _same_split_shape(a::S, b::S) where {S <: Union{UnionShape, IntersectionShape}}
+    return all(((x, y),) -> _same_split_shape(x, y), zip(a.shapes, b.shapes))
+end
+_same_split_shape(a::ComplementShape, b::ComplementShape) = _same_split_shape(a.shape, b.shape)
+_same_split_shape(a::Tagged, b::Tagged) = isequal(a.tag, b.tag) && _same_split_shape(a.shape, b.shape)
+_same_split_shape(a::Translated, b::Translated) = isequal(a.offset, b.offset) && _same_split_shape(a.shape, b.shape)
+_same_split_shape(a::Rotated, b::Rotated) = isequal((a.R, a.center), (b.R, b.center)) && _same_split_shape(a.shape, b.shape)
+
+function _check_split_boundaries(parts)
+    ref = first(parts).pg
+    refstages = first(parts).ts.stages
+    any(pt -> has_moving_pieces(pt.pg.geometry), parts) || return nothing
+    ref.mover isa NoGridMover ||
+        throw(ArgumentError("BlockDevices: moving pieces need a static interior cloud (NoGridMover)"))
+    geometries = Base.IdSet{Any}()
+    owners = IdDict{RigidBody, Int}()
+    for (k, pt) in enumerate(parts)
+        pg, geo = pt.pg, pt.pg.geometry
+        pcs, refpcs = geo.pieces, ref.geometry.pieces
+        length(pcs) == length(refpcs) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same moving pieces and free bodies as part 1"))
+        for (i, (a, b)) in enumerate(zip(refpcs, pcs))
+            prefix = "BlockDevices: moving piece $i of part $k"
+            typeof(a.motion) === typeof(b.motion) ||
+                throw(ArgumentError("$prefix needs the same motion type as part 1 (the same moving pieces and free bodies)"))
+            isequal(a.shape, b.shape) ||
+                throw(ArgumentError("$prefix needs the same shape as part 1"))
+            if b.motion isa RigidBody
+                if !(geo in geometries)
+                    owner = get(owners, b.motion, 0)
+                    owner == 0 || throw(ArgumentError("$prefix shares a rigid body already owned by a piece of part $owner. " *
+                                                     "Share the entire geometry across parts or copy the body for each geometry."))
+                    owners[b.motion] = k
+                end
+                for field in (:mass, :inertia, :com, :translate, :rotate, :gravity, :contact, :clearance,
+                              :fit_degree, :V0, :W0, :times, :X, :R, :angle, :V, :Vc, :W, :acc, :wdot)
+                    isequal(getfield(a.motion, field), getfield(b.motion, field)) ||
+                        throw(ArgumentError("$prefix needs the same rigid-body `$field` as part 1"))
+                end
+            else
+                isequal(a.motion, b.motion) ||
+                    throw(ArgumentError("$prefix needs the same prescribed motion and parameters as part 1"))
+            end
+        end
+        (_same_split_shape(ref.geometry.shape, geo.shape) && isequal(ref.domain, pg.domain) &&
+         isequal(ref.geometry.piece_of_tag, geo.piece_of_tag)) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same moving domain and boundary tags as part 1"))
+        isequal((ref.meta.dx, ref.meta.R, ref.neighbor.weight_func), (pg.meta.dx, pg.meta.R, pg.neighbor.weight_func)) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same grid spacing and weight function as part 1"))
+        scheme_order(pt.ts.stages.divergence_interpolator) == scheme_order(refstages.divergence_interpolator) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same sweep reconstruction order as part 1"))
+        pt.ts.stages.full_search_per_stage == refstages.full_search_per_stage ||
+            throw(ArgumentError("BlockDevices: part $k needs the same `full_search_per_stage` setting as part 1"))
+        push!(geometries, geo)
+    end
+    return nothing
+end
 # The type of the moments the cross-block admissibility exchanges: `nothing` for an equation without moments or without its
 # own `finalize_admissible` (the default `true` needs no exchange). Host-only.
 function _admissible_moments_type(eq)
@@ -399,12 +459,40 @@ function _step_moving_parts!(devs::BlockDevices{D, W, T}, time, dt::T, bodies::B
             throw(ArgumentError("BlockDevices: the state of the blocks $(pt.bs.blocks) was set for $(pt.bs.N[]) particles, the part's grid has $(pt.pg.meta.N)"))
     end
     max_order = scheme_order(first(parts).ts.stages.divergence_interpolator)
-    _parts_sweep!(devs, "sync of the moving pieces", time) do pt
-        _with_block_vectors(v -> _sync_boundaries!(pt.pg, T(time), max_order; states = v), pt.bs, pt.pg)
-    end
+    _sync_split_boundaries!(devs, T(time), max_order)
     _step_parts!(devs, parts, devs.pde, time, dt, bodies ? _part_stress_moments! : nothing)
     _parts_sweep!(devs, "sweep of the moving pieces", time + dt) do pt
         _with_block_vectors(v -> sweep_boundaries!(pt.pg, time, time + dt, max_order; states = v), pt.bs, pt.pg)
+    end
+    return nothing
+end
+
+# Catch a disagreement while it exists, even if a later sub-interval would produce the same cloud again.
+function _sync_split_boundaries!(devs::BlockDevices, t::T, max_order) where {T}
+    ref = first(devs.parts).pg
+    t0, tsweep = ref.meta.boundary_time, ref.meta.sweep_time
+    n = _boundary_sync_steps(ref, t)
+    for k in 2:length(devs.parts)
+        pg = devs.parts[k].pg
+        (pg.meta.boundary_time == t0 && pg.meta.sweep_time == tsweep && _boundary_sync_steps(pg, t) == n) ||
+            throw(ErrorException("BlockDevices: part $k disagrees with part 1 on the boundary synchronisation interval " *
+                                 "at t = $t. Start with copies of one cloud at the same time."))
+    end
+    n == 0 && return _check_same_cloud(devs, "sync of the moving pieces", t)
+    # Keep a part's remapped blocks on the host for the whole sync, with one download and upload if needed.
+    states = map(pt -> _LazyStates(() -> _block_vectors(pt.bs)), devs.parts)
+    try
+        for k in 1:n
+            tk = _boundary_sync_time(t0, t, k, n)
+            for (pt, st) in zip(devs.parts, states)
+                _on_part(p -> _sync_boundary_interval!(p.pg, tk, max_order, st), pt)
+            end
+            _check_same_cloud(devs, "sync of the moving pieces", tk)
+        end
+    finally
+        for (pt, st) in zip(devs.parts, states)
+            _on_part(p -> _finish_block_vectors!(p.bs, p.pg, st), pt)
+        end
     end
     return nothing
 end
@@ -417,20 +505,22 @@ function _parts_sweep!(f::F, devs::BlockDevices, what::String, t) where {F}
     return nothing
 end
 
-# The guard of the lockstep: per part the counts and a checksum of the bits of every particle's position, volume, tag and
-# flag. The particles' hashes hold their index and are added with wrap-around, so the sum does not depend on the order
-# of a device's reduction. One kernel (into the grid's integer scratch, which no pass reads across a sweep) and one
-# reduction per part.
+# The guard of the lockstep: per part the counts and a checksum of the bits of every particle's position, volume, wall
+# geometry, tag and flag. The hash includes the particle index. Summing with wrap-around removes any dependence on the
+# device's reduction order. One kernel writes to the grid's integer scratch and one reduction runs per part.
 @inline function _mix64(h::UInt64)
     h = (h ⊻ (h >> 30)) * 0xbf58476d1ce4e5b9
     h = (h ⊻ (h >> 27)) * 0x94d049bb133111eb
     return h ⊻ (h >> 31)
 end
 @inline _hash_float(h::UInt64, x::AbstractFloat) = _mix64(h ⊻ UInt64(reinterpret(Unsigned, x)))
-@inline function _cloud_hash_body!(p, out, X, V, tags, is_boundary)
+@inline function _cloud_hash_body!(p, out, X, V, tags, is_boundary, normals, wall_distances, wall_curvatures)
     @inbounds begin
         h = foldl(_hash_float, Tuple(X[p]); init = _mix64(p % UInt64))
         h = _hash_float(h, V[p])
+        h = _hash_float(h, wall_distances[p])
+        h = foldl(_hash_float, Tuple(normals[p]); init = h)
+        h = foldl(_hash_float, Tuple(wall_curvatures[p]); init = h)
         h = _mix64(h ⊻ ((tags[p] % UInt64) << 1) ⊻ (is_boundary[p] % UInt64))
         out[p] = h % Int
     end
@@ -441,7 +531,8 @@ function _cloud_checksum(pg::ParticleGrid)
     N == 0 && return 0
     buf = pg.shared.int_buffer
     ensure_capacity!(buf, N)
-    foreach_particle(_cloud_hash_body!, get_backend(), N, (buf, c.positions, c.volumes, c.tags, c.is_boundary))
+    foreach_particle(_cloud_hash_body!, get_backend(), N, (buf, c.positions, c.volumes, c.tags, c.is_boundary,
+                                                           c.normals, c.wall_distances, c.wall_curvatures))
     return sum(view(parent(buf), 1:N))
 end
 function _check_same_cloud(devs::BlockDevices, what::String, t)
@@ -459,7 +550,7 @@ function _cloud_difference(p1::BlockPart, pk::BlockPart, k::Int)
     m1, mk = p1.pg.meta, pk.pg.meta
     (m1.N, m1.N_ghost) == (mk.N, mk.N_ghost) ||
         return "part 1 holds $(m1.N) particles ($(m1.N_ghost) ghosts), part $k $(mk.N) ($(mk.N_ghost) ghosts)"
-    for name in (:is_boundary, :tags, :positions, :volumes)
+    for name in (:is_boundary, :tags, :positions, :volumes, :wall_distances, :normals, :wall_curvatures)
         a, b = map(pt -> _on_part(p -> Array(view(getproperty(p.pg.core, name), 1:m1.N)), pt), (p1, pk))
         i = findfirst(i -> a[i] !== b[i], 1:m1.N)
         i === nothing || return "the $name of parts 1 and $k first differ at particle $i of $(m1.N) ($(a[i]) and $(b[i]))"

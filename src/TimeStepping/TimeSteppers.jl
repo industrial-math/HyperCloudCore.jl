@@ -509,18 +509,25 @@ function _sync_boundaries!(pg::ParticleGrid{D, M, T}, t::T, max_order::Int; stat
     pg.mover isa NoGridMover ||
         throw(ArgumentError("moving pieces need a static interior cloud (NoGridMover), got $(nameof(typeof(pg.mover))): " *
                             "the volume estimators integrate the region at t = 0"))
-    tol = 8 * eps(T) * max(one(T), abs(t))
-    (abs(pg.meta.boundary_time - t) <= tol && abs(pg.meta.sweep_time - t) <= tol) && return nothing
-    # In sub-intervals over which no piece moves more than a quarter spacing (the sweep's clearance): one sweep over
-    # a long way lost the uncovered region farther than R from every particle (Σ V 1.9535 for 1.96 after 6 spacings)
     t0 = pg.meta.boundary_time
-    n  = _sync_substeps(pg, t0, t)
+    n = _boundary_sync_steps(pg, t)
     for k in 1:n
-        tk = k == n ? t : t0 + (t - t0) * T(k) / T(n)
-        place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, tk)
-        pg.neighbor(pg)
-        sweep_boundaries!(pg, pg.meta.sweep_time, tk, max_order; states = states)
+        _sync_boundary_interval!(pg, _boundary_sync_time(t0, t, k, n), max_order, states)
     end
+    return nothing
+end
+
+function _boundary_sync_steps(pg::ParticleGrid{D, M, T}, t::T) where {D, M, T}
+    tol = 8 * eps(T) * max(one(T), abs(t))
+    (abs(pg.meta.boundary_time - t) <= tol && abs(pg.meta.sweep_time - t) <= tol) && return 0
+    return _sync_substeps(pg, pg.meta.boundary_time, t)
+end
+_boundary_sync_time(t0::T, t::T, k, n) where {T} = k == n ? t : t0 + (t - t0) * T(k) / T(n)
+
+function _sync_boundary_interval!(pg::ParticleGrid, t, max_order, states)
+    place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, t)
+    pg.neighbor(pg)
+    sweep_boundaries!(pg, pg.meta.sweep_time, t, max_order; states)
     return nothing
 end
 
