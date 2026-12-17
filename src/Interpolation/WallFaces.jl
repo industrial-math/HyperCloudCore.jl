@@ -766,18 +766,27 @@ end
 # -------------------------------------------------------------------------
 _scheme_flux(::Any) = nothing
 
-# Only MUSCL runs the wall flux and closure passes. Other schemes can discard the wrapped flux or use it without the closure.
-_check_wall_scheme_flux(::Any, scheme) = nothing
-function _check_wall_scheme_flux(::WallFaces, scheme)
-    throw(ArgumentError("wall faces (`wall_faces`, conservative walls) need a MUSCL scheme, got $scheme. " *
-                        "Use MUSCL or use ghost walls without `wall_faces`"))
+# Schemes that discard the flux must still reject an explicit request for shared closure.
+_check_shared_wall_scheme(::Any, scheme) = nothing
+function _check_shared_wall_scheme(walls::WallFaces, scheme)
+    _has_shared_wall_tags(walls) &&
+        throw(ArgumentError("wall faces selected with `shared_wall_tags` need a MUSCL scheme, got $scheme. " *
+                            "Use MUSCL or omit `shared_wall_tags`"))
+    return nothing
 end
 
 function _check_wall_scheme(interp)
-    !(interp isa MUSCL) && hasproperty(interp, :flux) &&
-        _check_wall_scheme_flux(getproperty(interp, :flux), nameof(typeof(interp)))
-    if interp isa MUSCL && interp.flux isa WallFaces && _has_shared_wall_tags(interp.flux) && _moment_active(interp)
-        throw(ArgumentError("shared_wall_tags requires MUSCL without active first-order moment correction. Disable moment_correction or omit the selection"))
+    flux = hasproperty(interp, :flux) ? getproperty(interp, :flux) : nothing
+    if flux isa WallFaces
+        if !(interp isa MUSCL)
+            name = nameof(typeof(interp))
+            _check_shared_wall_scheme(flux, name)
+            throw(ArgumentError("wall faces (`wall_faces`, conservative walls) need a MUSCL scheme: the closure runs in its flux pass; " *
+                                "got $name"))
+        end
+        if _has_shared_wall_tags(flux) && _moment_active(interp)
+            throw(ArgumentError("shared_wall_tags requires MUSCL without active first-order moment correction. Disable moment_correction or omit the selection"))
+        end
     end
     return nothing
 end

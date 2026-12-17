@@ -37,6 +37,9 @@ HyperCloudCore.wall_species(::Burgers) = 1
 HyperCloudCore.wall_emission(::EmitFace, ::Burgers{T}, loc) where {T} = State{1, T}(one(T))
 HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}(U[1])
 
+HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
+    CentralDivergence(Float64, 2, 8, 1)
+
 @testset "Wall faces" begin
     sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
     eq_f = DiscreteTransport(Val(8), sym)
@@ -74,9 +77,14 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         fL = Flux{1, 8, Float64}((State{8, Float64}(ntuple(k -> 1.0 + 0.1k, 8)),)); fR = Flux{1, 8, Float64}((State{8, Float64}(ntuple(k -> 2.0 - 0.1k, 8)),))
         FL = flux(eq_f, fL[1]); FR = flux(eq_f, fR[1])
         @test w(fL, fR, FL, FR, eq_f) == AlignedRusanovFlux()(fL, fR, FL, FR, eq_f)
-        # misuse: the faces inside another scheme (no closure: they ran as an ordinary flux) are refused; a scheme without
-        # them on a grid whose walls close their pairs is warned (ordinary ghost walls, not conservative)
-        @test_throws ArgumentError UpwindDivergence(Float64, 1, 8, 1, :Classic, w)
+        # Upwind keeps the wrapped flux. The stepper refuses it because Upwind has no closure pass.
+        ctx = Dict{Symbol, Any}(:T => Float64, :D => 1, :M => 8, :Flux => w)
+        conf = Dict{Symbol, Any}(:name => :Upwind, :order => 1, :upwind_alg_nd => :Classic)
+        upwind = @test_logs build_scheme(conf, ctx)
+        @test upwind isa UpwindDivergence && upwind.flux === w
+        message = "wall faces (`wall_faces`, conservative walls) need a MUSCL scheme: the closure runs in its flux pass; got UpwindDivergence"
+        @test_throws ArgumentError(message) GeneralRKTimeStepper(eq_f, upwind, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        # MUSCL with a plain flux warns on a grid whose conditions close their pairs.
         plain = scheme(8, RusanovFlux())
         @test_logs (:warn, r"no wall faces") match_mode = :any prepare_geometry!(plain, full_grid(true))
         # the closure of a pair from the run's flux: the ghost side returns what the particle sends, a weight against the
@@ -102,6 +110,19 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         wb = wall_faces(RusanovFlux(), eq_f, pg; blocks = true)
         @test wb.host.blocks && Array(wb.ehalf) == Array(w.ehalf)
         @test_throws ArgumentError GeneralRKTimeStepper(eq_f, scheme(8, wb), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))(eq_f, pg, 0.0, dt)
+    end
+
+    @testset "Unwrapped schemes use ordinary ghost walls" begin
+        pg = grid(1, true)
+        eq = DiscreteTransport(Val(1), [(1.0,)])
+        w = wall_faces(RusanovFlux(), eq, pg)
+        ctx = Dict{Symbol, Any}(:T => Float64, :D => 1, :M => 1, :Flux => w)
+        for (name, unwrapped) in ((:Central, CentralDivergence), (:WENO, WENO))
+            conf = Dict{Symbol, Any}(:name => name, :order => 2)
+            sc = @test_logs build_scheme(conf, ctx)
+            @test sc isa unwrapped && HyperCloudCore._scheme_flux(sc) === nothing
+            @test_logs prepare_geometry!(sc, pg)
+        end
     end
 
     @testset "The content of a closed tube: to round-off with the faces and the closure, standard pipeline" begin
@@ -469,12 +490,18 @@ end
         @test_throws ArgumentError wall_faces(f, eq, channel(conditions = ghostbc); shared_wall_tags = (4,))
         wf = wall_faces(f, eq, pg; shared_wall_tags = (4,))
         @test !HCC._shared_wall_tag(wf, 3) && HCC._shared_wall_tag(wf, 4)
-        for walls in (wf, wall_faces(f, eq, pg)), name in (:Central, :Upwind, :WENO)
-            ctx = Dict{Symbol, Any}(:T => Float64, :D => 2, :M => 8, :Flux => walls)
+        ctx = Dict{Symbol, Any}(:T => Float64, :D => 2, :M => 8, :Flux => wf)
+        for name in (:Central, :Upwind, :WENO)
             conf = Dict{Symbol, Any}(:name => name, :order => 1, :upwind_alg_nd => :Classic)
-            @test_throws "need a MUSCL scheme" build_scheme(conf, ctx)
-            @test_throws "need a MUSCL scheme" build_scheme(Val(name), conf, ctx)
+            message = ArgumentError("wall faces selected with `shared_wall_tags` need a MUSCL scheme, got $name. " *
+                                    "Use MUSCL or omit `shared_wall_tags`")
+            @test_throws message build_scheme(conf, ctx)
+            @test_throws message build_scheme(Val(name), conf, ctx)
         end
+        conf = Dict{Symbol, Any}(:name => :WallTestScheme)
+        @test build_scheme(conf, merge(ctx, Dict(:Flux => f))) isa CentralDivergence
+        @test_throws ArgumentError("wall faces selected with `shared_wall_tags` need a MUSCL scheme, got WallTestScheme. " *
+                                   "Use MUSCL or omit `shared_wall_tags`") build_scheme(conf, ctx)
         @test_throws ArgumentError GeneralRKTimeStepper(eq, MUSCL(Float64, 2, 8, 1, NoLimiter(), wf; moment_correction = true),
                                                        MOOD(), RK1_Euler_Tableau(Float64))
 
