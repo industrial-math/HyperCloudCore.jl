@@ -576,7 +576,10 @@ end
 @inline function _use_shared_wall_ratio(λ, a, b)
     q = map(λ, a, b) do ratio, outgoing, incoming
         @inline
-        ratio > zero(ratio) ? (ratio, zero(ratio), outgoing) : _pair_from_halves(outgoing, incoming)
+        ratio > zero(ratio) && return (ratio, zero(ratio), outgoing)
+        pair = _pair_from_halves(outgoing, incoming)
+        density = first(pair)
+        return isfinite(density) && density > zero(density) ? pair : (zero(ratio), one(ratio), zero(ratio))
     end
     return (map(first, q), map(@inline(x -> x[2]), q), map(last, q))
 end
@@ -763,12 +766,16 @@ end
 # -------------------------------------------------------------------------
 _scheme_flux(::Any) = nothing
 
-# Wall faces work through MUSCL's flux pass and the closure after it: inside another scheme the wrapped flux ran as an
-# ordinary flux and the walls were silently not conservative
+# Only MUSCL runs the wall flux and closure passes. Other schemes can discard the wrapped flux or use it without the closure.
+_check_wall_scheme_flux(::Any, scheme) = nothing
+function _check_wall_scheme_flux(::WallFaces, scheme)
+    throw(ArgumentError("wall faces (`wall_faces`, conservative walls) need a MUSCL scheme, got $scheme. " *
+                        "Use MUSCL or use ghost walls without `wall_faces`"))
+end
+
 function _check_wall_scheme(interp)
-    (hasproperty(interp, :flux) && getproperty(interp, :flux) isa WallFaces && !(interp isa MUSCL)) &&
-        throw(ArgumentError("wall faces (`wall_faces`, conservative walls) need a MUSCL scheme: the closure runs in its flux pass; " *
-                            "got $(nameof(typeof(interp)))"))
+    !(interp isa MUSCL) && hasproperty(interp, :flux) &&
+        _check_wall_scheme_flux(getproperty(interp, :flux), nameof(typeof(interp)))
     if interp isa MUSCL && interp.flux isa WallFaces && _has_shared_wall_tags(interp.flux) && _moment_active(interp)
         throw(ArgumentError("shared_wall_tags requires MUSCL without active first-order moment correction. Disable moment_correction or omit the selection"))
     end

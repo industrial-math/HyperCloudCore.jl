@@ -12,10 +12,11 @@ changelog.
 
 ### Added
 
-- Experimental `wall_faces(...; shared_wall_tags = (...,))` shares a normal emission density per particle, face and species on selected fixed Cuboid faces.
+- Experimental `wall_faces(...; shared_wall_tags = (...,))` shares a normal emission density per particle, face and species on selected fixed Cuboid faces. When a group falls back to pairwise closure, a non-finite or zero density leaves that pair open.
 
 ### Fixed
 
+- Scheme builders reject conservative wall fluxes with schemes other than MUSCL before a builder can discard the flux.
 - A moving-boundary sweep no longer divides by zero when quadrature misses a newly inserted point's share. It uses the remap's bounded nearest-donor reconstruction at that point; the volume remains zero. Finite donor data give a finite state, but this fallback does not resolve an under-resolved gap.
 
 ### Changed

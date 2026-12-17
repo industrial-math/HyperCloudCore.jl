@@ -76,7 +76,7 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         @test w(fL, fR, FL, FR, eq_f) == AlignedRusanovFlux()(fL, fR, FL, FR, eq_f)
         # misuse: the faces inside another scheme (no closure: they ran as an ordinary flux) are refused; a scheme without
         # them on a grid whose walls close their pairs is warned (ordinary ghost walls, not conservative)
-        @test_throws ArgumentError GeneralRKTimeStepper(eq_f, UpwindDivergence(Float64, 1, 8, 1, :Classic, w), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        @test_throws ArgumentError UpwindDivergence(Float64, 1, 8, 1, :Classic, w)
         plain = scheme(8, RusanovFlux())
         @test_logs (:warn, r"no wall faces") match_mode = :any prepare_geometry!(plain, full_grid(true))
         # the closure of a pair from the run's flux: the ghost side returns what the particle sends, a weight against the
@@ -391,6 +391,42 @@ end
             @test HCC._shared_wall_ratio(one(T), -eps(T), one(T), one(T)) == 0
             # A failed group still uses a closing pair when it has support.
             @test HCC._use_shared_wall_ratio(zero(λ), a1, b1) == (λ, SVector{2, T}(0, 1), SVector{2, T}(4, 0))
+            tiny = nextfloat(zero(T))
+            for (a, b) in ((one(T), -tiny), (tiny, -floatmax(T)))
+                ratio = HCC._shared_wall_ratio(a, b, a, -b)
+                @test iszero(ratio)
+                @test HCC._use_shared_wall_ratio(SVector(ratio), SVector(a), SVector(b)) ==
+                    (SVector(zero(T)), SVector(one(T)), SVector(zero(T)))
+            end
+        end
+    end
+
+    @testset "Oppositely sorted slots share one density" begin
+        wall = MirrorBC(EmitWall(true))
+        bc = Dict{Int, AbstractBoundaryCondition}(3 => wall, 4 => wall)
+        for T in (Float32, Float64)
+            eq = DiscreteTransport(Val(4), [(0, -2), (0, -1), (0, 1), (0, 2)]; T)
+            geom = get_rectangular_domain(T, (0, 0), (1, 1); bc_map = bc, is_periodic = (true, false))
+            dx = T(1 / 8)
+            pg = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(one(T), T(2.5) * dx), 4)
+            w = wall_faces(AlignedRusanovFlux(), eq, pg; shared_wall_tags = (4,))
+            sc = MUSCL(T, 2, 4, 1, NoLimiter(), w)
+            p = argmax(p -> last(pg.core.positions[p]), interior_indices(pg))
+            nb = filter(k -> HCC._closing_tag(w, pg, pg.neighbor.indices[k]) == 4, pg.neighbor.ranges[p])[1:2]
+            HCC.ensure_capacity!(w.half, pg.meta.N)
+            HCC.ensure_capacity!(sc.dweights, length(pg.neighbor.indices))
+            w.half[p] = SVector{4, T}(0, 0, 2, -1)
+            w.ehalf[4] = SVector{4, T}(0, 0, 1, -1)
+            sc.dweights[nb[1]] = SVector{2, T}(1, 1)
+            sc.dweights[nb[2]] = SVector{2, T}(1, -0.25)
+            how, group = HCC.CachedWeights(), HCC._wall_group(w)
+            for k in nb
+                c = sc.dweights[k]
+                dir = HCC._dissipation_direction(w.inner, c, HCC.get_distances(pg)[k], true)
+                _, density, open, _, group = HCC._wall_slot_closure(how, w, sc, pg, p, 4, nb, c, dir, group, true)
+                @test only(density) == T(1.8)
+                @test iszero(open)
+            end
         end
     end
 
@@ -433,6 +469,12 @@ end
         @test_throws ArgumentError wall_faces(f, eq, channel(conditions = ghostbc); shared_wall_tags = (4,))
         wf = wall_faces(f, eq, pg; shared_wall_tags = (4,))
         @test !HCC._shared_wall_tag(wf, 3) && HCC._shared_wall_tag(wf, 4)
+        for walls in (wf, wall_faces(f, eq, pg)), name in (:Central, :Upwind, :WENO)
+            ctx = Dict{Symbol, Any}(:T => Float64, :D => 2, :M => 8, :Flux => walls)
+            conf = Dict{Symbol, Any}(:name => name, :order => 1, :upwind_alg_nd => :Classic)
+            @test_throws "need a MUSCL scheme" build_scheme(conf, ctx)
+            @test_throws "need a MUSCL scheme" build_scheme(Val(name), conf, ctx)
+        end
         @test_throws ArgumentError GeneralRKTimeStepper(eq, MUSCL(Float64, 2, 8, 1, NoLimiter(), wf; moment_correction = true),
                                                        MOOD(), RK1_Euler_Tableau(Float64))
 
@@ -446,7 +488,8 @@ end
                 x = pg.core.positions[p]
                 pg.rhos[p] = matching ? u : (1 + 0.1cospi(2x[1]) * x[2]) * u
             end
-            fill!(view(pg.core.particle_orders, 1:N), 2)
+            order = scheme_order(sc)
+            fill!(view(pg.core.particle_orders, 1:N), order)
             rhs!(full) = HCC.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1],
                                                   pg.rhos, 0.0, full)
             K = parent(ts.K_E_stages[1])
@@ -455,7 +498,10 @@ end
             initial = K[I]
             if !matching
                 p = argmin(p -> sum(abs2, pg.core.positions[p] .- (0.5, 0.875)), I)
+                nb = pg.neighbor.ranges[p]
+                @test HCC._muscl_cached(sc, p, nb, pg)
                 pg.core.particle_orders[p] = 1
+                @test HCC._muscl_cached(sc, p, nb, pg) == (order == 2)
                 dirty = parent(ts.work.dirty)
                 fill!(dirty, false)
                 dirty[p] = true
@@ -464,7 +510,7 @@ end
                 partial = K[I]
                 rhs!(true)
                 @test maximum(norm, K[I] - initial) > 1e-6
-                @test maximum(norm, K[I] - partial) < 1e-12
+                @test maximum(norm, K[I] - partial) < 1e-14
             end
             return initial
         end
@@ -475,6 +521,10 @@ end
         @test maximum(norm, channel_rhs!(pg, eq, scheme(wall_faces(f, eq, pg; shared_wall_tags = (3, 4))), true)) < 1e-12
         pgj = channel(jitter = 0.15)
         channel_rhs!(pgj, eq, scheme(wall_faces(f, eq, pgj; shared_wall_tags = (3, 4))), false)
+        @testset "Dynamic wall weights after an order 3 to 1 drop" begin
+            dynamic = MUSCL(Float64, 2, 8, 3, NoLimiter(), wall_faces(f, eq, pgj; shared_wall_tags = (3, 4)))
+            channel_rhs!(pgj, eq, dynamic, false)
+        end
 
         # The same BC object closes both faces. Force a switch 1 → 4 → 1 in the scan of the upper-left particle.
         box = channel(conditions = Dict{Int, AbstractBoundaryCondition}(t => bc for t in 1:4), periodic = (false, false))

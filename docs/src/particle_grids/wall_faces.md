@@ -75,7 +75,8 @@ Use fixed 2-D or 3-D boxes and MUSCL without active first-order moment correctio
 with grid movers, moving pieces, free bodies, any local closing face (including gas-temperature
 walls), or a state split across devices are refused.
 
-In a coarse jittered Couette test, the fitted lid speed was about 1.5% higher than with ghost walls.
+In a coarse jittered Couette test, the shared closure reduced the slip of the pairwise closure and
+gave a higher fitted lid speed than ghost walls.
 Mass drift remained of the order observed with pairwise closure, with sign depending on the jitter
 seed. Local return can perturb a matching state on jittered clouds. A diagonal corner slot belongs to
 the single face tag stored on its ghost, so the closure gives no separate corner impermeability guarantee.

@@ -14,6 +14,7 @@
 
 All take the consistency order `:order` (required) and the divergence order `:MLS_order` (the `div_order`
 keyword, default 0: follow the particle's order). The MUSCL builder allocates on [`storage_type`](@ref)`(context)`.
+If `context[:Flux]` wraps conservative wall faces, choose `:MUSCL`.
 
 Add a scheme with a method `build_scheme(::Val{:my_scheme}, scheme_conf, context)` returning a
 [`DivergenceInterpolator`](@ref) (see [API Contracts](@ref)).
@@ -22,6 +23,7 @@ function build_scheme end
 
 function build_scheme(conf::Dict, context::Dict)
     name = conf[:name]::Symbol
+    name === :MUSCL || _check_wall_scheme_flux(get(context, :Flux, nothing), name)
     return build_scheme(Val(name), conf, context)
 end
 
@@ -41,6 +43,7 @@ function build_scheme(::Val{:MUSCL}, conf::Dict, context::Dict)
 end
 
 function build_scheme(::Val{:Upwind}, conf::Dict, context::Dict)
+    _check_wall_scheme_flux(get(context, :Flux, nothing), :Upwind)
     T, D, M, order, div_order = _scheme_basics(conf, context)
     alg = conf[:upwind_alg_nd]
     alg isa Symbol && alg in (:Classic, :Tiwari, :Praveen) ||
@@ -52,11 +55,13 @@ function build_scheme(::Val{:Upwind}, conf::Dict, context::Dict)
 end
 
 function build_scheme(::Val{:Central}, conf::Dict, context::Dict)
+    _check_wall_scheme_flux(get(context, :Flux, nothing), :Central)
     T, D, M, order, div_order = _scheme_basics(conf, context)
     return CentralDivergence(T, D, M, order; div_order = div_order)
 end
 
 function build_scheme(::Val{:WENO}, conf::Dict, context::Dict)
+    _check_wall_scheme_flux(get(context, :Flux, nothing), :WENO)
     T, D, M, order, div_order = _scheme_basics(conf, context)
     return WENO(T, D, M, order; div_order = div_order)
 end
