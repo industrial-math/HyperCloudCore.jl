@@ -158,6 +158,16 @@ particle_buffers(bs::BlockState, ::Bool) = (_Blocked(bs.data, bs.nb), _Blocked(b
 
 _array_bytes(a::AbstractArray) = length(a) * sizeof(eltype(a))
 _element_bytes(b::AbstractArray) = sizeof(eltype(b))
+
+# The array payload a split state holds for its exchanges, which no `memory_estimate` covers: per part on its device, and
+# on the host. The arrays are made by the first step (and by a snapshot's `host_reduction`), so ask after one.
+_exchange_bytes(devs::BlockDevices) = (; parts = [_held_bytes(values(pt.rows)) + _held_bytes(values(pt.scratch)) for pt in devs.parts],
+                                         host = _held_bytes(values(devs.host)) + _held_bytes(values(devs.ghosts)))
+_held_bytes(g::Growable) = _array_bytes(parent(g))
+_held_bytes(a::AbstractArray) = isbitstype(eltype(a)) ? _array_bytes(a) : sum(_held_bytes, a; init = 0)
+_held_bytes(c::Union{Tuple, NamedTuple, Base.ValueIterator}) = sum(_held_bytes, c; init = 0)
+_held_bytes(::AbstractRange) = 0                            # (a share of the ghosts)
+_held_bytes(x) = 0                                          # (a geometry version)
 _element_bytes(b::_Blocked) = b.nb * _element_bytes(b.g)
 
 _buffer(g::Growable) = g
@@ -207,10 +217,12 @@ The estimate can allocate buffers that are created lazily, such as tag lists and
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
 The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
-`BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps) and
+`BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps; for a wall with a
+[`wall_partial_type`](@ref HyperCloudCore.wall_partial_type) no rows but one sum per ghost) and
 `BlockPart.scratch` (device reduction exchange arrays). The host also holds cached ghost lists and
 `BlockDevices.host` (one receive vector per part and an accumulator per exchange key). These
-arrays and any transfer staging or runtime allocation overhead are outside the per-stepper estimate.
+arrays and any transfer staging or runtime allocation overhead are outside the per-stepper estimate;
+`HyperCloudCore._exchange_bytes(devs)` gives their payload after a step.
 """
 function memory_estimate(pg::ParticleGrid, objs...; particles::Union{Int, Nothing} = nothing, slots::Union{Int, Nothing} = nothing)
     reservation = particles !== nothing || slots !== nothing
