@@ -138,7 +138,7 @@ end
         @test iszero(r.V)
     end
     # a body that starts inside the clearance is still moved out once, and keeps none of it
-    r = guided(slab(0.0, 0.25), chamber, (0.125, 0.95 - 0.0001), (0.0, 0.05), lid; along_y..., dt = 0.005, steps = 3)
+    r = guided(slab(0.0, 0.25), chamber, (0.125, 0.95 - 0.01), (0.0, 0.0), lid; along_y..., dt = 0.005, steps = 3)
     @test r.gaps[2:end] ≈ fill(0.02, 3) atol = 1e-13
     @test iszero(r.V) && all(v -> norm(v) < 1e-10, r.Vs[2:end])
 
@@ -249,12 +249,14 @@ end
     s3 = Cuboid((0., 0.45, 0.45), (0.25, 0.55, 0.55))
     n3 = SVector(cosd(35), sind(35) / sqrt(2), sind(35) / sqrt(2))
     wall3 = HalfSpace(Tuple(SVector(0.25, 0.55, 0.55) + 0.0201n3), Tuple(n3))
-    nearest_rule(s3, intersect(c3, wall3), SVector(0.125, 0.5, 0.5), SVector(0., 0.35, 0.35))
+    for y in (0.5, 0.521)
+        nearest_rule(s3, intersect(c3, wall3), SVector(0.125, y, y), SVector(0., 0.35, 0.35); h = 0.0125)
+    end
     nearest_rule(s3, Rotated(c3, (0., 0., 1.), pi / 6), SVector(0.125, 0.5, 0.5), SVector(0., 0.35, 0.35))
     neck = union(chamber, Cuboid((0.1, 0.9), (0.15, 1.6)))
-    for inset in (0., 0.01)
+    for inset in (0., 0.01), y in (1.125, 1.206)
         rod = union(slab(0.0, 0.25), Cuboid((0.1 + inset, 0.5), (0.15 - inset, 1.2)))
-        nearest_rule(rod, neck, SVector(0.125, 1.125), SVector(0., 0.5))
+        nearest_rule(rod, neck, SVector(0.125, y), SVector(0., 0.5))
     end
     obstacle = Ball((-0.012, 0.55 + sqrt(0.041^2 - 0.012^2)), 0.02)
     small = slab(0.0, 0.03)
