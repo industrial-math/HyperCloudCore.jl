@@ -10,6 +10,10 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- Experimental `wall_faces(...; shared_wall_tags = (...,))` shares a normal emission density per particle, face and species on selected fixed Cuboid faces.
+
 ### Fixed
 
 - A moving-boundary sweep no longer divides by zero when quadrature misses a newly inserted point's share. It uses the remap's bounded nearest-donor reconstruction at that point; the volume remains zero. Finite donor data give a finite state, but this fallback does not resolve an under-resolved gap.

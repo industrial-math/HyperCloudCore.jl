@@ -362,3 +362,144 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         end
     end
 end
+
+@testset "Shared wall density" begin
+    HCC = HyperCloudCore
+    @testset "Signed normal half fluxes and species fallback" begin
+        for T in (Float32, Float64)
+            hp = SVector{8, T}(3, -1, 4, -2, 2, -1, 2, -1)
+            he = SVector{8, T}(2, -2, 3, -3, 0, 0, 0, 0)
+            c1, c2 = SVector{2, T}(1, 1), SVector{2, T}(-1, -0.5)
+            dir1, dir2 = SVector{2, T}(1, 1), SVector{2, T}(-1, 1)
+            cn1, cn2 = HCC._project_wall_normal(c1, 4), HCC._project_wall_normal(c2, 4)
+            a1, b1 = HCC._normal_halves(hp, he, cn1, dir1, Val(2))
+            a2, b2 = HCC._normal_halves(hp, he, cn2, dir2, Val(2))
+            @test (cn1, cn2) == (SVector{2, T}(0, 1), SVector{2, T}(0, -0.5))
+            @test (a1, a2, b1, b2) == (SVector{2, T}(4, 2), SVector{2, T}(-2, -1), SVector{2, T}(-3, 0), SVector{2, T}(1.5, 0))
+            λ = map(HCC._shared_wall_ratio, a1 + a2, b1 + b2, abs.(a1) + abs.(a2), abs.(b1) + abs.(b2))
+            @test λ == SVector{2, T}(T(4) / 3, 0)
+            @test HCC._use_shared_wall_ratio(λ, a1, b1) == (λ, SVector{2, T}(0, 1), SVector{2, T}(4, 0))
+            @test HCC._use_shared_wall_ratio(λ, a2, b2) == (λ, SVector{2, T}(0, 1), SVector{2, T}(-2, 0))
+            # Swap the normal sorting of the second slot. Its raw mass need not vanish even if the group balances.
+            a3, b3 = HCC._normal_halves(hp, he, cn2, -dir2, Val(2))
+            λ3 = HCC._shared_wall_ratio(a1[1] + a3[1], b1[1] + b3[1], abs(a1[1]) + abs(a3[1]), abs(b1[1]) + abs(b3[1]))
+            @test abs(a1[1] + λ3 * b1[1]) > T(0.1)
+            @test abs((a1[1] + λ3 * b1[1]) + (a3[1] + λ3 * b3[1])) <= 8eps(T) * (abs(a1[1]) + abs(a3[1]))
+            @test HCC._shared_wall_ratio(a1[1], b1[1], a1[1], -b1[1]) == HCC._face_closure(hp, he, cn1, dir1, Val(2))[1][1]
+            @test HCC._face_closure(hp, he, c1, dir1, Val(2))[1][1] != λ[1]
+            @test HCC._shared_wall_ratio(zero(T), -one(T), one(T), one(T)) == 0
+            @test HCC._shared_wall_ratio(one(T), -eps(T), one(T), one(T)) == 0
+            # A failed group still uses a closing pair when it has support.
+            @test HCC._use_shared_wall_ratio(zero(λ), a1, b1) == (λ, SVector{2, T}(0, 1), SVector{2, T}(4, 0))
+        end
+    end
+
+    @testset "Local return and clamps" begin
+        μ = fill(SVector(0.0, 0.0), 2)
+        applied = copy(μ)
+        role, indices, ranges = fill(0x02, 2), [2, 1], [1:1, 2:2]
+        dirty = falses(2)
+        e = [SVector(1.0, 0.0), SVector(3.0, 0.0)]
+        zz = fill(sum(e), 2)
+        for (resid, factor) in (((0.75, 0.25), 0.25), ((-4.1, 0.0), -1.0), ((9.0, 9.0), 4.0))
+            r2 = [SVector(r, 1.0) for r in resid]
+            for p in 1:2
+                HCC._wall_mu_body!(p, μ, applied, r2, zz, role, indices, ranges, 4.0, dirty, true)
+            end
+            @test μ == fill(SVector(factor, 0.0), 2)
+            factor == 0.25 && @test sum(μ[p][1] * e[p][1] for p in 1:2) == sum(resid)
+        end
+    end
+
+    @testset "Validation and fixed channel right-hand side" begin
+        # The emitted uniform distribution has zero normal momentum and nonzero tangential momentum.
+        eq = DiscreteTransport(Val(8), [(-1.0, -1.0), (-1.0, 1.0), (0.0, -1.0), (0.0, 1.0),
+                                        (0.5, -0.5), (0.5, 0.5), (2.0, -0.5), (2.0, 0.5)])
+        bc = MirrorBC(EmitWall(true))
+        function channel(; conditions = Dict{Int, AbstractBoundaryCondition}(3 => bc, 4 => bc), mover = NoGridMover(), jitter = 0.0, periodic = (true, false))
+            geom = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0); bc_map = conditions, is_periodic = periodic)
+            return ParticleGrid(geom, (0.125, 0.125), ExponentialWeightFunction(1.0, 2.5 / 8), 8;
+                                mover, randomness = (jitter, jitter), rng = MersenneTwister(42), volume_estimator = MLSVolumes(2))
+        end
+        pg = channel()
+        f = AlignedRusanovFlux()
+        for tags in ((3, 3), (0,), (-4,), (true,), (4.0,), [4], (2,), (5,))
+            @test_throws ArgumentError wall_faces(f, eq, pg; shared_wall_tags = tags)
+        end
+        @test_throws ArgumentError wall_faces(f, eq, channel(mover = LagrangianMover()); shared_wall_tags = (4,))
+        localbc = Dict{Int, AbstractBoundaryCondition}(3 => MirrorBC(EmitWall(true, true)), 4 => bc)
+        @test_throws ArgumentError wall_faces(f, eq, channel(conditions = localbc); shared_wall_tags = (4,))
+        ghostbc = Dict{Int, AbstractBoundaryCondition}(3 => MirrorBC(EmitWall(false)), 4 => MirrorBC(EmitWall(false)))
+        @test_throws ArgumentError wall_faces(f, eq, channel(conditions = ghostbc); shared_wall_tags = (4,))
+        wf = wall_faces(f, eq, pg; shared_wall_tags = (4,))
+        @test !HCC._shared_wall_tag(wf, 3) && HCC._shared_wall_tag(wf, 4)
+        @test_throws ArgumentError GeneralRKTimeStepper(eq, MUSCL(Float64, 2, 8, 1, NoLimiter(), wf; moment_correction = true),
+                                                       MOOD(), RK1_Euler_Tableau(Float64))
+
+        function channel_rhs!(pg, eq, sc, matching)
+            ts = GeneralRKTimeStepper(eq, sc, MOOD(), RK1_Euler_Tableau(Float64))
+            N = pg.meta.N
+            HCC.update_size!(ts, N, length(pg.neighbor.indices), false)
+            HCC.update_size!(sc, N)
+            u = HCC.wall_emission(EmitFace(), eq, nothing)
+            for p in 1:N
+                x = pg.core.positions[p]
+                pg.rhos[p] = matching ? u : (1 + 0.1cospi(2x[1]) * x[2]) * u
+            end
+            fill!(view(pg.core.particle_orders, 1:N), 2)
+            rhs!(full) = HCC.compute_explicit_rhs!(ts, eq, pg, ts.K_E_stages[1], ts.K_X_stages[1], ts.K_V_stages[1], ts.V_stages[1],
+                                                  pg.rhos, 0.0, full)
+            K = parent(ts.K_E_stages[1])
+            I = interior_indices(pg)
+            rhs!(true)
+            initial = K[I]
+            if !matching
+                p = argmin(p -> sum(abs2, pg.core.positions[p] .- (0.5, 0.875)), I)
+                pg.core.particle_orders[p] = 1
+                dirty = parent(ts.work.dirty)
+                fill!(dirty, false)
+                dirty[p] = true
+                HCC.expand_mask!(dirty, parent(ts.work.scratch), pg, order_reach(sc, EPD1()))
+                rhs!(false)
+                partial = K[I]
+                rhs!(true)
+                @test maximum(norm, K[I] - initial) > 1e-6
+                @test maximum(norm, K[I] - partial) < 1e-12
+            end
+            return initial
+        end
+        scheme(w) = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+        off = channel_rhs!(pg, eq, scheme(wall_faces(f, eq, pg)), true)
+        @test off == channel_rhs!(pg, eq, scheme(wall_faces(f, eq, pg; shared_wall_tags = ())), true)
+        @test maximum(norm, off) > 1e-3
+        @test maximum(norm, channel_rhs!(pg, eq, scheme(wall_faces(f, eq, pg; shared_wall_tags = (3, 4))), true)) < 1e-12
+        pgj = channel(jitter = 0.15)
+        channel_rhs!(pgj, eq, scheme(wall_faces(f, eq, pgj; shared_wall_tags = (3, 4))), false)
+
+        # The same BC object closes both faces. Force a switch 1 → 4 → 1 in the scan of the upper-left particle.
+        box = channel(conditions = Dict{Int, AbstractBoundaryCondition}(t => bc for t in 1:4), periodic = (false, false))
+        w = wall_faces(f, eq, box; shared_wall_tags = (1, 4))
+        sc = scheme(w)
+        channel_rhs!(box, eq, sc, true)
+        p = argmin(p -> sum(abs2, box.core.positions[p] .- (0.0, 1.0)), interior_indices(box))
+        nb = box.neighbor.ranges[p]
+        tag(k) = HCC._closing_tag(w, box, box.neighbor.indices[k])
+        left, top = filter(k -> tag(k) == 1, nb), filter(k -> tag(k) == 4, nb)
+        @test length(left) >= 2 && !isempty(top)
+        how = HCC.CachedWeights()
+        z = (zero(State{8, Float64}), SVector(0.0), SVector(0.0))
+        interleaved = [left[1]; top; left[2:end]]
+        a, r, out = HCC._wall_pair_slots(how, w, sc, eq, box.rhos, p, interleaved, box, z)
+        ag, rg, outg = HCC._wall_pair_slots(how, w, sc, eq, box.rhos, p, [left; top], box, z)
+        @test a ≈ ag && r ≈ rg && out ≈ outg
+        @test all(t -> only(HCC._shared_wall_ratio(how, w, sc, box, p, t, interleaved)) > 0, (1, 4))
+        Fi = flux(eq, box.rhos[p])
+        tangent = sum(interleaved) do k
+            c = sc.dweights[k]
+            HCC._contract(c - HCC._project_wall_normal(c, tag(k)), Fi)
+        end
+        expected = 2box.core.volumes[p] * wall_mass(eq, tangent)
+        @test abs(only(expected)) > 1e-8
+        @test r ≈ expected                   # all groups accepted, so only tangential flux enters the residual
+    end
+end

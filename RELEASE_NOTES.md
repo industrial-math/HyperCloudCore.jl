@@ -7,6 +7,7 @@ break.
 
 ## Unreleased
 
+- Opt in to shared wall emission density on selected fixed box faces with `shared_wall_tags`.
 - Moving-boundary sweeps reconstruct the state of a newly inserted point with zero quadrature volume instead of dividing by zero. Under-resolved gaps still require care.
 - Kinetic wall reductions now share the ghost work across devices. A wall apply hook that opts out of the
   full gather receives its own mirrored block as `U` and `nothing` as `Y`.

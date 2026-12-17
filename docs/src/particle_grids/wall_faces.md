@@ -57,6 +57,29 @@ The wall pairs and the emission loop over the particle's slots directly (no reco
 
 **The volumes have to be a quadrature up to the wall.** What is conserved is $\sum V U$ with the grid's volumes. The default [`ShepardVolumes`](@ref) give a particle on a wall a whole cell, and their content is not the mass: in a 1-D tube next to a hot wall it is conserved to round-off while the mass by the trapezoid rule changes by $4.6\cdot10^{-3}$ at 50 particles (and by $6.9\cdot10^{-5}$ with MLS volumes). Use [`MLSVolumes`](@ref) (`:volumes => :mls` in the `Grid` namespace).
 
+## Experimental shared wall density
+
+Pass `shared_wall_tags = (3, 4)` to [`wall_faces`](@ref) to select both walls of a 2-D channel periodic
+in x. Tags `2d - 1` and `2d` identify the lower and upper faces on axis `d`. Each selected face must have
+a closing condition. The option uses the pairwise closure on unselected tags and defaults to `()`.
+
+For each layer particle, face and species, the closure sums the signed outgoing and incoming half fluxes
+using only the slot weights along the face normal. It takes their ratio after summing, so an accepted
+group has zero signed **normal** mass flux before hand-back. If either sum has the wrong sign or is too
+small relative to the absolute contributions, the group falls back to pairwise closure on that same
+axis. The tangential axes use the particle state on both sides. Their raw mass flux enters the same
+local band residual as open normal pairs. The emission pass uses the same normal weights and shared
+ratio, with the factor clamped to `[-1, cap]` (default cap 4).
+
+Use fixed 2-D or 3-D boxes and MUSCL without active first-order moment correction. Opt-in combinations
+with grid movers, moving pieces, free bodies, any local closing face (including gas-temperature
+walls), or a state split across devices are refused.
+
+In a coarse jittered Couette test, the fitted lid speed was about 1.5% higher than with ghost walls.
+Mass drift remained of the order observed with pairwise closure, with sign depending on the jitter
+seed. Local return can perturb a matching state on jittered clouds. A diagonal corner slot belongs to
+the single face tag stored on its ghost, so the closure gives no separate corner impermeability guarantee.
+
 ## Moving walls
 
 The walls may move ([Moving Boundaries](@ref), [Free bodies](@ref)); the interior cloud stays where it is. Three things change for a wall that moves with the velocity $w$:

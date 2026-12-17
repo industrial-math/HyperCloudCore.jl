@@ -292,6 +292,11 @@ the particles along the warp. How these were found and what they gained is on th
 | repair of the neighbour lists after a change of the particle set (host grids, row-major slots): the counting and writing passes of the search for the particles next to the change, the renumbering of the kept lists | `_count_listed!`, `_write_listed!`, `_renumber_slots!` | `Grid/NeighborLogic.jl` |
 | adaptivity pre-check of a moving cloud: the interior particles next to the boundary (the region test of those runs on the host, on a copy of the positions) | `_near_boundary!` | `Grid/Adaptivity.jl` |
 
+The experimental `shared_wall_tags` mode scans the closing slots of each selected face within the wall
+pair and emission kernels, using the existing species half sums. At corners a change of stored tag
+can repeat a scan. The extra work uses local accumulators and the existing residual and factor passes.
+It adds no array scratch or device launches. Device splits remain unsupported.
+
 With the KernelAbstractions backend these bodies are compiled as device kernels. The 0.10 `CPU()`
 backend compiles through PoCL (OpenCL on the host), so running the test suite with it validates the
 GPU kernel rules (bits-type arguments, no dynamic dispatch, no allocation) without a GPU. Results agree
