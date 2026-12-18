@@ -15,6 +15,12 @@ break.
   The test uses facet centroids, including overhangs, so refine the sampling for under-resolved shapes.
   Rods in a neck and inclined composites retain the nearest-wall scan and its potential to miss an end wall.
   Rotation remains unrestricted.
+- Moving boundary pieces and free bodies now run on a block state split over devices (`BlockDevices`). Every part sweeps
+  its own copy of the cloud on the host. The step compares particle counts and checksums of the particle and wall
+  geometry after each sweep. Use matching shapes and motions across the parts. Conservative wall faces remain
+  unavailable on a split state.
+- Central and WENO warn when a run requests conservative walls. Use MUSCL with a wall-face flux for wall closure.
+- Conservative wall pairs stay open when the emission density overflows.
 
 ## 0.11.1 (2026-12-17)
 

@@ -1,11 +1,81 @@
 {
-  "_comment": "Aliases name a backend and model as backend[:model] (backends: claude, codex, agy/gemini). The orchestrator routes work to them with dispatch. Keep the expensive model for planning and review, the cheap ones for the rest.",
+  "_comment": "Aliases name a backend and model as backend[:model] (backends: claude, codex, agy/gemini; the effort-pinned backends claude-medium, claude-high, codex-medium and codex-high are defined below, so the effort a worker ran with is explicit and matches its AI declaration instead of coming from ~/.claude/settings.json or ~/.codex/config.toml). Efforts since 2026-12-17: medium for everything routine (planning, implementing, regular reviews), because in the gate (industrial-math/.github aisignoff/gate.toml) Opus, Sol and Sonnet have the same tier at medium and high; high only pays for astra, the extensive reviewer (tier 3 at medium, 4 at high; 4 is needed to review Fable-high content). Roles: fable plans; opus is the default worker; sonnet does the cheap work; sol is the regular/quick reviewer and the alternative worker; astra is the extensive reviewer; neon (Gemini 4 Neon via agy) is an alternative reviewer (reviewer-alt). Call them by role (planner, worker, worker-alt, cheap, reviewer, reviewer-deep, reviewer-alt) or by name (fable, opus, sonnet, sol, astra, neon). For the rare hard task use an escalation alias (fable-high, opus-high, sol-high; astra-medium goes down instead). Codex runs with its own sandbox off (the container is the sandbox). This file is the reference for the other projects: copy it to <project>/.agents/config.json.",
   "aliases": {
-    "worker": "codex",
-    "cheap": "claude:haiku",
-    "planner": "claude:opus",
-    "reviewer": "claude:opus"
+    "planner": "claude-medium:fable",
+    "worker": "claude-medium:opus",
+    "worker-alt": "codex-medium:gpt-6.2-sol",
+    "cheap": "claude-medium:sonnet",
+    "reviewer": "codex-medium:gpt-6.2-sol",
+    "reviewer-deep": "codex-high:gpt-6.3-astra",
+    "reviewer-alt": "gemini:gemini-4-neon-medium",
+    "fable": "claude-medium:fable",
+    "opus": "claude-medium:opus",
+    "sonnet": "claude-medium:sonnet",
+    "sol": "codex-medium:gpt-6.2-sol",
+    "astra": "codex-high:gpt-6.3-astra",
+    "neon": "gemini:gemini-4-neon-medium",
+    "fable-high": "claude-high:fable",
+    "opus-high": "claude-high:opus",
+    "sol-high": "codex-high:gpt-6.2-sol",
+    "astra-medium": "codex-medium:gpt-6.3-astra"
   },
-  "worker_timeout_minutes": 120,
-  "backends": {}
+  "worker_timeout_minutes": 240,
+  "backends": {
+    "claude-medium": {
+      "command": [
+        "claude",
+        "-p",
+        "--dangerously-skip-permissions",
+        "--effort",
+        "medium"
+      ],
+      "model_args": [
+        "--model",
+        "{model}"
+      ]
+    },
+    "claude-high": {
+      "command": [
+        "claude",
+        "-p",
+        "--dangerously-skip-permissions",
+        "--effort",
+        "high"
+      ],
+      "model_args": [
+        "--model",
+        "{model}"
+      ]
+    },
+    "codex-medium": {
+      "command": [
+        "codex",
+        "exec",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-c",
+        "model_reasoning_effort=\"medium\"",
+        "-"
+      ],
+      "model_args": [
+        "-m",
+        "{model}"
+      ]
+    },
+    "codex-high": {
+      "command": [
+        "codex",
+        "exec",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-c",
+        "model_reasoning_effort=\"high\"",
+        "-"
+      ],
+      "model_args": [
+        "-m",
+        "{model}"
+      ]
+    }
+  }
 }

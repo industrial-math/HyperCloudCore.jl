@@ -74,7 +74,7 @@ body_history(body.motion)      # the same without `rotation`, per time step take
   and the walls at the start of the step (pairs closer than `range` repel with
   `strength / length · exp(−d / length)`).
 - **Freedoms.** `translate = (true, false)`, `rotate = false` switch degrees of freedom off; `velocity` and `angular_velocity` are the values at ``t = 0``.
-- **Pipelines.** The standard and the block pipeline, on every backend (the moments are a kernel, the rest is host work on a copy of the positions and the moments: ``N`` values per step). Not on a state split over devices, like every moving piece.
+- **Pipelines.** The standard and the block pipeline, on every backend (the moments are a kernel, the rest is host work on a copy of the positions and the moments: ``N`` values per step). On a [state split over devices](@ref "A state split over devices") each part sums the moments of its blocks and the host adds the parts' sums.
 
 The checks of the load, of the pipelines and of the backends are on the [Verification](@ref "Free bodies: checks") page.
 

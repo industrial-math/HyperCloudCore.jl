@@ -208,8 +208,9 @@ The estimate can allocate buffers that are created lazily, such as tag lists and
 
 The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
 `BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps) and
-`BlockPart.scratch` (device reduction exchange arrays). The host also holds cached ghost lists and
-`BlockDevices.host` (one receive vector per part and an accumulator per exchange key). These
+`BlockPart.scratch` (device reduction exchange arrays, including one stress-moment vector per particle for a free body).
+The host also holds cached ghost lists and `BlockDevices.host` (one receive vector per part and an accumulator per
+exchange key, including the stress-moment exchange). These
 arrays and any transfer staging or runtime allocation overhead are outside the per-stepper estimate.
 """
 function memory_estimate(pg::ParticleGrid, objs...; particles::Union{Int, Nothing} = nothing, slots::Union{Int, Nothing} = nothing)
