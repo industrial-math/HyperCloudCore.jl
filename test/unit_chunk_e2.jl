@@ -182,7 +182,8 @@ end
                 @test res.particles == r.pg.meta.N && res.bytes == est.allocated
                 devs(0.0, 0.002)
                 @test activations[] > 0
-                @test !isempty(devs.host) && !isempty(devs.ghosts)
+                # The source reduction uses host buffers. One-part walls use the stepper's ghost rows.
+                @test !isempty(devs.host) && isempty(devs.ghosts)
                 @test length(r.ts.stages.K_E_stages[2]) == (chunk ? 3 : 4) * res.particles
                 return chunk_e2_snapshot(r), res
             end

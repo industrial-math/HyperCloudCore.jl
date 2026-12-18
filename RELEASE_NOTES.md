@@ -5,6 +5,11 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
+## Unreleased
+
+- Central and WENO warn when a run requests conservative walls. Use MUSCL with a wall-face flux for wall closure.
+- Conservative wall pairs stay open when the emission density overflows.
+
 ## 0.11.1 (2026-12-17)
 
 - Moving-boundary sweeps reconstruct the state of a newly inserted point with zero quadrature volume instead of dividing by zero. Under-resolved gaps still require care.
