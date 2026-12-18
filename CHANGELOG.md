@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## 0.12.0 (2026-12-18)
+
 ### Added
 
 - The host extension points of `AbstractShape` are public and documented: `boundary_probe(shape, x)` returns the signed
