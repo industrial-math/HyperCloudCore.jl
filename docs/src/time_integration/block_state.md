@@ -152,7 +152,7 @@ the sum and the finalizer.
 The host routines that change the particle set take further state arrays and treat them exactly like the grid's
 own state (the geometric decisions are shared, the remap of every array is that of the single state, the
 compaction and the new particles' states follow): `adapt_particles!(pg, ad, order; states)`,
-`sweep_boundaries!(pg, t_old, t, order; states)` and the reordering `pg.reorder(pg; extra)`. The block
+`sweep_boundaries!(pg, t, order; states)` and the reordering `pg.reorder(pg; extra)`. The block
 pipeline uses them with its blocks: [`adapt_particles!`](@ref)`(pg, ad, order, bs)` between steps (the blocks
 are copied into per-block vectors around an event, since the block-major layout depends on the particle count,
 and laid out again afterwards; nothing is copied when no pair violates the spacing rules), the moving pieces

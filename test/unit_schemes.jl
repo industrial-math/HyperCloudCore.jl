@@ -1229,8 +1229,8 @@ end
         @test maximum(norm(Xk[i] - Xp[i]) for i in 1:pgp.meta.N) < 1e-14
         @test maximum(norm(nk[i] - pgp.core.normals[i]) for i in 1:pgp.meta.N) < 1e-14
         # sweeping needs the ghosts at the new time
-        @test_throws ArgumentError sweep_boundaries!(pgk, 0.0, 0.5, 3)
-        @test sweep_boundaries!(ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,)), (0.1,), ExponentialWeightFunction(1.0, 0.25), 1), 0.0, 0.1, 3) ==
+        @test_throws ArgumentError sweep_boundaries!(pgk, 0.5, 3)
+        @test sweep_boundaries!(ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,)), (0.1,), ExponentialWeightFunction(1.0, 0.25), 1), 0.1, 3) ==
               (inserted = 0, removed = 0, mass_residual = State{1, Float64}(0.0))
     end
 
@@ -1249,7 +1249,7 @@ end
         function advance!(pg, t)
             place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, t)
             pg.neighbor(pg)
-            return sweep_boundaries!(pg, pg.meta.sweep_time, t, 3)
+            return sweep_boundaries!(pg, t, 3)
         end
         inner(pg) = [i for i in 1:pg.meta.N if !pg.core.is_boundary[i]]
         # one sweep that removes a whole row (20 particles): every particle that stays keeps its state (point values:
@@ -1295,7 +1295,7 @@ end
                              (1 / 20, 1 / 20), ExponentialWeightFunction(1.0, 0.125), 1)
         place_ghosts!(pgp, pgp.core.positions, 0.0, 0.85)
         pgp.neighbor(pgp)
-        @test_throws ArgumentError sweep_boundaries!(pgp, 0.0, 0.85, 3)
+        @test_throws ArgumentError sweep_boundaries!(pgp, 0.85, 3)
     end
 
     @testset "A free body without a load moves like a prescribed piece; a gas at rest leaves it at rest" begin

@@ -502,10 +502,11 @@ end
         # rules for another float type: a clear error (a bare MethodError before)
         @test_throws ArgumentError adapt_particles!(pg32, ParticleAdaptivity(), 1)
         @test_throws MethodError adapt_particles!(pg32, ParticleAdaptivity(Float32), 1.5)
-        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; samples_per_dx = 0)
-        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; clearance = -0.25)
-        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; min_gap = 0)
-        @test sweep_boundaries!(pg32, 0f0, 0.1f0, 1).inserted == 0                              # no moving pieces: nothing to do
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0.1f0, 1; samples_per_dx = 0)
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0.1f0, 1; clearance = -0.25)
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0.1f0, 1; min_gap = 0)
+        @test sweep_boundaries!(pg32, 0.1f0, 1).inserted == 0                              # no moving pieces: nothing to do
+        @test (@test_deprecated sweep_boundaries!(pg32, 0f0, 0.1f0, 1)).inserted == 0         # the old form forwards
     end
 
     @testset "Narrow ghost band equals the brute-force selection" begin

@@ -527,7 +527,7 @@ _boundary_sync_time(t0::T, t::T, k, n) where {T} = k == n ? t : t0 + (t - t0) * 
 function _sync_boundary_interval!(pg::ParticleGrid, t, max_order, states)
     place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, t)
     pg.neighbor(pg)
-    sweep_boundaries!(pg, pg.meta.sweep_time, t, max_order; states)
+    sweep_boundaries!(pg, t, max_order; states)
     return nothing
 end
 
@@ -1286,7 +1286,7 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     else
         _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
-    has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
+    has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time + dt, max_order)
     return nothing
 end
 

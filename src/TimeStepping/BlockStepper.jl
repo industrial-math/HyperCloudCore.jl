@@ -1146,7 +1146,7 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
         _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
     has_moving_pieces(pg.geometry) &&
-        _with_block_vectors(v -> sweep_boundaries!(pg, time, time + dt, max_order; states = v), bs, pg)
+        _with_block_vectors(v -> sweep_boundaries!(pg, time + dt, max_order; states = v), bs, pg)
     return nothing
 end
 
