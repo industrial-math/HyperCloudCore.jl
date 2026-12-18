@@ -5,7 +5,7 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
-## Unreleased
+## 0.12.0 (2026-12-18)
 
 - Cylinder wall queries handle points on oblique axes and include the full mantle in their bounds.
   Cylinder and extrusion rim ghosts use the selected face normal and curvature even on small geometries.
