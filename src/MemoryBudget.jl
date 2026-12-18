@@ -27,7 +27,7 @@ fixed_arrays(::Any) = ()
 fixed_buffers(::Any) = ()
 
 particle_buffers(pg::ParticleGrid, ::Bool) = (
-    pg.rhos, pg.curvatures,
+    pg.rhos,
     pg.core.positions, pg.core.is_boundary, pg.core.volumes, pg.core.tags, pg.core.particle_orders,
     pg.core.normals, pg.core.wall_distances, pg.core.wall_curvatures,
     pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.float_buffer2,

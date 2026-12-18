@@ -86,7 +86,7 @@ end
         # into a grid with the slot-major layout of the devices: the same lists per particle, the same step
         function slot_major(pg)
             nd = HyperCloudCore.with_slot_layout(pg.neighbor, pg.meta.N, HyperCloudCore.SlotMajorSlots)
-            return ParticleGrid(pg.meta, pg.geometry, pg.domain, pg.core, pg.shared, nd, pg.reorder, pg.bins, pg.mover, pg.rhos, pg.curvatures)
+            return ParticleGrid(pg.meta, pg.geometry, pg.domain, pg.core, pg.shared, nd, pg.reorder, pg.bins, pg.mover, pg.rhos)
         end
         sm = slot_major(set8!(periodic(N, 8), box))
         @test eltype(sm.neighbor.ranges) === HyperCloudCore.SlotMajorSlots

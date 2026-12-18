@@ -18,11 +18,11 @@ end
 
     pg = make_pg_1d(8; range = 2.4)
     est = memory_estimate(pg)
-    edge = memory_estimate(pg; particles = 66_000, slots = 66_000 * (est.slots ÷ est.particles)).bytes
+    edge = memory_estimate(pg; particles = 70_000, slots = 70_000 * (est.slots ÷ est.particles)).bytes   # (above 2^24 bytes)
     limit = edge - 1
     @test Float32(limit) == edge
     large = reserve!(pg; limit, tolerance = 0.0f0)
-    @test large.particles == 65_999 && large.bytes <= limit
+    @test large.particles == 69_999 && large.bytes <= limit
 end
 
 @testset "Default reservation ratio preserves the occupied slot count" begin
@@ -34,6 +34,19 @@ end
     @test est.slots == 50 && slots_per_particle(pg) === 50 / 11
     r = reserve!(pg; limit = est.bytes, tolerance = 0)
     @test r.particles == est.particles && r.slots == est.slots && r.bytes == est.bytes
+end
+
+@testset "The grid prices its state once (no unused curvature array)" begin
+    # `ParticleGrid.curvatures`, a state-sized array without a reader, was removed: the grid's own state-sized buffers
+    # are the state and the scratch `shared.rho_buffer`; a particle costs one state less (M = 3 in 1-D: 210 bytes up to
+    # 0.11, three state-sized buffers), and the same limit reserves correspondingly more particles (163 397 up to 0.11)
+    grid() = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true), (0.1,),
+                          ExponentialWeightFunction(1.0, 0.25), 3)
+    pg = grid()
+    @test !hasfield(typeof(pg), :curvatures)
+    @test count(b -> eltype(b) === State{3, Float64}, HyperCloudCore.particle_buffers(pg, false)) == 2
+    @test memory_estimate(pg).per_particle == 186
+    @test reserve!(grid(); limit = 50_000_000, tolerance = 0).particles == 177_303
 end
 
 @testset "Upwind builder rejects unsupported :upwind_alg_nd values" begin

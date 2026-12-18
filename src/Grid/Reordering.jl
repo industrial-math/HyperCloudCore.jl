@@ -46,7 +46,7 @@ Executes a proximity-optimized spatial reordering of the entire particle grid to
 # Details
 - Normalizes the domain coordinates and sorts the permutation buffer using Morton Z-order curves for 2D/3D grids, or simple lexicographical sorting for 1D grids.
 - Bypasses the memory mutation entirely if the permutation buffer is already sorted.
-- Permutes the active range `1:N` of the positions, boundary flags, tags, orders, state vectors, curvatures, volumes and wall geometry
+- Permutes the active range `1:N` of the positions, boundary flags, tags, orders, state vectors, volumes and wall geometry
   (the buffers may be longer than `N` after growth), and bumps `pg.meta.geometry_version`.
 - Host only. The neighbour lists are stale afterwards: run `pg.neighbor(pg)` before the next step. Per-particle data
   outside the grid, such as a stepper's `mood_flags`, keep the old order until they are next written; `extra` are

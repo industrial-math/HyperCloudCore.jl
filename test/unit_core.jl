@@ -198,7 +198,7 @@ end
     cap = ceil(Int, req * 1.25)
     HyperCloudCore.ensure_capacity!(pg, req)
 
-    for v in (pg.rhos, pg.curvatures,
+    for v in (pg.rhos,
               pg.core.positions, pg.core.is_boundary, pg.core.volumes, pg.core.tags, pg.core.particle_orders,
               pg.core.normals, pg.core.wall_distances,
               pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.bit_buffer, pg.shared.int_buffer,
@@ -386,14 +386,14 @@ end
             k = perm[i]
             pg.core.positions[i] = pos0[k]; pg.rhos[i] = f(pos0[k]); pg.core.tags[i] = k
             pg.core.volumes[i] = k / N; pg.core.particle_orders[i] = k; pg.core.is_boundary[i] = isodd(k)
-            pg.curvatures[i] = f(pos0[k])
+            pg.core.wall_distances[i] = 2k
         end
         v0 = pg.meta.geometry_version
         pg.reorder(pg)
         @test pg.core.positions[1:N] == pos0
         @test all(i -> pg.rhos[i] == f(pg.core.positions[i]) && pos0[pg.core.tags[i]] == pg.core.positions[i], 1:N)
         @test all(i -> (k = pg.core.tags[i]; pg.core.volumes[i] == k / N && pg.core.particle_orders[i] == k &&
-                       pg.core.is_boundary[i] == isodd(k) && pg.curvatures[i] == f(pos0[k])), 1:N)
+                       pg.core.is_boundary[i] == isodd(k) && pg.core.wall_distances[i] == 2k), 1:N)
         fill!(view(pg.core.is_boundary, 1:N), false)
         @test pg.meta.geometry_version > v0
         fill!(view(pg.core.tags, 1:N), 0)

@@ -595,7 +595,6 @@ function _add_static_ghosts!(hg::ParticleGrid{D, M, T}, geom, shape_t, t::T, box
         for (s, st) in enumerate(sts)
             st[p] = donors[s][a]
         end
-        hg.curvatures[p]        = zero(State{M, T})
     end
     hg.meta.N       = N + n
     hg.meta.N_ghost = hg.meta.N - hg.meta.N_interior
