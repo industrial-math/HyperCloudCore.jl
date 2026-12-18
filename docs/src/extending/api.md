@@ -133,6 +133,31 @@ See [Multi-Dimensional Optimal Order Detection (MOOD)](@ref) for the signatures 
   `uses_wall_state(op) = true`); a conservative wall closes its pairs through the hooks on [Wall Faces](@ref).
 - **Weight function:** functor on the squared distance plus `get_cutoff`; see [MLS Weight Functions](@ref).
 
+## A new shape (`AbstractShape{D, T}`)
+
+A region of your own (a CAD face, a surface mesh, an implicit function) is a subtype of [`AbstractShape`](@ref). The
+solver evaluates it only on the host: when a grid is built, when particles are inserted and when moving pieces are
+swept; kernels read the normals, distances, curvatures and tags the grid stores per particle. The shape is a leaf of
+the CSG tree, so `Cuboid(...) - Tagged(myshape, t -> t + 6)`, `Moving(myshape, motion)` and `free_body(myshape; …)`
+work as for the built-in shapes.
+
+| Method | Needed for | Default |
+|---|---|---|
+| `signed_distance(s, x) -> T` | always: the region (negative inside), the wall distances, the mirror points | none |
+| `bounding_box(s) -> (mins, maxs)` | the domain box, volumes, free bodies | none |
+| `boundary_normal(s, x) -> Space{D,T}` | wall normals (the gradient of the distance) | central differences of `signed_distance` |
+| `boundary_tag(s, x) -> Int` | the tags of the ghosts (boundary conditions per piece) | `1` |
+| `boundary_face_normal(s, x) -> Space{D,T}` | behind convex edges: the face the tag names, which the ghost is reflected in | `boundary_normal` |
+| `boundary_hessian(s, x) -> SMatrix{D,D,T}` | the wall curvature `WallPoint.hessian` (slip walls on curved walls) | second differences of `signed_distance`, zero across kinks: zero on faceted surfaces |
+| `boundary_probe(s, x) -> (φ, n, tag, nothing, n_face)` | the grid build and wall geometry (distance, normals, tag and owner together) | the four functions one after the other |
+| `shape_volume(s) -> T` | the domain volume, free bodies | lattice integration (2e6 signed distances) |
+
+Define `boundary_probe` when the functions share work (one closest-point query gives the distance, the normal and the
+tag); its values must be those of the single functions, which other parts of the grid call directly. The default
+curvature is right for smooth analytic distances; a shape whose distance is only piecewise smooth (facets) gets zero
+from it and should supply its own. [`Cylinder`](@ref) and [`Extruded`](@ref) in `src/Grid/Prisms.jl` are short
+examples of a shape with faces, tags and a probe of its own.
+
 ## Reference
 
 ```@autodocs

@@ -5,6 +5,16 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
+## Unreleased
+
+- Cylinder wall queries handle points on oblique axes and include the full mantle in their bounds.
+  Cylinder and extrusion rim ghosts use the selected face normal and curvature even on small geometries.
+  Cylinder endpoints and radius are checked in the requested precision.
+- New 3-D primitives `Cylinder` and `Extruded` (a 2-D shape along an axis).
+- Shapes of your own can supply the face normal (`boundary_face_normal`), the wall curvature (`boundary_hessian`,
+  which reaches `WallPoint.hessian`) and a one-call `boundary_probe`. These were internal (`_face_normal`,
+  `_sdf_hessian`, `_probe`); code that extended the internal names must rename its methods.
+
 ## 0.11.2 (2026-12-18)
 
 - A kinetic wall operator can give its reduction as a sum over the blocks (`wall_partial_type`, `block_wall_partial`,

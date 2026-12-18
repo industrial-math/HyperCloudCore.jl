@@ -1,5 +1,5 @@
 export AbstractShape, Cuboid, Ball, HalfSpace, Tagged, Translated, Rotated, complement
-export signed_distance, boundary_normal, boundary_tag, bounding_box, shape_volume
+export signed_distance, boundary_normal, boundary_tag, bounding_box, shape_volume, boundary_probe, boundary_face_normal, boundary_hessian
 export RigidMotion, Moving, translating, rotating, at_time, wall_velocity, wall_acceleration, moving_pieces
 
 # =========================================================================
@@ -31,8 +31,17 @@ lie outside it.
   for points outside the shape). Defaults to `1`.
 - `shape_volume(shape) -> T`: the volume of the region. Defaults to a lattice integration over the bounding
   box.
+- `boundary_face_normal(shape, x) -> Space{D, T}`: the normal of the face the tag names (differs from
+  `boundary_normal` only behind convex edges). Defaults to `boundary_normal`.
+- `boundary_hessian(shape, x) -> SMatrix{D, D, T}`: the curvature of the wall at a wall point (the Hessian of the
+  signed distance), handed to boundary operators as `WallPoint.hessian`. Defaults to finite differences of
+  `signed_distance` (zero across kinks and on faceted surfaces).
+- `boundary_probe(shape, x) -> (φ, n, tag, piece, n_face)`: distance, distance normal, tag, moving piece and face normal in one call. Defaults to calling the functions one by one; define it when they share work.
 
-Built-in shapes: [`Cuboid`](@ref), [`Ball`](@ref), [`HalfSpace`](@ref); combinations with `union`,
+All of them are evaluated on the host only (when a grid is built, particles are inserted or moving pieces are swept);
+kernels read the per-particle normals, distances, curvatures and tags the grid stores.
+
+Built-in shapes: [`Cuboid`](@ref), [`Ball`](@ref), [`HalfSpace`](@ref), [`Cylinder`](@ref), [`Extruded`](@ref); combinations with `union`,
 `intersect`, `setdiff` (or `-`) and [`complement`](@ref); [`Translated`](@ref) and [`Rotated`](@ref) copies;
 [`Tagged`](@ref) renumbers the boundary tags of a piece.
 """
@@ -68,8 +77,8 @@ end
     boundary_tag(shape, x) -> Int
 
 Tag (a positive integer) of the boundary piece of `shape` nearest to `x`. Boxes tag their faces
-(`2d - 1` lower, `2d` upper face of axis `d`), every other built-in piece has tag `1`; [`Tagged`](@ref)
-renumbers. For points outside a union/intersection the nearest piece is the one whose signed distance is
+(`2d - 1` lower, `2d` upper face of axis `d`). Shapes with several faces can define their own tags,
+and [`Tagged`](@ref) renumbers them. For points outside a union/intersection the nearest piece is the one whose signed distance is
 active (the smallest one in a union, the largest one in an intersection: the piece the point is farthest
 outside of). Distances of the same sign within round-off of the extremum tie. The lowest box face tag or
 the first shape in a union/intersection wins the tie.
@@ -86,8 +95,9 @@ function bounding_box end
 """
     shape_volume(shape; samples = 2_000_000) -> T
 
-Volume of the region. Analytic for [`Cuboid`](@ref), [`Ball`](@ref) and their translated, rotated and tagged
-copies. Every other shape is integrated on a lattice of about `samples` cubic cells over its bounding box, each
+Volume of the region. Primitives such as [`Cuboid`](@ref), [`Ball`](@ref), [`Cylinder`](@ref) and
+[`Extruded`](@ref) have specialized methods, which their translated, rotated and tagged copies reuse.
+The fallback integrates the shape on a lattice of about `samples` cubic cells over its bounding box, each
 cell counted with the volume fraction `clamp(1/2 - φ/h, 0, 1)` of its centre's signed distance (exact for a
 wall parallel to a cell face, second order otherwise: relative errors below 1e-5 in 2-D and 1e-3 in 3-D at
 the default for piecewise smooth boundaries). A shape whose bounding box is empty or flat (an intersection of
@@ -125,16 +135,34 @@ function _clipped_volume(s::AbstractShape{D, T}, lo::Space{D, T}, hi::Space{D, T
     return T(shape_volume(intersect(s, Cuboid{D, T}(Tuple(lo), Tuple(hi)))))
 end
 
-# (φ, n, tag, piece, n_face) of the active boundary piece at `x`: its signed distance, normal and tag, the `Moving`
-# node it belongs to (`nothing` for a static piece), and the normal of the *face* the tag names: the same as `n`
-# except outside two faces of a primitive with corners (a `Cuboid`), where `n` points to the edge and `n_face` is
-# the normal of the face the point is farther outside of (`_face_normal`; a ghost there is reflected in that face,
-# see `_ghost_geometry`). Leaves evaluate their functions; composites pick the active child's tuple, so a tag or
-# normal is never taken from a piece other than the one whose distance is in force. Host only (the piece is not a
-# bits value).
-@inline _probe(s::AbstractShape, x) = (signed_distance(s, x), boundary_normal(s, x), boundary_tag(s, x), nothing, _face_normal(s, x))
-# The normal of the face the boundary tag at `x` names (`boundary_normal` for shapes without corners)
-@inline _face_normal(s::AbstractShape, x) = boundary_normal(s, x)
+"""
+    boundary_probe(shape, x) -> (φ, n, tag, piece, n_face)
+
+Boundary geometry and ownership near `x`, in one call: the signed distance `φ`, the unit normal `n`
+([`boundary_normal`](@ref)), the `tag` ([`boundary_tag`](@ref)), the [`Moving`](@ref) piece the active boundary
+belongs to (`nothing` for a static one) and the normal `n_face` of the *face* the tag names
+([`boundary_face_normal`](@ref)). The grid build, the wall geometry of the particles and the sweeps of moving pieces
+call this function; the default evaluates the four functions one after the other, so a shape needs no method of its
+own. Define one when the four share work (a closest-point query on a surface mesh): the values must be those of the
+four functions, and `piece` must be `nothing` for a shape of your own (only `Moving` sets it). Composites take the
+tuple of their active piece (the one whose distance is in force), so a tag or normal is never taken from another
+piece; transformations rotate `n` and `n_face`, a complement negates `φ`, `n` and `n_face`. Host only (`piece` is not
+a bits value); kernels read the per-particle arrays the grid fills from it. Curvature is evaluated separately
+with [`boundary_hessian`](@ref).
+"""
+@inline boundary_probe(s::AbstractShape, x) = (signed_distance(s, x), boundary_normal(s, x), boundary_tag(s, x), nothing, boundary_face_normal(s, x))
+
+"""
+    boundary_face_normal(shape, x) -> Space{D, T}
+
+The outward unit normal of the boundary *face* that [`boundary_tag`](@ref) names at `x`. The same as
+[`boundary_normal`](@ref) (the default) except behind a convex edge or corner of a shape with faces, where `x` lies
+outside two faces: there `boundary_normal` points from the edge to `x`, and this is the normal of the face the point is
+farther outside of (the one its tag names). A ghost particle there stores this face's normal and the distance to its
+plane and is reflected in it (see [`wall_geometry`](@ref)). [`Cuboid`](@ref), [`Cylinder`](@ref) and
+[`Extruded`](@ref) define it; a shape of your own with edges should, with the same rule as its tag.
+"""
+@inline boundary_face_normal(s::AbstractShape, x) = boundary_normal(s, x)
 
 # Distances can lose relative precision when formed by subtracting nearby coordinates. Eight eps cover
 # the rounding of the coordinates and the few operations in a distance comparison. Keep the two sides
@@ -237,7 +265,7 @@ end
 
 # Outside two faces (an edge or corner of the ghost band) the face the point is farther outside of, the one its
 # tag names; inside, and outside one face, the nearest face as `boundary_normal`
-@inline function _face_normal(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
+@inline function boundary_face_normal(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
     _, axis, sgn = _box_face(b, x)
     return Space{D, T}(ntuple(@inline(d -> d == axis ? sgn : zero(T)), Val(D)))
 end
@@ -368,18 +396,18 @@ end
 @inline _dist_select(shapes::Tuple{Any}, x, pick) = signed_distance(shapes[1], x)
 @inline _dist_select(shapes::Tuple, x, pick) = pick(signed_distance(shapes[1], x), _dist_select(Base.tail(shapes), x, pick))
 
-@inline _probe(u::UnionShape, x) = _select_piece(_probe, u.shapes, x, min)
-@inline _probe(u::IntersectionShape, x) = _select_piece(_probe, u.shapes, x, max)
-@inline function _probe(c::ComplementShape, x)
-    φ, n, tag, pc, nf = _probe(c.shape, x)
+@inline boundary_probe(u::UnionShape, x) = _select_piece(boundary_probe, u.shapes, x, min)
+@inline boundary_probe(u::IntersectionShape, x) = _select_piece(boundary_probe, u.shapes, x, max)
+@inline function boundary_probe(c::ComplementShape, x)
+    φ, n, tag, pc, nf = boundary_probe(c.shape, x)
     return (-φ, -n, tag, pc, -nf)
 end
 signed_distance(u::UnionShape{D, T}, x::Space{D, T}) where {D, T} = _dist_select(u.shapes, x, min)
 signed_distance(u::IntersectionShape{D, T}, x::Space{D, T}) where {D, T} = _dist_select(u.shapes, x, max)
 signed_distance(c::ComplementShape{D, T}, x::Space{D, T}) where {D, T} = -signed_distance(c.shape, x)
 for S in (:UnionShape, :IntersectionShape, :ComplementShape)
-    @eval boundary_normal(s::$S{D, T}, x::Space{D, T}) where {D, T} = _probe(s, x)[2]
-    @eval boundary_tag(s::$S{D, T}, x::Space{D, T}) where {D, T} = _probe(s, x)[3]
+    @eval boundary_normal(s::$S{D, T}, x::Space{D, T}) where {D, T} = boundary_probe(s, x)[2]
+    @eval boundary_tag(s::$S{D, T}, x::Space{D, T}) where {D, T} = boundary_probe(s, x)[3]
 end
 
 function bounding_box(u::UnionShape)
@@ -418,8 +446,8 @@ _inside(t::Tagged{D, T}, x::Space{D, T}) where {D, T} = _inside(t.shape, x)
 signed_distance(t::Tagged{D, T}, x::Space{D, T}) where {D, T} = signed_distance(t.shape, x)
 boundary_normal(t::Tagged{D, T}, x::Space{D, T}) where {D, T} = boundary_normal(t.shape, x)
 boundary_tag(t::Tagged{D, T}, x::Space{D, T}) where {D, T} = _retag(t.tag, boundary_tag(t.shape, x))
-@inline function _probe(t::Tagged, x)
-    φ, n, tag, pc, nf = _probe(t.shape, x)
+@inline function boundary_probe(t::Tagged, x)
+    φ, n, tag, pc, nf = boundary_probe(t.shape, x)
     return (φ, n, _retag(t.tag, tag), pc, nf)
 end
 bounding_box(t::Tagged) = bounding_box(t.shape)
@@ -438,7 +466,7 @@ Translated(s::AbstractShape{D, T}, offset) where {D, T} = Translated{D, T, typeo
 signed_distance(t::Translated{D, T}, x::Space{D, T}) where {D, T} = signed_distance(t.shape, x - t.offset)
 boundary_normal(t::Translated{D, T}, x::Space{D, T}) where {D, T} = boundary_normal(t.shape, x - t.offset)
 boundary_tag(t::Translated{D, T}, x::Space{D, T}) where {D, T} = boundary_tag(t.shape, x - t.offset)
-@inline _probe(t::Translated, x) = _probe(t.shape, x - t.offset)
+@inline boundary_probe(t::Translated, x) = boundary_probe(t.shape, x - t.offset)
 _inside(t::Translated{D, T}, x::Space{D, T}) where {D, T} = _inside(t.shape, x - t.offset)
 bounding_box(t::Translated) = (b = bounding_box(t.shape); (b[1] + t.offset, b[2] + t.offset))
 shape_volume(t::Translated; kwargs...) = shape_volume(t.shape; kwargs...)
@@ -476,8 +504,8 @@ _inside(r::Rotated{D, T}, x::Space{D, T}) where {D, T} = _inside(r.shape, _local
 signed_distance(r::Rotated{D, T}, x::Space{D, T}) where {D, T} = signed_distance(r.shape, _local(r, x))
 boundary_normal(r::Rotated{D, T}, x::Space{D, T}) where {D, T} = r.R * boundary_normal(r.shape, _local(r, x))
 boundary_tag(r::Rotated{D, T}, x::Space{D, T}) where {D, T} = boundary_tag(r.shape, _local(r, x))
-@inline function _probe(r::Rotated, x)
-    φ, n, tag, pc, nf = _probe(r.shape, _local(r, x))
+@inline function boundary_probe(r::Rotated, x)
+    φ, n, tag, pc, nf = boundary_probe(r.shape, _local(r, x))
     return (φ, r.R * n, tag, pc, r.R * nf)
 end
 function bounding_box(r::Rotated{D, T}) where {D, T}
@@ -624,8 +652,8 @@ _inside(p::Posed{D, T}, x::Space{D, T}) where {D, T} = _inside(p.shape, world_to
 signed_distance(p::Posed{D, T}, x::Space{D, T}) where {D, T} = signed_distance(p.shape, world_to_body(p.motion, x))
 boundary_normal(p::Posed{D, T}, x::Space{D, T}) where {D, T} = p.motion.R * boundary_normal(p.shape, world_to_body(p.motion, x))
 boundary_tag(p::Posed{D, T}, x::Space{D, T}) where {D, T} = boundary_tag(p.shape, world_to_body(p.motion, x))
-@inline function _probe(p::Posed, x)
-    φ, n, tag, _, nf = _probe(p.shape, world_to_body(p.motion, x))
+@inline function boundary_probe(p::Posed, x)
+    φ, n, tag, _, nf = boundary_probe(p.shape, world_to_body(p.motion, x))
     return (φ, p.motion.R * n, tag, p.piece, p.motion.R * nf)
 end
 function bounding_box(p::Posed{D, T}) where {D, T}
@@ -644,7 +672,11 @@ shape_volume(p::Posed; kwargs...) = shape_volume(p.shape; kwargs...)
 for f in (:_inside, :signed_distance, :boundary_normal, :boundary_tag)
     @eval $f(m::Moving{D, T}, x::Space{D, T}) where {D, T} = $f(Posed(m, zero(T)), x)
 end
-@inline _probe(m::Moving{D, T}, x) where {D, T} = _probe(Posed(m, zero(T)), x)
+@inline boundary_probe(m::Moving{D, T}, x) where {D, T} = boundary_probe(Posed(m, zero(T)), x)
+# The face normal of composites and decorators is the probe's (that of the active piece, transformed)
+for S in (:UnionShape, :IntersectionShape, :ComplementShape, :Tagged, :Translated, :Rotated, :Posed, :Moving)
+    @eval boundary_face_normal(s::$S{D, T}, x::Space{D, T}) where {D, T} = boundary_probe(s, x)[5]
+end
 bounding_box(m::Moving{D, T}) where {D, T} = bounding_box(Posed(m, zero(T)))
 shape_volume(m::Moving; kwargs...) = shape_volume(m.shape; kwargs...)
 
@@ -680,7 +712,7 @@ The velocity of the boundary piece of `shape` nearest to `x` at time `t` (zero f
 """
 function wall_velocity(s::AbstractShape{D, T}, x::Space{D, T}, t) where {D, T}
     _check_moving_frames(s)                   # a pose under Translated/Rotated is in the wrapper's frame
-    _, _, _, pc = _probe(at_time(s, t), x)
+    _, _, _, pc = boundary_probe(at_time(s, t), x)
     pc === nothing && return zero(Space{D, T})
     return body_velocity(pose(pc, t), x)
 end
@@ -696,7 +728,7 @@ receives it in the [`WallPoint`](@ref).
 """
 function wall_acceleration(s::AbstractShape{D, T}, x::Space{D, T}, t) where {D, T}
     _check_moving_frames(s)
-    _, _, _, pc = _probe(at_time(s, t), x)
+    _, _, _, pc = boundary_probe(at_time(s, t), x)
     pc === nothing && return zero(Space{D, T})
     m = pose(pc, T(t))
     a, Ωdot = _pose_derivatives(pc, T(t))
@@ -719,14 +751,24 @@ end
 # =========================================================================
 # Curvature of the wall: the Hessian of the signed distance at a wall point
 # =========================================================================
-# ∇∇φ of the region's signed distance at a point of its boundary: the shape operator of the wall there (tangential to
-# it). For a unit tangent t, t ⋅ H t > 0 where the region's boundary bends towards the region's outside like the
-# inside of a cylinder seen from within (concave from the fluid, the centre of curvature in the region), < 0 where it
-# bends away (a disc obstacle, convex from the fluid). A slip wall needs it for the normal momentum of a flow along a
-# curved wall, ∂p/∂n = ρ u_t ⋅ H u_t (the even mirror, ∂p/∂n = 0, is first order at curved walls). Analytic for the
-# primitives; composites take the active child's (as `_probe`), a complement the negative; finite differences of
-# `signed_distance` for other shapes.
-function _sdf_hessian(s::AbstractShape{D, T}, x::Space{D, T}) where {D, T}
+"""
+    boundary_hessian(shape, x) -> SMatrix{D, D, T}
+
+The Hessian ∇∇φ of the signed distance at the wall point `x` (a point of the boundary): the curvature of the wall
+there (its shape operator, tangential to the wall). For a unit tangent `t`, `t ⋅ H t > 0` where the boundary bends
+towards the outside of the region (concave seen from the region, `+1/r` inside a circle) and `< 0` where it bends away
+(`-1/r` around a disc obstacle); zero on a flat wall. The grid evaluates curvature for each ghost on its wall and stores it per
+particle (`pg.core.wall_curvatures`) and hands it to the operator of a [`MirrorBC`](@ref) as `WallPoint.hessian`: a
+slip wall needs it for the normal momentum of a flow along a curved wall, `∂p/∂n = ρ u_t ⋅ H u_t`.
+
+Analytic for [`Ball`](@ref) and [`Cylinder`](@ref) (zero for [`Cuboid`](@ref), [`HalfSpace`](@ref) and the caps of
+cylinders and extrusions); composites take the active piece's, a complement the negative, transformations rotate
+it. Every other shape gets second differences of [`signed_distance`](@ref) with three step sizes, and zero where they
+disagree (across a kink, the corners of a polygon) or where the radius of curvature is below ten steps: that is zero
+on every faceted surface. A shape that knows its curvature (a surface mesh with corner normals, a CAD face) defines a
+method; it is called only on the host.
+"""
+function boundary_hessian(s::AbstractShape{D, T}, x::Space{D, T}) where {D, T}
     # Step for second differences of a distance of size |x| known to eps(T) |x|: (eps |x|)^(1/4) (a step of
     # eps^(1/4) |x| put a Float32 circle about (10, 10) 29 % off)
     h  = (eps(T) * max(one(T), maximum(abs, x)))^(one(T) / 4)
@@ -755,22 +797,54 @@ function _fd_hessian(s::AbstractShape{D, T}, x::Space{D, T}, h::T) where {D, T}
                   signed_distance(s, x - e(i) + e(j)) + signed_distance(s, x - e(i) - e(j))) / (4h^2)
     end)
 end
-_sdf_hessian(::Union{Cuboid{D, T}, HalfSpace{D, T}}, x::Space{D, T}) where {D, T} = zero(SMatrix{D, D, T, D * D})
-function _sdf_hessian(b::Ball{D, T}, x::Space{D, T}) where {D, T}
+boundary_hessian(::Union{Cuboid{D, T}, HalfSpace{D, T}}, x::Space{D, T}) where {D, T} = zero(SMatrix{D, D, T, D * D})
+function boundary_hessian(b::Ball{D, T}, x::Space{D, T}) where {D, T}
     r = x - b.center
     ρ = sqrt(sum(abs2, r))
     ρ > zero(T) || return zero(SMatrix{D, D, T, D * D})
     u = r / ρ
     return (SMatrix{D, D, T, D * D}(I) - u * u') / ρ
 end
-_sdf_hessian(u::UnionShape{D, T}, x::Space{D, T}) where {D, T} = _select_piece(_sdf_hessian, u.shapes, x, min)
-_sdf_hessian(u::IntersectionShape{D, T}, x::Space{D, T}) where {D, T} = _select_piece(_sdf_hessian, u.shapes, x, max)
-_sdf_hessian(c::ComplementShape{D, T}, x::Space{D, T}) where {D, T} = -_sdf_hessian(c.shape, x)
-_sdf_hessian(t::Tagged{D, T}, x::Space{D, T}) where {D, T} = _sdf_hessian(t.shape, x)
-_sdf_hessian(t::Translated{D, T}, x::Space{D, T}) where {D, T} = _sdf_hessian(t.shape, x - t.offset)
-_sdf_hessian(r::Rotated{D, T}, x::Space{D, T}) where {D, T} = r.R * _sdf_hessian(r.shape, _local(r, x)) * r.R'
-_sdf_hessian(p::Posed{D, T}, x::Space{D, T}) where {D, T} = p.motion.R * _sdf_hessian(p.shape, world_to_body(p.motion, x)) * p.motion.R'
-_sdf_hessian(m::Moving{D, T}, x::Space{D, T}) where {D, T} = _sdf_hessian(Posed(m, zero(T)), x)
+boundary_hessian(u::UnionShape{D, T}, x::Space{D, T}) where {D, T} = _select_piece(boundary_hessian, u.shapes, x, min)
+boundary_hessian(u::IntersectionShape{D, T}, x::Space{D, T}) where {D, T} = _select_piece(boundary_hessian, u.shapes, x, max)
+boundary_hessian(c::ComplementShape{D, T}, x::Space{D, T}) where {D, T} = -boundary_hessian(c.shape, x)
+boundary_hessian(t::Tagged{D, T}, x::Space{D, T}) where {D, T} = boundary_hessian(t.shape, x)
+boundary_hessian(t::Translated{D, T}, x::Space{D, T}) where {D, T} = boundary_hessian(t.shape, x - t.offset)
+boundary_hessian(r::Rotated{D, T}, x::Space{D, T}) where {D, T} = r.R * boundary_hessian(r.shape, _local(r, x)) * r.R'
+boundary_hessian(p::Posed{D, T}, x::Space{D, T}) where {D, T} = p.motion.R * boundary_hessian(p.shape, world_to_body(p.motion, x)) * p.motion.R'
+boundary_hessian(m::Moving{D, T}, x::Space{D, T}) where {D, T} = boundary_hessian(Posed(m, zero(T)), x)
+
+# Shapes with new face selection use the probe displacement as the scale for the ghost plane test.
+# Combinations inherit it when they contain such a shape. Keep the legacy threshold for existing shapes.
+_local_face_tolerance(::AbstractShape) = false
+_local_face_tolerance(s::Union{UnionShape, IntersectionShape}) = any(_local_face_tolerance, s.shapes)
+_local_face_tolerance(s::Union{Tagged, Translated, Rotated, ComplementShape, Moving, Posed}) =
+    _local_face_tolerance(s.shape)
+
+# Query x selects the face. The point p on its reflection plane can lie beyond that face's edges.
+# Shapes with a face-specific estimate opt in here; the fallback preserves the two-argument wall hook.
+_face_hessian(s::AbstractShape, x, p) = nothing
+@inline function _ghost_hessian(s, x, p)
+    H = _face_hessian(s, x, p)
+    return H === nothing ? boundary_hessian(s, p) : H
+end
+@inline _face_hessian(u::UnionShape, x, p) = _select_piece((s, y) -> _face_hessian(s, y, p), u.shapes, x, min)
+@inline _face_hessian(u::IntersectionShape, x, p) = _select_piece((s, y) -> _face_hessian(s, y, p), u.shapes, x, max)
+@inline _face_hessian(t::Tagged, x, p) = _face_hessian(t.shape, x, p)
+@inline _face_hessian(t::Translated, x, p) = _face_hessian(t.shape, x - t.offset, p - t.offset)
+@inline function _face_hessian(c::ComplementShape, x, p)
+    H = _face_hessian(c.shape, x, p)
+    return H === nothing ? nothing : -H
+end
+@inline function _face_hessian(r::Rotated, x, p)
+    H = _face_hessian(r.shape, _local(r, x), _local(r, p))
+    return H === nothing ? nothing : r.R * H * r.R'
+end
+@inline function _face_hessian(s::Posed, x, p)
+    H = _face_hessian(s.shape, world_to_body(s.motion, x), world_to_body(s.motion, p))
+    return H === nothing ? nothing : s.motion.R * H * s.motion.R'
+end
+@inline _face_hessian(m::Moving{D, T}, x, p) where {D, T} = _face_hessian(Posed(m, zero(T)), x, p)
 
 # The stored form of the wall curvature (`pg.core.wall_curvatures`, a `Space{D, T}` per particle like the normals):
 # the Hessian in a tangent basis of the normal, 2-D `(t ⋅ H t, 0)`, 3-D `(t₁ ⋅ H t₁, t₁ ⋅ H t₂, t₂ ⋅ H t₂)`, 1-D none.
