@@ -27,6 +27,19 @@ changelog.
   shape extruded along a coordinate axis (unbounded without `lo`, `hi`), keeping the 2-D shape's tags, normals and
   curvature on its side. Behind their rims both choose tags and face normals by the rule of `Cuboid`; a 2-D box
   extruded along `z` is tagged like the 3-D box.
+- Surface meshes as shapes: `TriangleSurface` (a closed triangle mesh, 3-D) and `PolylineShape` (closed polylines,
+  2-D), built from plain arrays with one tag per element and optional CAD normals and curvatures per vertex; a page
+  "Surface Meshes" in the docs. Exact distance through a bounding-volume tree, signed by pseudonormals; meshes that are
+  not closed, consistently and outward oriented, or have degenerate elements or tags below 1 are refused with a
+  `MeshDefectError` that counts and locates the defects. Feature edges (between tags or above a crease angle) choose
+  tags and face normals by the rule of `Cuboid` (a box of 12 triangles tags as the `Cuboid`, ties included); on
+  smooth patches ghosts are reflected in interpolated corner normals and the wall curvature comes from the corner
+  normals or the CAD (the finite differences of the default are zero on facets). Exact volume, centroid and
+  inertia for `shape_volume` and `free_body`. Float32 and Float64. Measured per query on one thread: 0.56 / 1.2 /
+  3.9 µs in the wall band of spheres of 1 280 / 20 480 / 327 680 triangles, 14 / 63 / 300 µs deep inside them (the
+  worst case). Validated against `Ball`, `Cuboid`, `Cylinder` and CSG: the same clouds, roles and tags (ties of the
+  CSG aside), positions within the faceting error; a short isothermal flow past a polygonal disc differs from the
+  one past the `Ball` by 4.7e-3 (facet normals) and 1.4e-3 (interpolated) at 128 segments.
 
 ## 0.11.2 (2026-12-18)
 
