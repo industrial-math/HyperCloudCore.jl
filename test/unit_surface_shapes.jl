@@ -199,7 +199,7 @@ end
         n = normalize(p); t = normalize(cross(n, SVector(0.3, 0.1, 1.0)))
         abs(t' * boundary_hessian(sphc, p) * t - 1 / R) * R
     end < 0.02
-    @test boundary_hessian(TriangleSurface(vs, fs; smooth_normals = false), vs[1]) == zero(SMatrix{3, 3, Float64, 9})
+    @test boundary_hessian(TriangleSurface(vs, fs; smooth_normals = false), vs[1] * 1.01) == boundary_hessian(sph, vs[1] * 1.01)
     @test isapprox(shape_volume(sph), 4π / 3 * R^3; rtol = 3 * sag / R) && shape_volume(sph) < 4π / 3 * R^3
     vol, c, S = HyperCloudCore._mass_moments(sph, 0)
     @test norm(c) < 1e-14 && isapprox(S, vol * R^2 / 5 * I; rtol = 0.01)

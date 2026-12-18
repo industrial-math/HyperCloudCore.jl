@@ -220,7 +220,8 @@ or self-intersections, the generalized winding number, is not implemented.)
 - **Curvature** ([`boundary_hessian`](@ref)): `curvatures`, one symmetric `3 × 3` matrix per vertex (the Hessian of the
   signed distance, `(I - n n') / r` on a sphere of radius `r` around a solid ball; from CAD principal curvatures
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`), interpolated over the triangle; else one shape operator per triangle fitted to its corner
-  normals (Rusinkiewicz 2004). Zero with `smooth_normals = false` (facets).
+  normals (Rusinkiewicz 2004), also with `smooth_normals = false` (which only turns the interpolated normals off: a
+  slip wall without the curvature term is wrong at first order however fine the facets).
 - **Volume, centroid, inertia** are exact for the polyhedron: [`shape_volume`](@ref) and [`free_body`](@ref) use them.
 
 The input arrays are kept (fields `vertices`, `triangles`, `tags`, `normals`, `curvatures`, `crease_angle`,
@@ -447,7 +448,6 @@ boundary_normal(m::TriangleSurface{T}, x::SVector{3, T}) where {T} = _surface_pr
 boundary_tag(m::TriangleSurface{T}, x::SVector{3, T}) where {T} = _surface_probe(m, x)[3]
 boundary_face_normal(m::TriangleSurface{T}, x::SVector{3, T}) where {T} = _surface_probe(m, x)[4]
 function boundary_hessian(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
-    m.smooth_normals || return zero(SMatrix{3, 3, T, 9})
     _, _, _, _, f, bary = _surface_probe(m, x)
     m.curvatures === nothing && return m.fcurv[f]
     i, j, k = m.triangles[f]
@@ -479,7 +479,7 @@ and the face normal (lowest tag on ties); on smooth stretches the face normal in
 (`normals`, one per vertex from the CAD, or the average of the two segment normals) and the curvature
 ([`boundary_hessian`](@ref), `κ t t'` with `κ > 0` where the region is convex: `1/r` on a polygonal disc) interpolates
 per-vertex curvatures (`curvatures`, one number per vertex, or the turning angle of the polyline over the mean length of
-the two segments); zero at feature vertices and with `smooth_normals = false`. The area, centroid and second moments
+the two segments; across a feature vertex the other end's), also with `smooth_normals = false`. The area, centroid and second moments
 are exact for the polygon. The input arrays are kept as fields (`vertices`, `segments`, `tags`, `normals`,
 `curvatures`, `crease_angle`, `smooth_normals`).
 """
@@ -632,7 +632,6 @@ boundary_normal(m::PolylineShape{T}, x::SVector{2, T}) where {T} = _surface_prob
 boundary_tag(m::PolylineShape{T}, x::SVector{2, T}) where {T} = _surface_probe(m, x)[3]
 boundary_face_normal(m::PolylineShape{T}, x::SVector{2, T}) where {T} = _surface_probe(m, x)[4]
 function boundary_hessian(m::PolylineShape{T}, x::SVector{2, T}) where {T}
-    m.smooth_normals || return zero(SMatrix{2, 2, T, 4})
     _, _, _, nf, s, bary = _surface_probe(m, x)
     κ = bary[1] * m.ccurv[s][1] + bary[2] * m.ccurv[s][2]
     t = _tangent2(nf)

@@ -38,8 +38,9 @@ changelog.
   inertia for `shape_volume` and `free_body`. Float32 and Float64. Measured per query on one thread: 0.56 / 1.2 /
   3.9 µs in the wall band of spheres of 1 280 / 20 480 / 327 680 triangles, 14 / 63 / 300 µs deep inside them (the
   worst case). Validated against `Ball`, `Cuboid`, `Cylinder` and CSG: the same clouds, roles and tags (ties of the
-  CSG aside), positions within the faceting error; a short isothermal flow past a polygonal disc differs from the
-  one past the `Ball` by 4.7e-3 (facet normals) and 1.4e-3 (interpolated) at 128 segments.
+  CSG aside), positions within the faceting error. HyperCloud's Euler runner past a polygonal disc differs from the
+  run past the `Ball` by 5.7e-3 / 1.6e-3 / 3.2e-4 in the density with facet normals and 9.4e-4 / 1.5e-4 / 3.1e-5 with
+  interpolated normals at 128 / 512 / 2048 segments.
 
 ## 0.11.2 (2026-12-18)
 

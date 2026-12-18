@@ -44,9 +44,10 @@ search has no line-of-sight test, so thinner walls leak.
 - **Normals:** [`boundary_normal`](@ref) is the gradient of the distance (the facet normal in front of a facet, the
   direction to the closest edge or vertex elsewhere), which keeps the wall points exact. The normal a ghost is
   reflected in ([`boundary_face_normal`](@ref)) is, on a smooth patch, the corner normals interpolated over the
-  closest element: with facet normals the error of a flow past a curved wall is first order in the facet angle
-  (measured on a polygonal disc: 7.3e-3 with 64 and 4.7e-3 with 128 segments in the density of a short isothermal
-  run, 2.4e-3 and 1.4e-3 with interpolated normals). The corner normals are the CAD's (`normals`, one per
+  closest element: with facet normals the error of a flow past a curved wall is first order in the facet angle.
+  Measured with HyperCloud's Euler runner (Mach 0.34 past a disc of radius 0.15 in a channel, 12 620 particles,
+  `t = 0.6`), the largest density difference to the run past the `Ball` at 128 / 512 / 2048 segments: 5.7e-3 /
+  1.6e-3 / 3.2e-4 with facet normals, 9.4e-4 / 1.5e-4 / 3.1e-5 with interpolated ones. The corner normals are the CAD's (`normals`, one per
   vertex, where they lie within the crease angle of the element) or the angle-weighted average of the facet normals
   of the patch.
 - **Feature edges** separate patches: edges (2-D: vertices) between elements of different tags or turning by more
@@ -60,7 +61,9 @@ search has no line-of-sight test, so thinner walls leak.
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element, else a shape operator per
   triangle fitted to its corner normals (Rusinkiewicz), in 2-D the turning angle per length at the vertices
   (median errors of the mean curvature 1–3 % on the test spheres and tori; exact on a regular polygon).
-  `smooth_normals = false` turns interpolated normals and curvature off (facets, zero curvature).
+  `smooth_normals = false` turns the interpolated normals off (the ghosts are reflected in the facets) and keeps the
+  curvature: without it a slip wall misses the curvature term, an error that does not shrink with the facets (7e-2 in
+  the density of HyperCloud's Euler run past a disc at 128 to 2048 segments, against 9e-4 to 3e-5 with it).
 - **Volume, centroid, inertia** are those of the polyhedron (polygon), used by [`shape_volume`](@ref), the domain
   volume and [`free_body`](@ref).
 
