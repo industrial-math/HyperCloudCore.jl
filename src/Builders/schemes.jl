@@ -53,12 +53,16 @@ end
 
 function build_scheme(::Val{:Central}, conf::Dict, context::Dict)
     T, D, M, order, div_order = _scheme_basics(conf, context)
-    return CentralDivergence(T, D, M, order; div_order = div_order)
+    scheme = CentralDivergence(T, D, M, order; div_order = div_order)
+    _warn_discarded_wall_faces(:Central, get(context, :Flux, nothing), get(context, :Grid, nothing))
+    return scheme
 end
 
 function build_scheme(::Val{:WENO}, conf::Dict, context::Dict)
     T, D, M, order, div_order = _scheme_basics(conf, context)
-    return WENO(T, D, M, order; div_order = div_order)
+    scheme = WENO(T, D, M, order; div_order = div_order)
+    _warn_discarded_wall_faces(:WENO, get(context, :Flux, nothing), get(context, :Grid, nothing))
+    return scheme
 end
 
 # --- Flux Builder ---
