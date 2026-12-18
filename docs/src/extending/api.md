@@ -149,7 +149,7 @@ work as for the built-in shapes.
 | `boundary_tag(s, x) -> Int` | the tags of the ghosts (boundary conditions per piece) | `1` |
 | `boundary_face_normal(s, x) -> Space{D,T}` | behind convex edges: the face the tag names, which the ghost is reflected in | `boundary_normal` |
 | `boundary_hessian(s, x) -> SMatrix{D,D,T}` | the wall curvature `WallPoint.hessian` (slip walls on curved walls) | second differences of `signed_distance`, zero across kinks: zero on faceted surfaces |
-| `boundary_probe(s, x) -> (φ, n, tag, nothing, n_face)` | the grid build and the wall geometry (one call per point) | the four functions one after the other |
+| `boundary_probe(s, x) -> (φ, n, tag, nothing, n_face)` | the grid build and wall geometry (distance, normals, tag and owner together) | the four functions one after the other |
 | `shape_volume(s) -> T` | the domain volume, free bodies | lattice integration (2e6 signed distances) |
 
 Define `boundary_probe` when the functions share work (one closest-point query gives the distance, the normal and the
