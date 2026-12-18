@@ -634,7 +634,16 @@ mutable struct _LazyStates{F}
     list::Any
 end
 _LazyStates(make) = _LazyStates(make, nothing, nothing)
-_states_now(ls::_LazyStates, hg) = ls.list === nothing ? (ls.vecs = ls.make(); ls.list = _state_list(hg, ls.vecs)) : ls.list
+function _states_now(ls::_LazyStates, hg)
+    if ls.list === nothing
+        ls.vecs = ls.make()
+        ls.list = _state_list(hg, ls.vecs)
+    else
+        # Each sweep of a device grid makes a fresh host grid. Only its extra block arrays persist.
+        ls.list[1] = hg.rhos
+    end
+    return ls.list
+end
 _states_now(list, hg) = list
 _host_states(::_LazyStates) = true                        # (host vectors)
 _host_states(states) = all(st -> parent(st) isa Array, states)

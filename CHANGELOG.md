@@ -10,6 +10,18 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- Moving boundary pieces and free bodies on a block state split over devices (`BlockDevices`), which refused them. Every
+  part sweeps its own copy of the cloud in lockstep. Particle counts and a checksum of the ordered particle and wall
+  geometry are compared after each sweep, including every sub-interval of a delayed start. A free body's load is the
+  sum of the parts' partial stress moments in part order. Parts must use matching pieces and motions, and one body
+  may be shared only through a shared geometry. On two and four host parts, the tested prescribed pistons and rotating
+  bar without a cross-block source matched the single stepper bit for bit. A prescribed piston with an implicit
+  cross-block source and the tested free bodies agreed with the single stepper to round-off. Checkpoints restore
+  into another number of parts. Each part repeats the sweep on the host. Conservative wall faces remain unavailable
+  on a split state.
+
 ### Fixed
 
 - The Central and WENO builders warn once per scheme when conservative walls are requested and the scheme uses ordinary ghost walls.
