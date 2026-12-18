@@ -82,8 +82,8 @@ function _BVH(plo::Vector{SVector{D, T}}, phi::Vector{SVector{D, T}}; leaf::Int 
     end
     return _BVH{D, T}(lo, hi, left, count, order)
 end
-@inline _box_dist2(lo, hi, x::SVector{D, T}) where {D, T} = sum(abs2, max.(lo - x, x - hi, zero(T)))
-@inline _box_dist2(b::_BVH, node, x) = _box_dist2(b.lo[node], b.hi[node], x)
+@inline _aabb_dist2(lo, hi, x::SVector{D, T}) where {D, T} = sum(abs2, max.(lo - x, x - hi, zero(T)))
+@inline _box_dist2(b::_BVH, node, x) = _aabb_dist2(b.lo[node], b.hi[node], x)
 
 # The closest point on the mesh: (d², element, point, feature, barycentric coordinates). Elements at the same distance
 # (within round-off, see `_distance_tie`) go to the lowest tag, then the lowest element index, so that a tie is
@@ -409,6 +409,7 @@ struct TriangleSurface{T} <: AbstractShape{3, T}
     cnormal::Vector{NTuple{3, SVector{3, T}}}    # corner normals within the patch
     fcurv::Vector{SMatrix{3, 3, T, 9}}           # shape operator per triangle (from the corner normals)
     bvh::_BVH{3, T}
+    interior_radius2::T                         # squared clearance of a conservative ball about the centroid
     volume::T
     centroid::SVector{3, T}
     second::SMatrix{3, 3, T, 9}                  # ∫ (x - c)(x - c)' dV
@@ -551,20 +552,33 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
         u = _unit(V[j] - V[i]); w = cross(fn[f], u)
         es = (V[j] - V[i], V[k] - V[j], V[i] - V[k])
         dn = (cn[f][2] - cn[f][1], cn[f][3] - cn[f][2], cn[f][1] - cn[f][3])
-        A = zeros(T, 6, 3); r = zeros(T, 6)
+        A = zeros(MMatrix{6, 3, T, 18})
+        r = zeros(MVector{6, T})
         for e in 1:3
             eu, ew = dot(es[e], u), dot(es[e], w)
             A[2e - 1, 1] = eu; A[2e - 1, 2] = ew; r[2e - 1] = dot(dn[e], u)
             A[2e, 2] = eu;     A[2e, 3] = ew;     r[2e] = dot(dn[e], w)
         end
-        s = A \ r
+        Q, R = qr(SMatrix(A))
+        s = UpperTriangular(R) \ (Q' * SVector(r))
         SMatrix{3, 3, T, 9}(s[1] * (u * u') + s[2] * (u * w' + w * u') + s[3] * (w * w'))
     end
     all(H -> all(isfinite, H), fc) ||
         throw(MeshDefectError("triangle surface", ["fitted curvature is outside the representable range"]))
-    bvh = _BVH([min.(V[i], V[j], V[k]) for (i, j, k) in F], [max.(V[i], V[j], V[k]) for (i, j, k) in F])
-    return TriangleSurface{T}(V, F, tg, Nc, Hc, Float64(crease_angle), smooth_normals, fn, vps, eadj, esharp, vsharp,
-                              vstart, vlist, cn, fc, bvh, T(vol), x0 + SVector{3, T}(cm), SMatrix{3, 3, T, 9}(S))
+    face_lo = [min.(V[i], V[j], V[k]) for (i, j, k) in F]
+    face_hi = [max.(V[i], V[j], V[k]) for (i, j, k) in F]
+    bvh = _BVH(face_lo, face_hi)
+    centroid = x0 + SVector{3, T}(cm)
+    moments = (T(vol), centroid, SMatrix{3, 3, T, 9}(S))
+    args = (V, F, tg, Nc, Hc, Float64(crease_angle), smooth_normals, fn, vps, eadj, esharp, vsharp, vstart, vlist, cn, fc, bvh)
+    mesh = TriangleSurface{T}(args..., zero(T), moments...)
+    # Each facet lies in its box, giving a lower bound on the clearance. Allow for
+    # round-off in the box distance and confirm that the centroid lies in the solid.
+    scale = max(maximum(abs, bvh.lo[1]), maximum(abs, bvh.hi[1]))
+    clearance = sqrt(minimum(i -> _aabb_dist2(face_lo[i], face_hi[i], centroid), 1:nf))
+    radius = max(zero(T), clearance - 32eps(T) * scale)
+    radius2 = radius > 0 && signed_distance(mesh, centroid) < 0 ? radius^2 : zero(T)
+    return TriangleSurface{T}(args..., radius2, moments...)
 end
 
 function _triangle_fan_normals(F, fn::Vector{SVector{3, T}}, eadj, esharp, Nc, cosc, corner_angle) where {T}
@@ -692,6 +706,12 @@ function _surface_hessian(m::TriangleSurface, f, bary)
     return bary[1] * m.curvatures[i] + bary[2] * m.curvatures[j] + bary[3] * m.curvatures[k]
 end
 bounding_box(m::TriangleSurface) = (m.bvh.lo[1], m.bvh.hi[1])
+function _inside(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
+    lo, hi = bounding_box(m)
+    all(lo .<= x .<= hi) || return false
+    sum(abs2, x - m.centroid) < m.interior_radius2 && return true
+    return signed_distance(m, x) <= zero(T)
+end
 shape_volume(m::TriangleSurface; kwargs...) = m.volume
 _mass_moments(m::TriangleSurface, samples::Int) = (m.volume, m.centroid, m.second)
 

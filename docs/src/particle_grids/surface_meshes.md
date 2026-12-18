@@ -18,52 +18,46 @@ profile = PolylineShape(points, [(k, mod1(k + 1, n)) for k in 1:n])
 
 ## What the mesh must be
 
-The sign of the distance is taken from the angle-weighted pseudonormal of the closest feature (face, edge or vertex;
-Bærentzen and Aanæs), which is exact on a closed, consistently and outward oriented mesh and wrong somewhere
-otherwise. The constructors therefore check, and refuse a mesh that fails with a [`MeshDefectError`](@ref) listing every
-kind of defect with its count and up to five locations:
+The closest feature's angle-weighted pseudonormal (Bærentzen and Aanæs) gives the sign of the distance.
+The method assumes closed, consistently oriented boundaries without self-intersections or contact between
+components. The constructors check the conditions below and report detected defects in [`MeshDefectError`](@ref)
+with counts and up to five locations each.
 
 | Check | 3-D | 2-D |
 |---|---|---|
-| closed | every edge belongs to exactly two triangles | every vertex ends one segment and starts one |
-| consistent orientation | every edge is used once in each direction | (the same) |
-| outward | enclosed volume > 0 (triangles counter-clockwise seen from outside) | enclosed area > 0 (outer loops counter-clockwise, holes clockwise) |
-| no degenerate elements | no repeated vertex, no zero area | no zero length |
-| tags | ≥ 1 | ≥ 1 |
+| closed and consistently oriented | two triangles per edge, one in each direction, and one connected link per used vertex | each used vertex ends one segment and starts one |
+| component orientation | triangles face out of solids and into cavities, alternating with nesting depth | outer loops run counter-clockwise, cavity loops clockwise, alternating with nesting depth |
+| valid elements | distinct triangles with distinct vertices and adequate area | distinct segments of nonzero length |
+| valid coordinates, tags and CAD data | finite vertices, positive integer tags, finite nonzero CAD normals and finite symmetric curvature matrices | same, with scalar curvatures |
 
-Several closed components (a body with a hole through it, several bodies) are fine. Meshes with holes, overlapping
-components or self-intersections need another sign (the generalized winding number), which is not implemented: repair
-them in the converter. The mesh's walls must be thicker than the stencil (about five particle spacings): the neighbour
-search has no line-of-sight test, so thinner walls leak.
+A triangle's edge cross product must have norm greater than `sqrt(32eps(T))` times the squared length of its longest
+edge. This limits the uncertainty in closest-feature and curvature calculations. Repair overlapping components and
+self-intersections in the converter. The constructors check nesting orientation for closed components and assume
+their boundaries are disjoint. The mesh's walls must be thicker than the stencil (about five particle spacings)
+because neighbours can otherwise cross the wall.
 
 ## Distance, normals, tags, curvature
 
-- **Distance:** exact, through a bounding-volume tree (axis-aligned boxes, median splits, a deterministic build), so
-  the cloud and the wall geometry follow the facets. A lattice point on a facet has distance 0 and is interior,
-  as on a `Cuboid` face.
-- **Normals:** [`boundary_normal`](@ref) is the gradient of the distance (the facet normal in front of a facet, the
-  direction to the closest edge or vertex elsewhere), which keeps the wall points exact. The normal a ghost is
-  reflected in ([`boundary_face_normal`](@ref)) is, on a smooth patch, the corner normals interpolated over the
-  closest element: with facet normals the error of a flow past a curved wall is first order in the facet angle.
-  Measured with HyperCloud's Euler runner (Mach 0.34 past a disc of radius 0.15 in a channel, 12 620 particles,
-  `t = 0.6`), the largest density difference to the run past the `Ball` at 128 / 512 / 2048 segments: 5.7e-3 /
-  1.6e-3 / 3.2e-4 with facet normals, 9.4e-4 / 1.5e-4 / 3.1e-5 with interpolated ones. The corner normals are the CAD's (`normals`, one per
-  vertex, where they lie within the crease angle of the element) or the angle-weighted average of the facet normals
-  of the patch.
-- **Feature edges** separate patches: edges (2-D: vertices) between elements of different tags or turning by more
-  than `crease_angle` (default 30°). Behind a feature the element the point is farthest outside of names the tag and
-  the face normal, with the lowest tag winning a tie, the rule of [`Cuboid`](@ref): a box given as 12 triangles
-  tags every point as the `Cuboid` does, the edges and corners of the ghost band and the bisecting planes
-  included. A CSG of boxes decides those ties by the first piece instead, so an L-shaped prism as a mesh and as a
-  difference of boxes give different tags to the ghosts equally far outside two faces (and the same everywhere else).
+- **Distance.** The bounding-volume tree computes closest-point distances to floating-point precision. Membership
+  near zero is sensitive to rounding in the mesh and query coordinates.
+- **Normals.** [`boundary_normal`](@ref) is the signed-distance gradient where it is defined. The normal a ghost is
+  reflected in ([`boundary_face_normal`](@ref)) interpolates the corner normals on smooth patches. A connected
+  fan of facets at a vertex shares one angle-weighted corner normal. A supplied CAD normal takes precedence when it
+  agrees with every facet in the fan within the crease angle. In HyperCloud's Euler run past a polygonal disc
+  (Mach 0.34, radius 0.15, 12 620 particles, `t = 0.6`), the largest density differences from the [`Ball`](@ref)
+  run for 128 / 512 / 2048 segments were 5.7e-3 / 1.6e-3 / 3.2e-4 using segment normals and
+  9.4e-4 / 1.5e-4 / 3.1e-5 using interpolated ones.
+- **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
+  (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
+  The lowest tag wins round-off ties, as for [`Cuboid`](@ref). At equal distances the CSG of two boxes can pick
+  a different tag because it gives the first piece priority.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element, else a shape operator per
   triangle fitted to its corner normals (Rusinkiewicz), in 2-D the turning angle per length at the vertices
   (median errors of the mean curvature 1–3 % on the test spheres and tori; exact on a regular polygon).
-  `smooth_normals = false` turns the interpolated normals off (the ghosts are reflected in the facets) and keeps the
-  curvature: without it a slip wall misses the curvature term, an error that does not shrink with the facets (7e-2 in
-  the density of HyperCloud's Euler run past a disc at 128 to 2048 segments, against 9e-4 to 3e-5 with it).
+  With `smooth_normals = false`, ghosts use the selected facet or segment normal and retain the wall curvature
+  in that face's tangent basis. A rim ghost uses the curvature of its selected face.
 - **Volume, centroid, inertia** are those of the polyhedron (polygon), used by [`shape_volume`](@ref), the domain
   volume and [`free_body`](@ref).
 
@@ -80,8 +74,11 @@ one thread (closest point and sign, no allocation; Float32 the same):
 | torus, 131 072 triangles | 1.1 µs | | |
 | polygon, 128 / 2 048 / 32 768 segments | 0.13 / 0.29 / 0.92 µs | | |
 
-The grid build makes one query per lattice point of the canvas and a few per particle near the wall; points deep
-inside a large curved body are the expensive ones.
+The grid classifies the lattice and makes additional distance, tag and wall-geometry queries for placement and
+reflection. Triangle surfaces can classify points in a conservative ball about the centroid without visiting the
+tree when the centroid is inside. Domain volume can be analytic for a single mesh. If the shape uses the fallback
+integration, for example a box with a mesh subtracted, it evaluates signed distance at roughly two million
+sample points by default. In one measured box-minus-sphere case with 20,480 triangles, volume integration took 9.6 s.
 
 ## Reference
 

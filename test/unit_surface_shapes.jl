@@ -516,6 +516,8 @@ end
         end
         @test !isempty(jumps) && maximum(jumps) < 1e-6
     end
+    flat_sphere = TriangleSurface(v, f; smooth_normals = false)
+    @test boundary_face_normal(flat_sphere, 1.1 * v[1]) in (flat_sphere.fnormal[i] for i in eachindex(f) if 1 in f[i])
     disc, seg = _disc_poly(16)
     flat = PolylineShape(disc, seg; smooth_normals = false)
     x = 1.1 * disc[1]
@@ -540,4 +542,19 @@ end
     tree = HyperCloudCore._BVH(points, points; leaf = 2)
     @test tree.order == [6, 2, 4, 5, 3, 1, 8, 7]
     @test all(i -> tree.left[i] <= 0 || tree.hi[tree.left[i]][1] <= tree.lo[tree.left[i] + 1][1], eachindex(tree.left))
+end
+
+@testset "Conservative mesh interior ball" begin
+    v, f = _icosphere(2; center = (1., 2., 3.))
+    sphere = TriangleSurface(v, f)
+    @test 0.9 < sqrt(sphere.interior_radius2) < 1
+    v, f = _torus(24, 16)
+    torus = TriangleSurface(v, f)
+    @test torus.interior_radius2 == 0
+    hc = HyperCloudCore
+    for m in (sphere, torus)
+        lo, hi = bounding_box(m)
+        samples = (lo + SVector(p) .* (hi - lo) for p in Iterators.product(-0.2:0.1:1.2, -0.2:0.1:1.2, -0.2:0.1:1.2))
+        @test all(x -> hc._inside(m, x) == (signed_distance(m, x) <= 0), samples)
+    end
 end
