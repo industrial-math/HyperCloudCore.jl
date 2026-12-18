@@ -801,11 +801,11 @@ split over devices, see [`BlockDevices`](@ref): such a stepper steps through the
 
 `sources` are [`BlockSourceTerm`](@ref)s. Explicit ones enter the right-hand side of every stage after a
 reduction over the blocks at the stage state; implicit ones are solved at stages with
-`abs(a_ii) > T(1e-14)` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
+`abs(a_ii) > sqrt(eps(T))` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
 `K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
 evaluated explicitly at the others. Implicit block sources require an IMEX tableau with at least one solve stage.
 The explicit part of the tableau may be any explicit RK method. The standard stepper can evaluate its point
-sources explicitly in every stage and warns for an exactly zero diagonal.
+sources explicitly in every stage and warns when the tableau has no solve stage.
 
 `mood` works as in the standard stepper (the stage-wise fixed point, the Euler substeps of SSP tableaus, the
 forcing halos), with the particle's order shared by all its blocks: the criterion (`MOODu1`, `MOODu2`, `OnlyMOOD`,
@@ -1146,7 +1146,7 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
         _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
     has_moving_pieces(pg.geometry) &&
-        _with_block_vectors(v -> sweep_boundaries!(pg, time, time + dt, max_order; states = v), bs, pg)
+        _with_block_vectors(v -> sweep_boundaries!(pg, time + dt, max_order; states = v), bs, pg)
     return nothing
 end
 

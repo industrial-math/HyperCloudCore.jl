@@ -476,7 +476,7 @@ function _step_moving_parts!(devs::BlockDevices{D, W, T}, time, dt::T, bodies::B
     _sync_split_boundaries!(devs, T(time), max_order)
     _step_parts!(devs, parts, devs.pde, time, dt, bodies ? _part_stress_moments! : nothing)
     _parts_sweep!(devs, "sweep of the moving pieces", time + dt) do pt
-        _with_block_vectors(v -> sweep_boundaries!(pt.pg, time, time + dt, max_order; states = v), pt.bs, pt.pg)
+        _with_block_vectors(v -> sweep_boundaries!(pt.pg, time + dt, max_order; states = v), pt.bs, pt.pg)
     end
     return nothing
 end

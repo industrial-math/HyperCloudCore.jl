@@ -33,7 +33,7 @@ Adapt.adapt_structure(to, sb::SharedBuffers{D, M, T}) where {D, M, T} = SharedBu
 # Kernel view of a grid: geometry (closures, boundary map), scratch buffers and reordering stay on the host.
 Adapt.adapt_structure(to, pg::ParticleGrid) = ParticleGrid(
     adapt(to, pg.meta), nothing, pg.domain, adapt(to, pg.core), nothing, adapt(to, pg.neighbor), nothing,
-    adapt(to, pg.bins), pg.mover, adapt(to, pg.rhos), adapt(to, pg.curvatures))
+    adapt(to, pg.bins), pg.mover, adapt(to, pg.rhos))
 
 Adapt.adapt_structure(to, ib::InteractionBuffer{D, M, T}) where {D, M, T} = InteractionBuffer{D, M, T}(
     adapt(to, ib.df_flux), adapt(to, ib.df_scratch), adapt(to, ib.mask))
@@ -81,7 +81,7 @@ function device_grid(::Type{AT}, pg::ParticleGrid{D, M, T}) where {AT <: Abstrac
     nd_host = with_slot_layout(nd_host, m.N, AT === Array ? RowMajorSlots : SlotMajorSlots)
     neighbor = AT === Array ? nd_host : adapt(to, nd_host)
     return ParticleGrid(meta, pg.geometry, pg.domain, adapt(to, pg.core), adapt(to, pg.shared), neighbor,
-                        pg.reorder, adapt(to, pg.bins), pg.mover, adapt(to, pg.rhos), adapt(to, pg.curvatures))
+                        pg.reorder, adapt(to, pg.bins), pg.mover, adapt(to, pg.rhos))
 end
 
 """

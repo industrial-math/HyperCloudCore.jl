@@ -283,9 +283,11 @@ The one time integrator: explicit RK and IMEX share this struct, since an explic
 and implicit terms. With an explicit tableau (`a = 0` and `b = 0`), implicit terms are applied explicitly (their `evaluate_source`
 at every stage, weighted like the flux divergence; the constructor warns), since there is no implicit part
 to solve them with; a tableau whose implicit part has a zero diagonal (e.g. `a = 0`, `b ≠ 0`) is kept as given and
-also evaluates them explicitly, with a warning. A stage solves only when `abs(a[i, i]) > T(1e-14)`, with
-`T` the tableau's scalar type. Smaller nonzero coefficients retain their weights and do not introduce a
-warning. Several implicit sources are solved one after another per stage
+also evaluates them explicitly, with a warning. A stage solves only when `abs(a[i, i]) > sqrt(eps(T))`, with
+`T` the tableau's scalar type (up to 0.11: `T(1e-14)`). Smaller nonzero coefficients retain their weights, are
+evaluated explicitly like a zero diagonal. If a custom tableau has nonzero diagonals but none above the solve
+threshold in magnitude, the constructor warns and keeps the tableau's weights.
+Several implicit sources are solved one after another per stage
 (`U → implicit_solve(S₁, U) → implicit_solve(S₂, ·) …`), a first-order splitting inside the stage: the stage
 relation `Y = U + Δt a_ii ΣS(Y)` holds only for a single implicit source (or commuting ones). If `pg.mover` is
 not `NoGridMover`, particle positions are integrated as additional stage variables of the same tableau (see
@@ -430,17 +432,16 @@ function _implicit_sources_tableau(tableau::IMEXButcherTableau, has_implicit::Bo
     any(i -> _solves_implicit(tableau, i), 1:num_stages(tableau)) && return tableau
     pipeline === :block &&
         throw(ArgumentError("BlockTimeStepper: implicit block sources need an IMEX tableau with a stage satisfying " *
-                            "abs(a[i, i]) > T(1e-14) (e.g. IMEX_ARS222_Tableau with default coefficients). " *
+                            "abs(a[i, i]) > sqrt(eps(T)) (e.g. IMEX_ARS222_Tableau with default coefficients). " *
                             "Explicit sources work with any tableau."))
-    # A custom nonzero diagonal below the solve threshold has always run without a warning.
-    all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau)) || return tableau
     if all(iszero, tableau.a) && all(iszero, tableau.b)     # no implicit part
         @warn "Implicit source terms given with a purely explicit tableau: they are applied explicitly, with the " *
               "explicit weights of the tableau (no implicit solve)."
         return _explicit_implicit_part(tableau)
     end
-    # e.g. a hand-made `a = 0`, `b ≠ 0`: kept as given, but no stage solves anything either
-    @warn "Implicit source terms given with a tableau whose implicit part has a zero diagonal: they are " *
+    reason = all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau)) ?
+             "a zero diagonal" : "no diagonal entry with abs(a[i, i]) > sqrt(eps(T))"
+    @warn "Implicit source terms given with a tableau whose implicit part has $reason: they are " *
           "evaluated explicitly, with the implicit weights of the tableau (no implicit solve)."
     return tableau
 end
@@ -527,7 +528,7 @@ _boundary_sync_time(t0::T, t::T, k, n) where {T} = k == n ? t : t0 + (t - t0) * 
 function _sync_boundary_interval!(pg::ParticleGrid, t, max_order, states)
     place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, t)
     pg.neighbor(pg)
-    sweep_boundaries!(pg, pg.meta.sweep_time, t, max_order; states)
+    sweep_boundaries!(pg, t, max_order; states)
     return nothing
 end
 
@@ -674,7 +675,15 @@ end
 # The storage plan and the step share these tests for consumers of a stage RHS: later tableau rows, the final
 # weight, and the Euler substeps MOOD checks. An implicit diagonal may also need the RHS for the solve.
 # A coefficient below the solve threshold can still be a nonzero weight.
-_solves_implicit(bt::IMEXButcherTableau{T}, i::Int) where {T} = abs(bt.a[i, i]) > T(1e-14)
+_solves_implicit(bt::IMEXButcherTableau{T}, i::Int) where {T} = abs(bt.a[i, i]) > _implicit_solve_threshold(T)
+
+# The solve threshold of a diagonal. The RHS of a stage with a single implicit source is recovered from the solve,
+# K_I = (U_out - U_in) / (Δt a_ii): the rounding of U_out (a relative eps(T)) costs the stage eps(T) / |a_ii| of the
+# state, which stays below half the digits for |a_ii| > sqrt(eps(T)). A smaller diagonal is evaluated explicitly, as
+# a zero one (the two differ by O(a_ii Δt λ)). Up to 0.11 the threshold was T(1e-14): a Float32 sole diagonal 1e-12
+# with b = 1 returned the initial state (the recovered RHS was 0), a Float64 first diagonal nextfloat(1e-14) before a
+# row (0.5, 0.5) converged at order -2.3 instead of 2. Every built-in diagonal is at least 0.2.
+_implicit_solve_threshold(::Type{T}) where {T <: AbstractFloat} = sqrt(eps(T))
 _explicit_rhs_used(bt, i::Int, substeps::Bool) = substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)
 _implicit_rhs_used(bt::IMEXButcherTableau, i::Int, substeps::Bool) =
     _solves_implicit(bt, i) || substeps || _column_used(bt.a, bt.b, i, i)
@@ -1045,16 +1054,22 @@ end
 
 # Every implicit term of the candidate of checkpoint `i`, for the diagnostics and the criteria that ask for them
 # (`_needs_implicit_parts`: the tolerance of `MOODk`, the transport part of `BeforeImplicit`): `(K_j, c_j)` over the
-# stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
-# sources applied explicitly): `h` for the stage it starts from. (Point values: in the content form of a moving grid the
+# stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage uses `Δt a_ij` for earlier stages
+# and includes its own diagonal only if it solved. The final combination uses `Δt b_j`. An Euler substep applies the
+# source explicitly with weight `h` at its starting stage. (Point values: in the content form of a moving grid the
 # terms carry the stage volumes, which this ignores.)
 function _mood_implicit_parts(ts::_Stages{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
     ((_needs_implicit_parts(ts.mood.criterion) || ts.work.diagnostics !== nothing) && with_implicit) || return nothing
     s, bt = ts.num_stages, ts.tableau
     S  = Val(length(ts.K_I_stages))
-    cs = _checks_substeps(ts) ? ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S) :
-         i <= s               ? ntuple(j -> j <= i ? T(dt * bt.a[i, j]) : zero(T), S) :
-                                ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
+    cs = if _checks_substeps(ts)
+        ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S)
+    elseif i <= s
+        last = _solves_implicit(bt, i) ? i : i - 1
+        ntuple(j -> j <= last ? T(dt * bt.a[i, j]) : zero(T), S)
+    else
+        ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
+    end
     return (_written_rhs(ts, Val(:I), true), cs)
 end
 
@@ -1286,7 +1301,7 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     else
         _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
-    has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time, time + dt, max_order)
+    has_moving_pieces(pg.geometry) && sweep_boundaries!(pg, time + dt, max_order)
     return nothing
 end
 

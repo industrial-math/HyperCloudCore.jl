@@ -61,7 +61,7 @@ end
     share = (h / 2) * wf(offset(x[i])^2) / S
     place_ghosts!(pg, pg.core.positions, 0.0, 0.01)
     pg.neighbor(pg)
-    report = sweep_boundaries!(pg, 0.0, 0.01, 1)
+    report = sweep_boundaries!(pg, 0.01, 1)
     @test report.inserted == report.removed == 0
     @test report.mass_residual ≈ State{1, Float64}(h / 2)
     @test pg.core.volumes[i] - volume ≈ share

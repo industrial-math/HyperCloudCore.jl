@@ -193,15 +193,14 @@ struct ParticleGrid{D, M, T, WF, GM, N_OFF, Geom, META, CORE, SH, NB, RD, BINS, 
     mover::GM
 
     rhos::VS
-    curvatures::VS
 end
 
 function ParticleGrid(meta, geometry, domain::ComputationalDomain{D, T}, core::ParticleGridCore{D, T}, shared,
                       neighbor::NeighborData{D, T, WF}, reorder, bins::GlobalBins{D, T, N_OFF}, mover::GM,
-                      rhos::VS, curvatures::VS) where {D, T, WF, N_OFF, GM, M, VS <: AbstractVector{State{M, T}}}
+                      rhos::VS) where {D, T, WF, N_OFF, GM, M, VS <: AbstractVector{State{M, T}}}
     return ParticleGrid{D, M, T, WF, GM, N_OFF, typeof(geometry), typeof(meta), typeof(core), typeof(shared),
                         typeof(neighbor), typeof(reorder), typeof(bins), VS}(
-        meta, geometry, domain, core, shared, neighbor, reorder, bins, mover, rhos, curvatures)
+        meta, geometry, domain, core, shared, neighbor, reorder, bins, mover, rhos)
 end
 
 # The neighbour search lists one periodic image of every particle, the nearest (`get_distance`): with a period below
@@ -336,7 +335,7 @@ function ParticleGrid(
     )
 
     pg = ParticleGrid(meta, geom, comp_domain, core, shared, neighbors, reorder, bins, mover,
-                      Growable(zeros(State{M, T}, N)), Growable(zeros(State{M, T}, N)))
+                      Growable(zeros(State{M, T}, N)))
 
     # The spatial reordering only needs positions and the canvas box, so the neighbour search is run
     # once, after the particles have been laid out in memory.
@@ -613,7 +612,6 @@ Makes room for `req_capacity` particles in every per-particle array of the grid 
 """
 @inline function ensure_capacity!(pg::ParticleGrid, req_capacity::Int)
     ensure_capacity!(pg.rhos, req_capacity)
-    ensure_capacity!(pg.curvatures, req_capacity)
     ensure_capacity!(pg.core, req_capacity)
     ensure_capacity!(pg.shared, req_capacity)
     ensure_capacity!(pg.reorder, req_capacity)

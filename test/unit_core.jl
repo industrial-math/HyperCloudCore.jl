@@ -137,8 +137,25 @@ end
     @test param2uvec(SVector(6.0, 7.0)) == SVector(6.0, 7.0)
     @test param2uvec((1, 2.0)) isa SVector{2, Float64}              # mixed tuples are promoted (was SVector{2, Real})
     @test ExponentialWeightFunction(1.0, 0.25f0) isa ExponentialWeightFunction{Float64}   # mixed types promoted
-    @test ExponentialWeightFunction(1, 2) isa ExponentialWeightFunction{Float64} && InverseWeightFunction(1, 2)(1.0) ≈ 1   # integers: Float64
-    @test InverseWeightFunction(1, 0.5) isa InverseWeightFunction{Float64}
+    @test ExponentialWeightFunction(1, 2) isa ExponentialWeightFunction{Float64} && InverseWeightFunction(2)(1.0) ≈ 1   # integers: Float64
+    @test InverseWeightFunction(0.5) isa InverseWeightFunction{Float64} && InverseWeightFunction(0.5f0) isa InverseWeightFunction{Float32}
+    # `alpha` had no effect on the inverse kernel: the old two-argument forms are deprecated, forward to the one-argument
+    # form (same float type as before) and give the same weights bit for bit
+    @test (@test_deprecated InverseWeightFunction(1, 0.5)) === InverseWeightFunction(0.5)
+    @test (@test_deprecated InverseWeightFunction(1.0, 0.25f0)) === InverseWeightFunction(0.25)
+    @test (@test_deprecated InverseWeightFunction{Float32}(3, 0.5)) === InverseWeightFunction(0.5f0)
+    for T in (Float32, Float64), d in (0, 1e-13, 1e-6, 0.01, 0.3, 1, 7.5)
+        @test InverseWeightFunction(T(0.5))(d) === one(T) / (T(d) + T(1e-12))
+    end
+    # the builder: `:inverse` needs no `:alpha`; an `:alpha` (saved configurations) is ignored with a warning
+    for T in (Float32, Float64)
+        ctx() = Dict{Symbol, Any}(:T => T, :max_dx => T(0.1))
+        @test build_weights(Dict(:name => :inverse, :range => 2.5), ctx()) === InverseWeightFunction(T(2.5) * T(0.1))
+        c = ctx()
+        @test (@test_logs (:warn, r":alpha` has no effect") build_weights(Dict(:name => :inverse, :range => 2.5, :alpha => 3.0), c)) ===
+              InverseWeightFunction(T(2.5) * T(0.1))
+        @test c[:interp_range] === T(2.5) * T(0.1)
+    end
 
     @test param2xvec(-1.5) == SVector(-1.5)
     @test param2xvec((0.0, 1.0)) isa SVector{2, Float64}
@@ -198,7 +215,7 @@ end
     cap = ceil(Int, req * 1.25)
     HyperCloudCore.ensure_capacity!(pg, req)
 
-    for v in (pg.rhos, pg.curvatures,
+    for v in (pg.rhos,
               pg.core.positions, pg.core.is_boundary, pg.core.volumes, pg.core.tags, pg.core.particle_orders,
               pg.core.normals, pg.core.wall_distances,
               pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.bit_buffer, pg.shared.int_buffer,
@@ -386,14 +403,14 @@ end
             k = perm[i]
             pg.core.positions[i] = pos0[k]; pg.rhos[i] = f(pos0[k]); pg.core.tags[i] = k
             pg.core.volumes[i] = k / N; pg.core.particle_orders[i] = k; pg.core.is_boundary[i] = isodd(k)
-            pg.curvatures[i] = f(pos0[k])
+            pg.core.wall_distances[i] = 2k
         end
         v0 = pg.meta.geometry_version
         pg.reorder(pg)
         @test pg.core.positions[1:N] == pos0
         @test all(i -> pg.rhos[i] == f(pg.core.positions[i]) && pos0[pg.core.tags[i]] == pg.core.positions[i], 1:N)
         @test all(i -> (k = pg.core.tags[i]; pg.core.volumes[i] == k / N && pg.core.particle_orders[i] == k &&
-                       pg.core.is_boundary[i] == isodd(k) && pg.curvatures[i] == f(pos0[k])), 1:N)
+                       pg.core.is_boundary[i] == isodd(k) && pg.core.wall_distances[i] == 2k), 1:N)
         fill!(view(pg.core.is_boundary, 1:N), false)
         @test pg.meta.geometry_version > v0
         fill!(view(pg.core.tags, 1:N), 0)
@@ -502,10 +519,11 @@ end
         # rules for another float type: a clear error (a bare MethodError before)
         @test_throws ArgumentError adapt_particles!(pg32, ParticleAdaptivity(), 1)
         @test_throws MethodError adapt_particles!(pg32, ParticleAdaptivity(Float32), 1.5)
-        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; samples_per_dx = 0)
-        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; clearance = -0.25)
-        @test_throws ArgumentError sweep_boundaries!(pg32, 0f0, 0.1f0, 1; min_gap = 0)
-        @test sweep_boundaries!(pg32, 0f0, 0.1f0, 1).inserted == 0                              # no moving pieces: nothing to do
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0.1f0, 1; samples_per_dx = 0)
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0.1f0, 1; clearance = -0.25)
+        @test_throws ArgumentError sweep_boundaries!(pg32, 0.1f0, 1; min_gap = 0)
+        @test sweep_boundaries!(pg32, 0.1f0, 1).inserted == 0                              # no moving pieces: nothing to do
+        @test (@test_deprecated sweep_boundaries!(pg32, 0f0, 0.1f0, 1)).inserted == 0         # the old form forwards
     end
 
     @testset "Narrow ghost band equals the brute-force selection" begin

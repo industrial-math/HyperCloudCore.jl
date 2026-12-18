@@ -1703,3 +1703,61 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test HyperCloudCore._kernel_op(Array, ReflectOp()) === ReflectOp() && HyperCloudCore._kernel_op(Array, nothing) === nothing
     end
 end
+
+@testset "Block stepper: tiny implicit diagonals behave like zero ones" begin
+    # The block stepper recovers the RHS of a single implicit block source from the solve as the standard one does
+    # (`K_I = (U_out - U_in) / (Δt a_ii)`). Mean relaxation without transport, τ = 1/200, two blocks of two components
+    # starting at (2, 0): the deviations from the mean decay as exp(-t/τ). First diagonal nextfloat(1e-14) before the
+    # row (1/2, 1/2) = b, t = 0.025, n = 20 and 40 steps: order -2.6 (first diagonal 1e-12: 0.5) with the threshold
+    # T(1e-14) (up to 0.11), now the trapezoidal rule of a zero first diagonal (order 2.0), bit for bit.
+    function relax(γ, n)
+        eq = DiscreteTransport(Val(2), [(0.0,), (0.0,), (0.0,), (0.0,)])
+        pg = block_pg_1d(10, 2)
+        bs = BlockState(eq, pg)
+        set_block_states!((x, b) -> State{2, Float64}(2.0, 0.0), bs, pg)
+        a = [γ 0; 0.5 0.5]
+        bt = IMEXButcherTableau(a, zero(a), vec(sum(a; dims = 2)), zeros(2), [0.5, 0.5], zeros(2))
+        ts = BlockTimeStepper(eq, MUSCL(Float64, 1, 2, 2, NoLimiter(), RusanovFlux()), (BlockSourceTerm(MeanRelaxation(1 / 200)),), bt)
+        dt = 0.025 / n
+        for k in 0:(n - 1); ts(eq, pg, bs, k * dt, dt); end
+        return [block_view(bs, b)[i][k] for b in 1:bs.nb for i in 1:pg.meta.N for k in 1:2]
+    end
+    exact = [isodd(k) ? 1 + exp(-5) : 1 - exp(-5) for b in 1:2 for i in 1:10 for k in 1:2]
+    err(γ, n) = maximum(abs, relax(γ, n) .- exact)
+    @test log2(err(0.0, 20) / err(0.0, 40)) > 1.9
+    for γ in (nextfloat(1e-14), 1e-12)
+        @test relax(γ, 20) == relax(0.0, 20) && relax(γ, 40) == relax(0.0, 40)
+        @test log2(err(γ, 20) / err(γ, 40)) > 1.9
+    end
+    # without a stage that solves, implicit block sources are refused, as with a zero diagonal (Float32 sole diagonal 1e-12)
+    @test_throws ArgumentError HyperCloudCore._implicit_sources_tableau(IMEXButcherTableau(fill(1f-12, 1, 1), zeros(Float32, 1, 1),
+        zeros(Float32, 1), zeros(Float32, 1), ones(Float32, 1), zeros(Float32, 1)), true, :block)
+end
+
+@testset "BeforeImplicit with a skipped block-source diagonal" begin
+    function relax_with_mood(γ)
+        T = Float32
+        eq = DiscreteTransport(Val(2), fill((0f0,), 4); T)
+        pg = block_pg_1d(20, 2; T)
+        bs = BlockState(eq, pg)
+        set_block_states!(bs, pg) do x, b
+            u = 1f0 + 0.2f0 * sin(T(pi) * x[1])
+            return State{2, T}(u, -u)
+        end
+        a = T[0.5 0; 0 γ]
+        b = T[1, 3e-4]
+        bt = IMEXButcherTableau(a, zero(a), vec(sum(a; dims = 2)), zero(b), b, zero(b))
+        mood = MOOD(EPD1(), BeforeImplicit(MOODu1(1f-6)))
+        sources = (BlockSourceTerm(MeanRelaxation(1f0)),)
+        ts = BlockTimeStepper(eq, MUSCL(T, 1, 2, 2, NoLimiter(), RusanovFlux()), mood, sources, bt)
+        dt = 0.1f0
+        ts(eq, pg, bs, 0f0, dt)
+        @test HyperCloudCore._mood_implicit_parts(ts.stages, 3, dt, true)[2] == Tuple(dt .* b)
+        return [copy(block_view(bs, b)) for b in 1:bs.nb], count(mood_flags(ts))
+    end
+
+    reference, reference_flags = relax_with_mood(0f0)
+    state, flags = relax_with_mood(3f-4)
+    @test state == reference
+    @test flags == reference_flags == 0
+end

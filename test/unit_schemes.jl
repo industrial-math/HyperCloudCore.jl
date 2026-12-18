@@ -438,8 +438,11 @@ end
     HyperCloudCore.evaluate_source(::ImplicitSolveProbe, U, i::Int, pg, t::Real) = zero(U)
     HyperCloudCore.implicit_solve(::ImplicitSolveProbe, U, coeff::Real, i::Int, pg, t::Real) = U .+ one(coeff)
 
-    for T in (Float32, Float64), (diag, solves) in ((0, false), (1e-20, false), (1e-15, false),
-                                                    (1e-14, false), (2e-14, true), (1e-10, true))
+    # The threshold is sqrt(eps(T)) (T(1e-14) up to 0.11: 2e-14 and 1e-10 solved)
+    thr(T) = sqrt(eps(T))
+    @test HyperCloudCore._implicit_solve_threshold(Float64) === sqrt(eps(Float64)) && HyperCloudCore._implicit_solve_threshold(Float32) === sqrt(eps(Float32))
+    for T in (Float32, Float64), (diag, solves) in ((0, false), (1e-20, false), (1e-15, false), (1e-14, false), (2e-14, false),
+                                                    (1e-10, false), (thr(T), false), (nextfloat(thr(T)), true), (1e-3, true), (0.25, true))
         eq = LinearAdvection(((zero(T),),), T)
         pg = make_pg_1d(10; T)
         fill!(pg.rhos, State{1, T}(one(T)))
@@ -448,6 +451,8 @@ end
         make_stepper() = GeneralRKTimeStepper(eq, interp, MOOD(), (ImplicitSolveProbe(),), bt)
         ts = if iszero(diag)
             @test_logs (:warn, r"zero diagonal") make_stepper()
+        elseif !solves
+            @test_logs (:warn, r"no diagonal entry") make_stepper()
         else
             @test_logs make_stepper()
         end
@@ -458,10 +463,82 @@ end
         else
             @test_throws ArgumentError HyperCloudCore._implicit_sources_tableau(bt, true, :block)
         end
-        ts(eq, pg, zero(T), one(T))
+        @test_logs ts(eq, pg, zero(T), one(T))
         expected = State{1, T}(solves ? T(2) : one(T))
         @test all(i -> ts.Y_stages[1][i] == expected, 1:pg.meta.N)
     end
+end
+
+@testset "Implicit solve threshold: tiny diagonals behave like zero ones" begin
+    # The RHS of a single implicit source is recovered from the solve, (U_out - U_in) / (Δt a_ii), which cancels for a
+    # tiny diagonal. With the threshold T(1e-14) (up to 0.11), on u' = -λu from u = 1 at n = 20 and 40 steps:
+    # - Float32, sole diagonal 1e-12, b = 1, λ = 1e4 to t = 5e-4: the result stayed 1 (order 0); now explicit Euler
+    #   as with a zero diagonal (order 0.87 at these steps, error 3.6e-3 against exp(-5)).
+    # - Float64, first diagonal nextfloat(1e-14) before the row (1/2, 1/2) = b, λ = 200 to t = 0.025: order -2.3; now
+    #   the trapezoidal rule of a zero first diagonal (order 2.0). Same in Float32 with a first diagonal 1e-12 or 1e-9
+    #   (order 0.1 up to 0.11).
+    # Tiny diagonals now give the results of a zero one bit for bit (the diagonal of a stage that does not solve is unused).
+    struct TypedDecay{T} <: AbstractImplicitSourceTerm; λ::T; end
+    HyperCloudCore.evaluate_source(s::TypedDecay, U, i::Int, pg, t::Real) = -s.λ * U
+    HyperCloudCore.implicit_solve(s::TypedDecay, U, γ::Real, i::Int, pg, t::Real) = U / (1 + γ * s.λ)
+    tab(a, b) = IMEXButcherTableau(a, zero(a), vec(sum(a; dims = 2)), zero(b), b, zero(b))
+    function decay(T, bt, λ, tend, n)
+        eq = LinearAdvection(((zero(T),),), T)
+        pg = make_pg_1d(10; T)
+        fill!(pg.rhos, State{1, T}(one(T)))
+        make_stepper() = GeneralRKTimeStepper(eq, MUSCL(T, 1, 1, 2, NoLimiter(), RusanovFlux()), MOOD(), (), (TypedDecay(T(λ)),), bt)
+        ts = if all(i -> iszero(bt.a[i, i]), axes(bt.a, 1))
+            @test_logs (:warn, r"zero diagonal") make_stepper()
+        elseif !any(i -> HyperCloudCore._solves_implicit(bt, i), axes(bt.a, 1))
+            @test_logs (:warn, r"no diagonal entry") make_stepper()
+        else
+            @test_logs make_stepper()
+        end
+        dt = T(tend / n)
+        for k in 0:(n - 1); ts(eq, pg, k * dt, dt); end
+        return [pg.rhos[i][1] for i in interior_indices(pg)]
+    end
+    order(run, exact) = log2(maximum(abs, Float64.(run(20)) .- exact) / maximum(abs, Float64.(run(40)) .- exact))
+    for T in (Float32, Float64)
+        sole(γ) = n -> decay(T, tab(fill(T(γ), 1, 1), T[1]), 1e4, 5e-4, n)
+        @test order(sole(0), exp(-5)) > 0.8
+        for γ in (1e-12, nextfloat(1e-14))
+            @test sole(γ)(20) == sole(0)(20) && sole(γ)(40) == sole(0)(40)
+            @test order(sole(γ), exp(-5)) > 0.8
+        end
+        trap(γ) = n -> decay(T, tab(T[γ 0; 0.5 0.5], T[0.5, 0.5]), 200.0, 0.025, n)
+        @test order(trap(0), exp(-5)) > 1.9
+        for γ in (nextfloat(1e-14), 1e-12, 1e-9)
+            @test trap(γ)(20) == trap(0)(20) && trap(γ)(40) == trap(0)(40)
+            @test order(trap(γ), exp(-5)) > 1.9
+        end
+    end
+end
+
+@testset "BeforeImplicit with a skipped point-source diagonal" begin
+    function decay_with_mood(γ)
+        T = Float32
+        eq = LinearAdvection(((0f0,),), T)
+        pg = make_pg_1d(20; T)
+        for i in 1:pg.meta.N
+            pg.rhos[i] = State{1, T}(1f0 + 0.2f0 * sin(T(pi) * pg.core.positions[i][1]))
+        end
+        a = T[0.5 0; 0 γ]
+        b = T[1, 3e-4]
+        bt = IMEXButcherTableau(a, zero(a), vec(sum(a; dims = 2)), zero(b), b, zero(b))
+        mood = MOOD(EPD1(), BeforeImplicit(MOODu1(1f-6)))
+        ts = @test_logs GeneralRKTimeStepper(eq, MUSCL(T, 1, 1, 2, NoLimiter(), RusanovFlux()), mood, (TypedDecay(1f0),), bt)
+        dt = 0.1f0
+        ts(eq, pg, 0f0, dt)
+        @test HyperCloudCore._mood_implicit_parts(ts.stages, 3, dt, true)[2] == Tuple(dt .* b)
+        return copy(pg.rhos), count(mood_flags(ts))
+    end
+
+    # Transport is zero. Subtracting the skipped diagonal falsely flags the maximum of the profile.
+    reference, reference_flags = decay_with_mood(0f0)
+    state, flags = decay_with_mood(3f-4)
+    @test state == reference
+    @test flags == reference_flags == 0
 end
 
 @testset "Implicit sources with an explicit tableau are applied explicitly" begin
@@ -1229,8 +1306,8 @@ end
         @test maximum(norm(Xk[i] - Xp[i]) for i in 1:pgp.meta.N) < 1e-14
         @test maximum(norm(nk[i] - pgp.core.normals[i]) for i in 1:pgp.meta.N) < 1e-14
         # sweeping needs the ghosts at the new time
-        @test_throws ArgumentError sweep_boundaries!(pgk, 0.0, 0.5, 3)
-        @test sweep_boundaries!(ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,)), (0.1,), ExponentialWeightFunction(1.0, 0.25), 1), 0.0, 0.1, 3) ==
+        @test_throws ArgumentError sweep_boundaries!(pgk, 0.5, 3)
+        @test sweep_boundaries!(ParticleGrid(get_rectangular_domain(Float64, (0.0,), (1.0,)), (0.1,), ExponentialWeightFunction(1.0, 0.25), 1), 0.1, 3) ==
               (inserted = 0, removed = 0, mass_residual = State{1, Float64}(0.0))
     end
 
@@ -1249,7 +1326,7 @@ end
         function advance!(pg, t)
             place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, t)
             pg.neighbor(pg)
-            return sweep_boundaries!(pg, pg.meta.sweep_time, t, 3)
+            return sweep_boundaries!(pg, t, 3)
         end
         inner(pg) = [i for i in 1:pg.meta.N if !pg.core.is_boundary[i]]
         # one sweep that removes a whole row (20 particles): every particle that stays keeps its state (point values:
@@ -1295,7 +1372,7 @@ end
                              (1 / 20, 1 / 20), ExponentialWeightFunction(1.0, 0.125), 1)
         place_ghosts!(pgp, pgp.core.positions, 0.0, 0.85)
         pgp.neighbor(pgp)
-        @test_throws ArgumentError sweep_boundaries!(pgp, 0.0, 0.85, 3)
+        @test_throws ArgumentError sweep_boundaries!(pgp, 0.85, 3)
     end
 
     @testset "A free body without a load moves like a prescribed piece; a gas at rest leaves it at rest" begin
@@ -1648,7 +1725,7 @@ end
 
     @testset "Singular kernels fall back to uniform volumes" begin
         geom = get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true)
-        pg = @test_logs (:warn, r"bounded at zero") ParticleGrid(geom, (0.05,), InverseWeightFunction(1.0, 0.125), 1)
+        pg = @test_logs (:warn, r"bounded at zero") ParticleGrid(geom, (0.05,), InverseWeightFunction(0.125), 1)
         @test all(i -> pg.core.volumes[i] ≈ 2 / pg.meta.N, 1:pg.meta.N)
     end
 

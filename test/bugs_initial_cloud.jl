@@ -43,7 +43,7 @@ _ic_snapshot(pg) = (copy(pg.core.positions[1:pg.meta.N]), copy(pg.core.is_bounda
         # at t = 0, and over a step of a body at rest (the region pass runs, the poses do not change)
         for t in (zero(T), T(1e-3))
             place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, t)
-            res = @test_logs sweep_boundaries!(pg, t, t, 1)
+            res = @test_logs sweep_boundaries!(pg, t, 1)
             @test (res.inserted, res.removed) == (0, 0)
             @test _ic_snapshot(pg) == before
         end
@@ -54,7 +54,7 @@ _ic_snapshot(pg) = (copy(pg.core.positions[1:pg.meta.N]), copy(pg.core.is_bounda
         HyperCloudCore._WARNED_SWEEP[] = false
         N0 = pg.meta.N
         place_ghosts!(pg, pg.core.positions, 0.0, 1e-3)
-        res = @test_logs sweep_boundaries!(pg, 0.0, 1e-3, 1)
+        res = @test_logs sweep_boundaries!(pg, 1e-3, 1)
         @test (res.inserted, res.removed, pg.meta.N) == (0, 0, N0)
     end
 end
@@ -91,14 +91,15 @@ end
     @test any(i -> !pg.core.is_boundary[i] && iszero(pg.core.volumes[i]), 1:pg.meta.N)
     v0 = volume()
     before = _ic_snapshot(pg)
-    rest = @test_logs sweep_boundaries!(pg, 0.0, 0.0, 1)
+    rest = @test_logs sweep_boundaries!(pg, 0.0, 1)
     @test (rest.inserted, rest.removed) == (0, 0)
     @test _ic_snapshot(pg) == before
     for (from, to) in ((0.0, 1.0), (1.0, 2.0))
         place_ghosts!(pg, pg.core.positions, from, to)
         pg.neighbor(pg)
         old_volume = volume()
-        res = sweep_boundaries!(pg, from, to, 1)
+        # the deprecated form with the (ignored) start time forwards to the short one
+        res = from == 0.0 ? sweep_boundaries!(pg, to, 1) : @test_deprecated sweep_boundaries!(pg, from, to, 1)
         @test (res.inserted, res.removed) == (0, 0)
         expected = (sampled(to) - sampled(from)) * (h / 2)^2
         @test !iszero(expected)
@@ -180,7 +181,7 @@ end
         before = _ic_snapshot(pg)
         HyperCloudCore._WARNED_SWEEP[] = false
         place_ghosts!(pg, pg.core.positions, zero(T), T(1e-3))
-        res = @test_logs sweep_boundaries!(pg, zero(T), T(1e-3), 1)
+        res = @test_logs sweep_boundaries!(pg, T(1e-3), 1)
         @test (res.inserted, res.removed) == (0, 0) && _ic_snapshot(pg) == before
     end
 end

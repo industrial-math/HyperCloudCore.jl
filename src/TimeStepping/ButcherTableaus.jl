@@ -8,8 +8,11 @@ export IMEX_Euler_Tableau, IMEX_ARS233_Tableau, IMEX_ARS222_Tableau, IMEX_PRSSP3
 
 The single tableau type used by `GeneralRKTimeStepper`. An explicit Runge-Kutta scheme is the
 special case `a == 0`, `b == 0` (see `RKButcherTableau`). A stage solves its implicit source terms
-when `abs(a[i, i]) > T(1e-14)`. Other stages evaluate the source explicitly when its RHS is needed.
-The solve threshold leaves every tableau coefficient unchanged.
+when `abs(a[i, i]) > sqrt(eps(T))` (`1.5e-8` for `Float64`, `3.5e-4` for `Float32`; up to 0.11 `T(1e-14)`). Other
+stages evaluate the source explicitly when its RHS is needed, like a zero diagonal: the RHS of a single implicit source
+is recovered from the solve, `(U_out - U_in) / (Δt a_ii)`, which loses more than half the digits to cancellation for
+a smaller diagonal. Every built-in tableau's nonzero diagonals are at least 0.2. The solve threshold leaves every
+tableau coefficient unchanged.
 
 # Fields
 - `a`, `c`, `b`     : implicit weights (lower triangular), nodes and final weights.

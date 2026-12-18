@@ -190,14 +190,14 @@ function _new_event_grid(pg::ParticleGrid{D, M, T}) where {D, M, T}
                                    zeros(Int, length(b.cell_count)), Growable(zeros(Int, cap)), Growable(zeros(Int, cap)),
                                    adapt(ToStorage{Array}(), b.bin_neighbors))
     return ParticleGrid(meta, pg.geometry, pg.domain, core, shared, neighbor, pg.reorder, bins, pg.mover,
-                        vec(State{M, T}), vec(State{M, T}))
+                        vec(State{M, T}))
 end
 
 # The arrays of a particle: what the events read and write, what moves between the device and the host, what the
 # reordering permutes (`_particle_arrays`), and without the state what the compaction of the particle set moves along with
 # the state arrays it is given (`_geometry_arrays`). A new per-particle array of the grid belongs here.
 _geometry_arrays(g::ParticleGrid) = (g.core.positions, g.core.is_boundary, g.core.tags, g.core.particle_orders, g.core.volumes,
-                                     g.core.normals, g.core.wall_distances, g.core.wall_curvatures, g.curvatures)
+                                     g.core.normals, g.core.wall_distances, g.core.wall_curvatures)
 _particle_arrays(g::ParticleGrid) = (_geometry_arrays(g)..., g.rhos)
 
 function _fill_event_grid!(hg::ParticleGrid, pg::ParticleGrid)
@@ -1660,7 +1660,6 @@ function _apply_topology!(pg::ParticleGrid{D, M, T}, remove_mask::AbstractVector
         for (s, st) in enumerate(states)
             st[w] = new_rho[s][a]
         end
-        pg.curvatures[w]        = zero(State{M, T})
         w += 1
     end
     pg.meta.N          = N_new

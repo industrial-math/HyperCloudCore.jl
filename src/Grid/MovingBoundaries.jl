@@ -175,11 +175,11 @@ function _redistribute_covered_volume!(δV, covered, V, N, excess::T) where {T}
 end
 
 """
-    sweep_boundaries!(pg, t_old, t_new, max_order; clearance = 0.25, min_gap = 0.5, samples_per_dx = 2, states = ())
+    sweep_boundaries!(pg, t_new, max_order; clearance = 0.25, min_gap = 0.5, samples_per_dx = 2, states = ())
         -> (; inserted, removed, mass_residual)
 
 Makes the interior cloud follow the moving pieces of the domain from their poses at the last sweep
-(`pg.meta.sweep_time`; the argument `t_old` is not used) to those at `t_new` (their ghosts must already be at
+(`pg.meta.sweep_time`, the time the volumes near the pieces belong to) to those at `t_new` (their ghosts must already be at
 `t_new`: `place_ghosts!`, or the time stepper, which calls this after every step). Interior particles that a piece
 now covers, or that lie closer than `clearance` spacings to it, are removed; lattice points of the canvas that are
 inside the region, at least `min_gap` spacings from every moving piece and from every remaining particle are
@@ -216,8 +216,11 @@ way); `mass_residual` is that of `pg.rhos`.
 
 Requires valid neighbour lists. Returns the counts and the content change of the call; `(0, 0, 0)` on a domain
 without moving pieces.
+
+The method `sweep_boundaries!(pg, t_old, t_new, max_order; ...)` is deprecated: it ignored `t_old` (the sweep always
+starts at `pg.meta.sweep_time`) and forwards to this one.
 """
-function sweep_boundaries!(pg::ParticleGrid{D, M, T}, _, t_new, max_order::Int;
+function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_new, max_order::Int;
                            clearance::Real = 0.25, min_gap::Real = 0.5, samples_per_dx::Int = 2, states = ()) where {D, M, T}
     clearance >= 0 || throw(ArgumentError("sweep_boundaries!: clearance must be ≥ 0 (in spacings), got $clearance"))
     min_gap > 0 || throw(ArgumentError("sweep_boundaries!: min_gap must be > 0 (in spacings), got $min_gap"))
@@ -316,6 +319,14 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, _, t_new, max_order::Int;
     end
     pg.meta.sweep_time = t
     return (inserted = n_inserted, removed = n_removed, mass_residual = interior_mass(pg) - mass0)
+end
+
+# Deprecated: the start time was never used, the sweep starts at `pg.meta.sweep_time`.
+function sweep_boundaries!(pg::ParticleGrid, t_old, t_new, max_order::Int; kwargs...)
+    Base.depwarn("`sweep_boundaries!(pg, t_old, t_new, max_order; ...)` is deprecated, use " *
+                 "`sweep_boundaries!(pg, t_new, max_order; ...)` (the sweep always starts at `pg.meta.sweep_time`; " *
+                 "`t_old` was ignored)", :sweep_boundaries!)
+    return sweep_boundaries!(pg, t_new, max_order; kwargs...)
 end
 
 # The region searched for covered or uncovered points ends at the canvas.
@@ -584,7 +595,6 @@ function _add_static_ghosts!(hg::ParticleGrid{D, M, T}, geom, shape_t, t::T, box
         for (s, st) in enumerate(sts)
             st[p] = donors[s][a]
         end
-        hg.curvatures[p]        = zero(State{M, T})
     end
     hg.meta.N       = N + n
     hg.meta.N_ghost = hg.meta.N - hg.meta.N_interior
