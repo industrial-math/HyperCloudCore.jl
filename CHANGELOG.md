@@ -8,6 +8,23 @@ were developed on a private Forgejo server and carry no numbers. The physics and
 use this package live in [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl), which has its own
 changelog.
 
+## [Unreleased]
+
+### Added
+
+- The host extension points of `AbstractShape` are public and documented: `boundary_probe(shape, x)` returns the signed
+  distance, normal, tag, moving piece and face normal in one call (what the grid build and the wall geometry use; it
+  was the internal `_probe`), `boundary_face_normal` gives the normal of the face a tag names behind convex edges
+  (internal `_face_normal`), and `boundary_hessian` the wall curvature (internal `_sdf_hessian`). A shape of your own
+  that defines `boundary_hessian` now hands its curvature to boundary operators as `WallPoint.hessian`; the finite
+  differences of the default return zero on faceted surfaces. Renamed only: results of the existing shapes are
+  unchanged (bit for bit on the reference configurations).
+- `Cylinder(a, b, radius; open = false)`: the 3-D solid cylinder around any axis, exact signed distance, tags 1
+  (mantle), 2 and 3 (caps), analytic curvature and volume. `Extruded(shape2d, axis, lo, hi; cap_tags = (5, 6))`: a 2-D
+  shape extruded along a coordinate axis (unbounded without `lo`, `hi`), keeping the 2-D shape's tags, normals and
+  curvature on its side. Behind their rims both choose tags and face normals by the rule of `Cuboid`; a 2-D box
+  extruded along `z` is tagged like the 3-D box.
+
 ## 0.11.2 (2026-12-18)
 
 ### Added
