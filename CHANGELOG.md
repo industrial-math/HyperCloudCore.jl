@@ -42,10 +42,9 @@ changelog.
   HyperCloud's Euler runner past a polygonal disc differed from the run past the `Ball` by 6.58e-3 / 1.62e-3 / 3.18e-4
   in density with segment normals and 9.39e-4 / 1.48e-4 / 3.19e-5 with
   interpolated normals at 128 / 512 / 2048 segments.
-  The static QR fit and mesh validation allocated 0.747 GB during a 327,680-triangle sphere build, compared
-  with 12.08 GB before these changes. A conservative centroid ball reduced grid construction from 1.394 s
-  to 1.006 s with 24 intervals per diameter and identical particle and wall arrays. These are medians of
-  three warmed runs with Float64, three Julia threads and one BLAS thread.
+  Building a 327,680-triangle sphere allocated 0.747 GB and took 0.863 s. A certified centroid ball
+  reduced grid construction from 1.266 s to 0.986 s with 24 intervals per diameter and identical particle
+  and wall arrays. Measurements used Float64, three Julia threads and one BLAS thread.
 
 ## 0.11.2 (2026-12-18)
 

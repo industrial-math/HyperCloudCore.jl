@@ -73,23 +73,26 @@ because neighbours can otherwise cross the wall.
 
 ## Cost
 
-Every query runs on the host (see [Not yet on the device](@ref)). The table shows medians of three warmed runs
-on Float64 sphere meshes with Julia 1.13.5, three Julia threads and one BLAS thread. The wall band is within
-`0.1r` of the sphere, and the deep interior samples lie within `0.2r` of its centre. Sampled distance and wall
-queries allocated no memory. An ambiguous ray crossing can allocate for exact arithmetic.
+Every query runs on the host (see [Not yet on the device](@ref)). The table reports the median of four
+independent measurements, each the median of three warmed runs, on Float64 sphere meshes with Julia 1.13.5,
+three Julia threads and one BLAS thread. The wall band is within `0.1r` of the sphere, and the deep interior
+samples lie within `0.2r` of its centre. Sampled distance and wall queries allocated no memory. An ambiguous
+ray crossing can allocate for exact arithmetic.
 
 | Triangles | Wall band | Deep interior | Centre | Mesh build | Allocated during build |
 |---:|---:|---:|---:|---:|---:|
-| 20,480 | 1.30 µs | 72.9 µs | 337 µs | 0.048 s | 49 MB |
-| 327,680 | 4.92 µs | 358 µs | 6.77 ms | 0.886 s | 747 MB |
+| 1,280 | 0.52 µs | 15.4 µs | 16.8 µs | 0.0024 s | 2.84 MB |
+| 20,480 | 1.16 µs | 74.0 µs | 311 µs | 0.047 s | 48.9 MB |
+| 327,680 | 3.27 µs | 344 µs | 6.01 ms | 0.863 s | 747 MB |
 
 The grid classifies the lattice and makes additional distance, tag and wall-geometry queries for placement and
 reflection. Triangle surfaces can classify points in a conservative ball about the centroid without visiting the
-tree. Ray parity certifies the centroid and the distance to the facet boxes bounds the radius. In the 327,680-triangle case with 24 intervals per diameter, the cache
-reduced grid construction from 1.394 s to 1.006 s with identical particle and wall arrays. Domain volume can be
-analytic for a single mesh. If the shape uses the fallback
-integration, for example a box with a mesh subtracted, it evaluates signed distance at roughly two million
-sample points by default. In one measured box-minus-sphere case with 20,480 triangles, volume integration took 9.6 s.
+tree. Ray parity certifies the centroid and the distance to the facet boxes bounds the radius. In the 327,680-triangle
+case with 24 intervals per diameter, the cache reduced grid construction from 1.266 s to 0.986 s, medians of
+three warmed runs with identical particle and wall arrays. Domain volume can be analytic for a single mesh.
+If the shape uses the fallback integration, for example a box with a mesh subtracted, it evaluates signed distance
+at roughly two million sample points by default. In one measured box-minus-sphere case with 20,480 triangles,
+volume integration took 9.6 s.
 
 ## Reference
 
