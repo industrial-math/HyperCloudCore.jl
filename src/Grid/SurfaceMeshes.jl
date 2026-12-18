@@ -380,7 +380,8 @@ Each edge must have two incident triangles, one in each direction, and each used
 link. Disconnected solids point outward and cavity shells point into the cavity. Vertex coordinates and optional
 CAD data must be finite, tags positive, CAD normals nonzero and CAD curvature matrices symmetric. Duplicate and
 poorly conditioned triangles are rejected. The length of the edge cross product must exceed
-`sqrt(32eps(T))` times the squared length of the longest edge. [`MeshDefectError`](@ref) reports defects.
+`sqrt(32eps(T))` times the squared length of the longest edge. Its squared norm must be finite and at least
+`floatmin(T)`. [`MeshDefectError`](@ref) reports defects.
 Supply boundaries without self-intersections or component contact. The constructor checks connectivity and
 nesting orientation and assumes the surfaces do not intersect.
 
@@ -463,8 +464,9 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
         center = a / 3 + b / 3 + c / 3
         ab, ac, bc = b - a, c - a, c - b
         scale2 = max(sum(abs2, ab), sum(abs2, ac), sum(abs2, bc))
-        area2 = norm(cross(ab, ac))
-        if (i == j || j == k || k == i) || (all(isfinite, center) && !(area2 > sqrt(32eps(T)) * scale2 && isfinite(area2)))
+        area_squared = sum(abs2, cross(ab, ac))
+        conditioned = isfinite(area_squared) && area_squared >= floatmin(T) && sqrt(area_squared) > sqrt(32eps(T)) * scale2
+        if (i == j || j == k || k == i) || (all(isfinite, center) && !conditioned)
             push!(degenerate, center)
         end
         key = Tuple(sort(SVector(t)))
@@ -806,7 +808,7 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
         (iszero(a) || iszero(b)) && continue
         mid = V[a] / 2 + V[b] / 2
         d2 = sum(abs2, V[b] - V[a])
-        (a == b || (all(isfinite, mid) && !(isfinite(d2) && d2 > 0))) && push!(degenerate, mid)
+        (a == b || (all(isfinite, mid) && !(isfinite(d2) && d2 >= floatmin(T)))) && push!(degenerate, mid)
         e = minmax(a, b)
         e in edges && push!(duplicates, mid)
         push!(edges, e)
@@ -816,7 +818,7 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
     used = [nin[v] + nout[v] > 0 for v in 1:nv]
     open_ends = [V[v] for v in 1:nv if used[v] && (nin[v] == 0 || nout[v] == 0)]
     branching = [V[v] for v in 1:nv if nin[v] > 1 || nout[v] > 1]
-    _defect!(defects, "degenerate segment(s) (repeated vertices or zero length)", degenerate)
+    _defect!(defects, "degenerate segment(s) (repeated vertices or squared length outside the usable range)", degenerate)
     _defect!(defects, "duplicate segment(s)", duplicates)
     _defect!(defects, "open end(s) (a vertex that ends no segment or starts none)", open_ends)
     _defect!(defects, "branching vertex/vertices (more than one segment in or out)", branching)

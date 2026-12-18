@@ -31,7 +31,8 @@ with counts and up to five locations each.
 | valid coordinates, tags and CAD data | finite vertices, positive integer tags, finite nonzero CAD normals and finite symmetric curvature matrices | same, with scalar curvatures |
 
 A triangle's edge cross product must have norm greater than `sqrt(32eps(T))` times the squared length of its longest
-edge. This limits the uncertainty in closest-feature and curvature calculations. Repair overlapping components and
+edge. Squared cross products and squared segment lengths must be finite and at least `floatmin(T)`.
+These checks limit uncertainty and guard against underflow in closest-feature and curvature calculations. Repair overlapping components and
 self-intersections in the converter. The constructors check nesting orientation for closed components and assume
 their boundaries are disjoint. The mesh's walls must be thicker than the stencil (about five particle spacings)
 because neighbours can otherwise cross the wall.

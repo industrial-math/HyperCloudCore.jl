@@ -473,6 +473,8 @@ end
         v = SVector{3, T}[(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
         m = TriangleSurface([p .+ T(400) for p in v], faces)
         @test shape_volume(m) ≈ T(1 / 6)
+        tiny = T == Float32 ? T(1e-11) : T(1e-80)
+        @test occursin("ill-conditioned triangle", _mesh_report(() -> TriangleSurface([tiny * p for p in v], faces)))
         sliver = SVector{3, T}[(0, 0, 0), (1, 0, 0), (0.5, h, 0), (0.2, 0, 1)]
         @test occursin("ill-conditioned triangle", _mesh_report(() -> TriangleSurface(sliver, faces; curvatures = fill(ones(3, 3), 4))))
         oblique = TriangleSurface([v[1:2]; [intercept * v[3], v[4]]], faces)
