@@ -538,6 +538,14 @@ end
     flat_sphere = TriangleSurface(v, f; smooth_normals = false)
     @test boundary_face_normal(flat_sphere, 1.1 * v[1]) in (flat_sphere.fnormal[i] for i in eachindex(f) if 1 in f[i])
     disc, seg = _disc_poly(16)
+    # The CAD normal at vertex 1 agrees with only one incident segment.
+    # Both segments must use the same fallback normal at their shared smooth vertex.
+    cad = normalize.(disc)
+    cad[1] = SVector(cosd(25.0), sind(25.0))
+    smooth_disc = PolylineShape(disc, seg; normals = cad)
+    near(a) = disc[1] + 1e-8 * (a - disc[1])
+    @test norm(boundary_face_normal(smooth_disc, near(disc[2])) -
+               boundary_face_normal(smooth_disc, near(disc[end]))) < 1e-6
     flat = PolylineShape(disc, seg; smooth_normals = false)
     x = 1.1 * disc[1]
     @test boundary_face_normal(flat, x) in (flat.snormal[1], flat.snormal[end])

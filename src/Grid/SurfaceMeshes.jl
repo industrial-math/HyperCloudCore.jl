@@ -751,8 +751,8 @@ The region bounded by closed polylines (2-D): `vertices` as a `2 × nv` matrix o
 `2 × ns` integer matrix or a vector of index pairs `(a, b)`, oriented so that the outward normal is on the right of
 `a → b` (outer loops counter-clockwise, holes clockwise), `tags` one positive integer per segment. Float32 or Float64.
 The 2-D counterpart of [`TriangleSurface`](@ref), with the same checks (every vertex starts one segment and ends one,
-nesting orientation, finite coordinates, distinct nonzero-length segments, positive tags and finite CAD data) and
-the same rules. Distance is computed to floating-point precision and signed by the pseudonormal of the closest
+nesting orientation, finite coordinates, distinct segments with squared lengths that are finite and at least
+`floatmin(T)`, positive tags and finite CAD data) and the same rules. Distance is computed to floating-point precision and signed by the pseudonormal of the closest
 feature. Feature vertices separate segments of different tags
 or turning by more than `crease_angle` degrees, behind which the segment the point is farthest outside of names the tag
 and the face normal (lowest tag on ties); on smooth stretches the face normal interpolates the vertex normals
