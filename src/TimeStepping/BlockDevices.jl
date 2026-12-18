@@ -6,8 +6,9 @@
 # blocks are per-particle reductions (the source parameters, the frame velocity of a moving grid, the cross-block
 # admissibility of MOOD, the kinetic walls' parameters): the devices exchange their partial sums, (D + 2) N numbers
 # at a time, through host buffers (summed in part order), plus the MOOD flags (an OR) and, for a kinetic wall whose
-# operator reads other blocks of a ghost, the mirrored ghost rows (copied device to device). The step runs in lockstep
-# phases over the parts, and so does the sweep of moving boundary pieces around it (`_parts_sweep!`).
+# operator reads other blocks of a ghost, the mirrored ghost rows (copied device to device; a wall whose reduction is a
+# sum over the blocks exchanges its sums instead, `wall_partial_type`). The step runs in lockstep
+# phases over the parts.
 # =========================================================================
 export BlockDevices, BlockPart, host_state, host_reduction
 
@@ -118,12 +119,14 @@ device, the mirrored ghost rows of the kinetic walls:
   parameters. Wall application runs over each part's own blocks of all ghosts. Operators whose application reads the
   cross-block rows retain the full gather. An operator that opts out with `wall_apply_reads_blocks` receives
   `nothing` for `Y` and uses `U` for its own mirrored block. Each part then gathers rows only for its ghost share.
+  With a [`wall_partial_type`](@ref) as well, the parts exchange one partial sum per ghost through the host and no rows.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task
 that uploaded the parts, or finish the uploads on their issuing tasks first. Each task synchronises its device
 at the end of its phase. Partial sums, scales and flags pass through host buffers between phases. Ghost rows and
-wall parameters are copied between parts, with peer access or staging according to the array backend.
+wall parameters on the row paths are copied between parts, with peer access or staging according to the array
+backend. On the wall sum path, parameters pass through a host buffer by default.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`), and each part moves its own positions and orders. Moving boundary pieces and free bodies run
 on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks (the sweeps are host
@@ -198,7 +201,18 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         throw(ArgumentError("BlockDevices: a Lagrangian mover in the block pipeline needs the equation's `block_moments` (and `finalize_fluid_velocity`)"))
     # Setup can enqueue initial state and grid uploads on the caller's streams.
     _sync_part_streams(parts)
-    return BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
+    devs = BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
+    if length(parts) > 1
+        for bc in values(p1.pg.geometry.bc_map)
+            _is_block_wall(bc, eq) || continue
+            _activate(p1)
+            op = _kop(p1.ts, bc)
+            wall_apply_reads_blocks(op, eq) && continue
+            S = wall_partial_type(op, eq)
+            S === nothing || _check_wall_partial(devs, op, _keq(p1.ts, eq), S, uses_wall_state(bc.op))
+        end
+    end
+    return devs
 end
 # Compare the CSG structure as well as the ordered pieces: an identical piece can bound the fluid on
 # either side, and the rest of the domain controls contact, clearance and which particles a sweep uncovers.
@@ -715,10 +729,52 @@ function _share_rows(devs::BlockDevices, pt::BlockPart, bc::MirrorBC, tag, N::In
     return (_GhostRows(parent(c.recv[1]), parent(c.gmap), N, nk),
             uses_wall_state(bc.op) ? _GhostRows(parent(c.recv[2]), parent(c.gmap), N, nk) : nothing)
 end
+# Every share's wall parameters (`getp(pt)`, one entry per particle) to the other parts, device to device: the particle
+# range of the share in the ghost `list`, which is sorted
+function _copy_wall_params!(getp::F, parts, list) where {F}
+    _with_peer_copies(parts) do
+        for (k, src) in enumerate(parts)
+            r = _ghost_share(length(list), length(parts), k)
+            isempty(r) && continue
+            lo, hi = list[first(r)], list[last(r)]
+            for dst in parts
+                dst === src && continue
+                _activate(dst)
+                copyto!(parent(getp(dst)), lo, parent(getp(src)), lo, hi - lo + 1)
+            end
+        end
+    end
+    return nothing
+end
+# The same through one host array: every part downloads the particle range of its share, then uploads the range of all
+# shares. That is 2 P transfers, concurrent on several devices, instead of P (P − 1) copies issued one after the other.
+# The entries between the ghosts of the wall are copied too (whatever they hold); nothing reads them.
+function _exchange_wall_params!(getp::F, devs::BlockDevices, parts, list, ::Type{R}) where {F, R}
+    lo, hi = first(list), last(list)
+    buf = get!(() -> Vector{R}(undef, 0), devs.host, (:wall_params, R))::Vector{R}
+    length(buf) < hi && resize!(buf, hi)
+    _foreach_part(parts) do pt
+        r = _ghost_share(length(list), length(parts), _part_index(devs, pt))
+        isempty(r) && return nothing
+        a, b = list[first(r)], list[last(r)]
+        copyto!(buf, a, parent(getp(pt)), a, b - a + 1)
+    end
+    _foreach_part(pt -> copyto!(parent(getp(pt)), lo, buf, lo, hi - lo + 1), parts)
+    return nothing
+end
+# How the parameters finalized from sums reach the other parts: through the host (the default, chosen from the count of the
+# copies; not measured on devices yet) or device to device. The same values; a switch for tests and benchmarks.
+const _WALL_PARAMS_HOST = Ref(true)
 function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int)
     length(parts) == 1 && return _parts_mirror!(_NoExchange(), parts, bc, tag, eq, i, t, N)
     _foreach_part(pt -> _launch_wall_fit!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, _num_local(pt.ts)), parts)
-    shared = !wall_apply_reads_blocks(_kop(first(parts).ts, bc), eq)
+    op = _kop(first(parts).ts, bc)
+    shared = !wall_apply_reads_blocks(op, eq)
+    sum_type = shared ? wall_partial_type(op, eq) : nothing
+    if sum_type !== nothing
+        _check_wall_partial(devs, op, _keq(first(parts).ts, eq), sum_type, uses_wall_state(bc.op))
+        return _parts_reduce_sums!(devs, parts, bc, tag, eq, i, t, N, sum_type)
+    end
     slots = ((1, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch, N)), (2, pt -> _part_ghost_rows(pt, pt.ts.ghost_scratch_w, N)))
     if shared
         _gather_share_rows!(devs, tag, N, uses_wall_state(bc.op) ? slots : (slots[1],))
@@ -739,24 +795,82 @@ function _parts_mirror!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int
             (params, _kop(pt.ts, bc), _keq(pt.ts, eq), S, N, nb, co.positions, co.is_boundary, co.tags, co.normals, co.wall_distances,
              co.wall_curvatures, gm, _body_tag(tag), S_w, pt.ts.ghost_geom.donor))
     end
-    # (every share's parameters to the other parts: the particle range of the share, sorted as the list)
     list = devs.ghosts[tag][1]
-    _with_peer_copies(parts) do
-        for src in parts
-            r = src.rows[(:share, tag)].r
-            isempty(r) && continue
-            lo, hi = list[first(r)], list[last(r)]
-            for dst in parts
-                dst === src && continue
-                _activate(dst)
-                copyto!(parent(getp(dst)), lo, parent(getp(src)), lo, hi - lo + 1)
-            end
-        end
-    end
+    _copy_wall_params!(getp, parts, list)
     _foreach_part(parts) do pt
         S = shared ? nothing : _ghost_rows(pt, tag, N, length(list))
         _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), getp(pt), S)
     end
+    return nothing
+end
+
+# The rest of `_parts_mirror!` for an operator whose reduction is a sum over the blocks (`wall_partial_type`) and whose
+# application reads its own block only: every part sums the contributions of its blocks for all ghosts of the wall, the sums
+# over the parts are formed on the host in part order, and every part finalizes its share of the ghosts and hands the
+# parameters to the others through the host. One finalization per ghost: every part applies the same parameters, so the
+# blocks of a ghost stay consistent. No rows are gathered, and the share needs no map (it is a range of the ghost list).
+function _parts_reduce_sums!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i::Int, t, N::Int, ::Type{S}) where {S}
+    list = _ghost_list!(devs, tag, N)
+    ng = length(list)
+    getp(pt) = _wall_params!(pt.ts, bc, _first_tag(tag), eq)
+    geometry(pt) = (c = pt.pg.core; (c.positions, c.normals, c.wall_distances, c.wall_curvatures,
+                                     _wall_motion(pt.pg, _first_tag(tag), t), pt.ts.ghost_geom.donor))
+    ng == 0 && return nothing
+    _foreach_part(parts) do pt
+        rows   = _part_ghost_rows(pt, pt.ts.ghost_scratch, N)
+        rows_w = uses_wall_state(bc.op) ? _part_ghost_rows(pt, pt.ts.ghost_scratch_w, N) : nothing
+        foreach_particle(_block_wall_partial_body!, get_backend(), ng,
+            (_wall_sums!(pt, S, ng), _kop(pt.ts, bc), _keq(pt.ts, eq), rows, rows_w, N, _num_local(pt.ts), _block_offset(pt.ts),
+             pt.rows[tag][2], geometry(pt)...))
+    end
+    _exchange!(+, devs, (:wall, S), S, zero(S), pt -> parent(_wall_sums(pt, S)), ng)
+    _foreach_part(parts) do pt
+        params = getp(pt)
+        ensure_capacity!(params, N)
+        r = _ghost_share(ng, length(parts), _part_index(devs, pt))
+        isempty(r) && return nothing
+        foreach_particle(_block_wall_finalize_body!, get_backend(), length(r),
+            (params, _kop(pt.ts, bc), _keq(pt.ts, eq), _wall_sums(pt, S), pt.rows[tag][2], first(r) - 1, geometry(pt)...))
+    end
+    _WALL_PARAMS_HOST[] ? _exchange_wall_params!(getp, devs, parts, list, wall_reduction_type(_kop(first(parts).ts, bc), eq)) :
+                          _copy_wall_params!(getp, parts, list)
+    _foreach_part(parts) do pt
+        _launch_wall_apply!(pt.ts, bc, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts), getp(pt), nothing)
+    end
+    return nothing
+end
+# The sums of a part, one entry per ghost of the wall, shared by the walls with the same type of sum
+_wall_sums(pt::BlockPart, ::Type{S}) where {S} = pt.rows[(:sums, S)]::Growable{S}
+function _wall_sums!(pt::BlockPart, ::Type{S}, ng::Int) where {S}
+    g = get!(pt.rows, (:sums, S)) do
+        sums = Growable{S}(_storage(pt))
+        sums.exact = pt.ts.donors.exact
+        sums
+    end::Growable{S}
+    ensure_capacity!(g, ng)
+    return g
+end
+# Check on the host before launching kernels, also covering operators later installed in the boundary map.
+function _check_wall_partial(devs::BlockDevices, op, eq, S, wall_state::Bool)
+    throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) must return a bits type or nothing, got $S"))
+end
+function _check_wall_partial(::BlockDevices{D, W, T}, op, eq, ::Type{S}, wall_state::Bool) where {D, W, T, S}
+    isbitstype(S) || throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) must be a bits type with `+` and `zero`, got $S"))
+    z = try
+        zero(S)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) requires `zero($S)` returning $S. Got $(sprint(showerror, err))"))
+    end
+    z isa S || throw(ArgumentError("BlockDevices: `zero($S)` must return $S for $(typeof(op)), got $(typeof(z))"))
+    Base.promote_op(+, S, S) === S ||
+        throw(ArgumentError("BlockDevices: `wall_partial_type` of $(typeof(op)) requires `+($S, $S)` returning $S"))
+    U, wall = State{W, T}, WallPoint{D, T, D * D}
+    args = wall_state ? (U, Int, wall, U) : (U, Int, wall)
+    _overrides(block_wall_partial, Tuple{typeof(op), typeof(eq), args...}, NTuple{2 + length(args), Any}) ||
+        throw(ArgumentError("BlockDevices: $(typeof(op)) has a `wall_partial_type` but no `block_wall_partial(op, eq, U, b, wall$(wall_state ? ", Uw" : ""))` on $(typeof(eq))"))
+    _overrides(block_wall_finalize, Tuple{typeof(op), typeof(eq), S, wall}, NTuple{4, Any}) ||
+        throw(ArgumentError("BlockDevices: $(typeof(op)) has a `wall_partial_type` but no `block_wall_finalize(op, eq, s::$S, wall)` on $(typeof(eq))"))
     return nothing
 end
 

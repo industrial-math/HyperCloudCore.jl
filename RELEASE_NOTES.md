@@ -7,6 +7,10 @@ break.
 
 ## Unreleased
 
+- A kinetic wall operator can give its reduction as a sum over the blocks (`wall_partial_type`, `block_wall_partial`,
+  `block_wall_finalize`). On a block state split over devices the parts then exchange one small sum per wall ghost instead
+  of the ghost's whole state when the operator also opts in through the now exported `wall_apply_reads_blocks`.
+  The numerical effect of regrouping the sum depends on the conditioning of the wall reduction.
 - A guided slab or piston stops at the clearance from a cuboid's end walls when a side gap is smaller than
   the clearance and each closed face's unit normal has at most `8eps(T)` in summed absolute components
   outside the locked or free translation subspace it aligns with.

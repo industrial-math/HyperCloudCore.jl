@@ -12,6 +12,15 @@ changelog.
 
 ### Added
 
+- Three optional hooks for a kinetic wall whose reduction is a sum over the blocks, on a state split over devices
+  (`BlockDevices`): `wall_partial_type`, `block_wall_partial` and `block_wall_finalize`. The parts then exchange one sum
+  per ghost through the host instead of the mirrored rows of all blocks, and hold no rows. With 16³ velocities in Float64
+  a ghost's rows are 2 × 32 kB (the mirrored and the wall-point state), the sum of a fully diffuse wall 48 B. The wall
+  parameters on the sum path pass through the host by default. HyperCloud's walls use the row paths until they
+  implement the hooks. For operators using the sum path, partitioning changes the grouping of the sum and
+  numerical agreement depends on conditioning.
+- Export `wall_apply_reads_blocks`. An operator returns `false` to declare that its apply hook can use its own
+  mirrored block from `U`. The partial-sum path requires this opt-in.
 - Moving boundary pieces and free bodies on a block state split over devices (`BlockDevices`), which refused them. Every
   part sweeps its own copy of the cloud in lockstep. Particle counts and a checksum of the ordered particle and wall
   geometry are compared after each sweep, including every sub-interval of a delayed start. A free body's load is the

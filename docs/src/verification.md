@@ -388,6 +388,13 @@ inflow and outflow, with MOOD u1 and the cross-block admissibility (the same fla
 a Lagrangian mover and with reflecting walls whose operator reads the mirror partner's block from another part,
 all within 1e-12 of the single stepper.
 
+The walls from sums over the blocks (`test/unit_block_wall_sums.jl`) were checked on two, three and four host parts with
+the Polyester and the KernelAbstractions CPU backends. With an operator whose contributions are integers, every
+association of the sum has the same bits: the sums, the rows and the single stepper agree bit for bit. Diffuse walls of a
+discrete-velocity gas (a fixed temperature, the temperature of the gas, two species, a box with a sliding lid) agree with
+the single stepper with maximum absolute error below `100 * eps(T) * maximum(abs, state)` after 10 to 20 steps,
+where the maximum is over all components of the whole state's reference solution. Repeating the same partition gives
+the same bits in these tests.
 With moving pieces on two and four host parts (`test/bugs_devices_moving.jl`), the prescribed pistons without
 sources and the bar rotating in a 2-D cavity give the states, positions and volumes of the single block stepper
 bit for bit through particle removals and insertions. A prescribed piston with MOOD, cross-block admissibility and

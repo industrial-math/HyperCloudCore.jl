@@ -135,6 +135,18 @@ a scratch array first (the even reflection), the reduction runs once per ghost o
 application gives every block's ghost state from its mirrored value, the parameters and, where it needs them,
 the other mirrored blocks of the ghost. An operator without a reduction acts block by block.
 
+A reduction that is a sum over the blocks plus work that reads no state can say so, for a state
+[split over devices](@ref "A state split over devices"). A fully diffuse wall is one: the incident flux is the sum, and
+the emitted flux of the wall Maxwellian needs only the wall. Three optional hooks describe it:
+[`wall_partial_type`](@ref) names the type of the sum, [`block_wall_partial`](@ref) gives the contribution of one block
+and [`block_wall_finalize`](@ref) makes the parameters from the sum. The devices then exchange one sum per ghost instead
+of the mirrored states of all blocks. This also needs an application that reads its own block only
+([`wall_apply_reads_blocks`](@ref) returns `false`). A wall with `wall_apply_reads_blocks(op, eq) == true` still
+gathers the rows even if it supplies `wall_partial_type`. A whole state or a split with one part uses
+`block_wall_reduce`, which remains required. The operator must implement the same mathematical reduction in both
+forms. Regrouping the sum can change floating-point results, and their agreement depends on the conditioning of
+the sum and the finalizer.
+
 ## Adaptivity, reordering and moving pieces on blocks
 
 The host routines that change the particle set take further state arrays and treat them exactly like the grid's
@@ -207,11 +219,14 @@ add up to the whole; no hook of the physics package sees the split:
   cross-block admissibility of MOOD ([`finalize_admissible`](@ref); exchanged only when the equation has one);
 - the MOOD flags, OR-ed over the parts before the drop pass that every part runs (the same orders everywhere);
 - for a kinetic wall, the parts divide the ghost list of each tag or group of equal wall conditions into contiguous
-  shares. Each part reduces its share in global block order, using the same full particle stride and indices as the
+  shares. On the row paths, each part reduces its share in global block order, using the same full particle stride and indices as the
   whole-state hook. Then the parts exchange the wall parameters and each applies the wall to its own blocks.
   An application that reads `Y` receives the gathered rows of all ghosts. An operator that returns `false` from
   `wall_apply_reads_blocks` receives `nothing` as `Y` and uses `U` for its mirrored value. Each part in that path
   receives the rows of all blocks for its share only. This includes the wall-point rows when the operator uses them;
+- for a kinetic wall whose operator also has a `wall_partial_type`, no rows are gathered. Every part sums the
+  contributions of its blocks for all ghosts, the host adds the sums of the parts, and each part finalizes its share of
+  the ghosts. Every ghost with a donor is finalized once, so all its blocks get the same parameters on every device;
 - the stress moments of the fluid at a free body ([`block_stress_moments`](@ref)), summed on the host, where the body is
   advanced;
 - [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
@@ -241,15 +256,20 @@ including scaled Lagrangian for an equation with moments and a fluid-velocity fi
 the same mover type and parameters. Split stepping refuses conservative wall faces and active MOOD
 diagnostics, and a grid mover together with moving pieces, as on one device. The particle adaptivity and reordering events are available on the single
 stepper only. The block pipeline refuses the whole-state MOOD criteria `MOODsmin`, `MOODsprod`, `ShockOnly`,
-`OnComponents` and `MOODNAD(; primitive = true)`, including when wrapped in `BeforeImplicit`. The two pipelines
-agree to round-off because the per-part partial sums are grouped differently.
+`OnComponents` and `MOODNAD(; primitive = true)`, including when wrapped in `BeforeImplicit`.
 
-On a device run the wall rows and parameters are copied between devices. The array backend chooses peer transfers
-or staging. Reductions and flags use host buffers. Per-stepper [memory estimates](@ref memory_estimate) and
+On a device run the wall rows and parameters on the row paths use device-to-device copies. The array backend
+chooses peer transfers or staging. Reductions, flags and wall parameters on the sum path use host buffers by
+default. The internal `HyperCloudCore._WALL_PARAMS_HOST[]` switch selects device-to-device parameter copies on the
+sum path when set to `false`. Per-stepper [memory estimates](@ref memory_estimate) and
 reservations cover the registered buffers. The split exchange needs additional array capacity, and the split
 runner has no memory limit. For a wall group with `g` ghosts and a part with `L` local blocks and `h` assigned
 ghosts, the additional row payload per input to the reduction is `L*g + nb*h` states on the shared-row path and
-`nb*g` states on the full-row path. The row lists, maps and reduction exchange arrays are additional.
+`nb*g` states on the full-row path. The sum path holds one array of `g` sums per part in place of the rows. The
+index lists, maps and reduction exchange arrays are additional.
+
+HyperCloudCore sums contributions in a fixed order, first in block order within each part, then in part order on the
+host. With deterministic hooks, the reduction is reproducible for a given partition.
 
 [`checkpoint_state`](@ref) stores the full block order and [`restore_checkpoint!`](@ref) can redistribute it over
 a different number of parts. The record of a free body is restored on every part. In HyperCloud the automatic checkpoint filename depends on the run parameters,
@@ -278,6 +298,10 @@ parent_equation
 wall_reduction_type
 block_wall_reduce
 block_wall_apply
+wall_partial_type
+block_wall_partial
+block_wall_finalize
+wall_apply_reads_blocks
 reorder!
 HyperCloudCore.adapt_particles!(::ParticleGrid{D, W, T}, ::ParticleAdaptivity{T}, ::Int, ::BlockState{W, T}) where {D, W, T}
 BlockOf
