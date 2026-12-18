@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Cylinder wall queries handle points on oblique axes and include the full mantle in their bounds.
+  Cylinder and extrusion rim ghosts carry the curvature of the selected face.
 - New 3-D primitives `Cylinder` and `Extruded` (a 2-D shape along an axis).
 - Shapes of your own can supply the face normal (`boundary_face_normal`), the wall curvature (`boundary_hessian`,
   which reaches `WallPoint.hessian`) and a one-call `boundary_probe`. These were internal (`_face_normal`,

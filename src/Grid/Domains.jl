@@ -710,12 +710,12 @@ function _ghost_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = z
     return (nf, φf)
 end
 
-# `_ghost_geometry` and the curvature of the wall at the point it reflects in (`x - φ n`), encoded for storage
+# `_ghost_geometry` and the selected face curvature, encoded for storage
 # (`_encode_curvature`; zero without a shape or a finite distance)
 function _ghost_geometry_curv(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = zero(T)) where {GEO, D, T}
     n, φ = _ghost_geometry(geom, x, t)
     (geom.shape === nothing || !isfinite(φ) || D == 1) && return (n, φ, zero(Space{D, T}))
-    H = boundary_hessian(at_time(geom.shape, t), x - φ * n)
+    H = _ghost_hessian(at_time(geom.shape, t), x, x - φ * n)
     return (n, φ, _encode_curvature(H, n))
 end
 

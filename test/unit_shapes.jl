@@ -172,3 +172,35 @@ end
         t' * Hs * t ≈ -1 / 0.3                            # the obstacle is convex seen from the region
     end
 end
+
+@testset "Cylinder axis and transverse bounds" begin
+    for T in (Float32, Float64), axis in ((2, 2, 2), (3, -2, 4), (5, 1, 0))
+        c = Cylinder{T}((0, 0, 0), axis, 0.3)
+        for t in (T(0.25), T(0.5), T(0.75))
+            x = t * SVector{3, T}(axis)
+            n, d = wall_geometry(GeometricDomain(c), x)
+            @test d ≈ -T(0.3) && abs(dot(n, c.axis)) <= 8eps(T)
+        end
+    end
+    for (T, tilt) in ((Float32, 1f-4), (Float64, 1e-9))
+        c = Cylinder{T}((0, 0, 0), (1, tilt, 0), 1)
+        p = normalize(SVector{3, T}(-tilt, 1, 0))
+        @test all(bounding_box(c)[1] .<= p .<= bounding_box(c)[2])
+    end
+end
+
+function _rim_wall_curvatures(shape, tag = 1)
+    pg = ParticleGrid(GeometricDomain(shape), (0.1, 0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
+    c = pg.core
+    motion = HyperCloudCore.GhostMotion(Val(3), Float64)
+    return [tr(HyperCloudCore._ghost_wall_point(i, c.positions, c.normals, c.wall_distances, c.wall_curvatures, motion).hessian)
+            for i in 1:pg.meta.N if c.is_boundary[i] && c.tags[i] == tag && !(0 < c.positions[i][3] < 1)]
+end
+
+@testset "WallPoint curvature at a prism rim" begin
+    for shape in (Cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.5),
+                  Extruded(Ball((0.0, 0.0), 0.5), 3, 0.0, 1.0))
+        k = _rim_wall_curvatures(shape)
+        @test !isempty(k) && all(h -> isapprox(h, 2.0; atol = 1e-10), k)
+    end
+end

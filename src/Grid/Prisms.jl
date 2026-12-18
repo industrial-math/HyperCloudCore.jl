@@ -35,8 +35,8 @@ is exact to round-off like a `Cuboid`). Tags: `1` the mantle, `2` the cap at `a`
 distance is exact (Euclidean behind the rims); behind a rim (outside the mantle and a cap) the tag and
 [`boundary_face_normal`](@ref) name the face the point is farther outside of, the lowest tag on ties, as for
 [`Cuboid`](@ref). `open = true` drops the caps: the unbounded cylinder through `a` and `b` (for a periodic pipe;
-the domain box then has to be given along the axis). The curvature ([`boundary_hessian`](@ref)) is analytic: `-1/r`
-along the circle seen from outside, zero on the caps; [`shape_volume`](@ref) is `π r² |b - a|`.
+the domain box then has to be given along the axis). The curvature ([`boundary_hessian`](@ref)) is analytic: `+1/r`
+along the circle, zero on the caps; [`shape_volume`](@ref) is `π r² |b - a|`.
 """
 struct Cylinder{T} <: AbstractShape{3, T}
     a::Space{3, T}
@@ -64,7 +64,9 @@ Cylinder(a::Space{3, T}, b::Space{3, T}, radius::Real; open::Bool = false) where
     w = x - c.a
     z = sum(w .* c.axis)
     r = w - z * c.axis
-    return r, sqrt(sum(abs2, r)), z
+    ρ = sqrt(sum(abs2, r))
+    # The subtraction leaves round-off of order eps(T) * |w| on oblique axes.
+    return ρ <= 4eps(T) * maximum(abs, w) ? (zero(r), zero(T), z) : (r, ρ, z)
 end
 @inline _cyl_caps(c::Cylinder{T}, z::T) where {T} = c.open ? (T(-Inf), T(-Inf)) : (-z, z - c.len)
 @inline function _cyl_radial(c::Cylinder{T}, r::Space{3, T}, ρ::T) where {T}
@@ -110,9 +112,14 @@ function boundary_hessian(c::Cylinder{T}, x::Space{3, T}) where {T}
     u = r / ρ
     return (SMatrix{3, 3, T, 9}(I) - c.axis * c.axis' - u * u') / ρ
 end
+function _face_hessian(c::Cylinder{T}, x, p) where {T}
+    _, _, tag, _, u = boundary_probe(c, x)
+    tag == 1 || return zero(SMatrix{3, 3, T, 9})
+    return (SMatrix{3, 3, T, 9}(I) - c.axis * c.axis' - u * u') / c.radius
+end
 function bounding_box(c::Cylinder{T}) where {T}
     b = c.a + c.len * c.axis
-    ext = Space{3, T}(ntuple(d -> c.radius * sqrt(max(zero(T), one(T) - c.axis[d]^2)), Val(3)))
+    ext = Space{3, T}(ntuple(d -> c.radius * hypot(c.axis[mod1(d + 1, 3)], c.axis[mod1(d + 2, 3)]), Val(3)))
     lo, hi = min.(c.a, b) - ext, max.(c.a, b) + ext
     c.open || return (lo, hi)
     return (Space{3, T}(ntuple(d -> c.axis[d] == zero(T) ? lo[d] : T(-Inf), Val(3))),
@@ -200,13 +207,16 @@ end
 boundary_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[2]
 boundary_tag(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[3]
 boundary_face_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[5]
-function boundary_hessian(e::Extruded{T}, x::Space{3, T}) where {T}
+boundary_hessian(e::Extruded{T}, x::Space{3, T}) where {T} = _extruded_hessian(e, x, x, (s, _, p) -> boundary_hessian(s, p))
+_face_hessian(e::Extruded, x, p) = _extruded_hessian(e, x, p, _ghost_hessian)
+
+function _extruded_hessian(e::Extruded{T}, x, p, hessian) where {T}
     y, z = _ext_split(e, x)
     ql, qh = _ext_caps(e, z)
     qs, n2, t2, _, nf2 = boundary_probe(e.shape, y)
     _, which = _prism_face(_ext_face_distance(qs, n2, nf2), ql, qh, t2, e.cap_tags, maximum(abs, x))
     which == 0 || return zero(SMatrix{3, 3, T, 9})
-    H2 = boundary_hessian(e.shape, y)
+    H2 = hessian(e.shape, y, _ext_split(e, p)[1])
     i, j = _ext_axes(e)
     return SMatrix{3, 3, T, 9}(ntuple(Val(9)) do k
         r, c = (k - 1) % 3 + 1, (k - 1) ÷ 3 + 1
