@@ -7,7 +7,9 @@
     build_weights(::Val{name}, weight_conf, context)
 
 `Weight` namespace. Selector `:name`: `:exponential` ([`ExponentialWeightFunction`](@ref)) or `:inverse`
-([`InverseWeightFunction`](@ref)), both with the required shape parameter `:alpha`. `:range` (required) is
+([`InverseWeightFunction`](@ref)). `:exponential` requires the shape parameter `:alpha`; `:inverse` has none (an
+`:alpha` given with it is ignored with a one-time deprecation warning, so that saved configurations keep working and
+keep their parameter hash). `:range` (required) is
 the support radius in multiples of `context[:max_dx]` (set by [`build_particle_grid`](@ref), which calls this
 builder); the absolute radius is stored in `context[:interp_range]`.
 
@@ -53,7 +55,9 @@ function build_weights(::Val{:inverse}, weight_conf::Dict, context::Dict)
     T = real_type(context)
     interp_range = context[:interp_range]::T
     
-    # Explicitly require alpha (no defaults!)
-    alpha = T(weight_conf[:alpha])
-    return InverseWeightFunction(alpha, interp_range)
+    # The inverse kernel has no shape parameter: an `:alpha` (required up to 0.11, never used) is ignored
+    haskey(weight_conf, :alpha) &&
+        @warn "Weight configuration: `:alpha` has no effect on the `:inverse` weight and is deprecated; it is ignored " *
+              "(drop it from the configuration)." maxlog=1 _id=:inverse_weight_alpha
+    return InverseWeightFunction(interp_range)
 end

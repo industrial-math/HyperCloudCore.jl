@@ -1648,7 +1648,7 @@ end
 
     @testset "Singular kernels fall back to uniform volumes" begin
         geom = get_rectangular_domain(Float64, (-1.0,), (1.0,); is_periodic = true)
-        pg = @test_logs (:warn, r"bounded at zero") ParticleGrid(geom, (0.05,), InverseWeightFunction(1.0, 0.125), 1)
+        pg = @test_logs (:warn, r"bounded at zero") ParticleGrid(geom, (0.05,), InverseWeightFunction(0.125), 1)
         @test all(i -> pg.core.volumes[i] ≈ 2 / pg.meta.N, 1:pg.meta.N)
     end
 

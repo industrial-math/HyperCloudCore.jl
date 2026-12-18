@@ -12,7 +12,7 @@ w(r) \approx \exp\!\left(-\alpha\, \frac{r^2}{R^2}\right), \qquad R = \texttt{ra
 
 The inverse range squared is precomputed. The exponential is evaluated as the reciprocal of a fourth-order Taylor polynomial of $e^{y}$, $y = \alpha r^2/R^2 \ge 0$. This is positive, monotonically decreasing and cheap, but it decays more slowly than the true exponential for large $\alpha r^2/R^2$.
 
-**`InverseWeightFunction(alpha, range)`** evaluates $w(r) = 1/(r^2 + 10^{-12})$. The offset keeps coincident particles finite. `alpha` is stored but not used by the current implementation.
+**`InverseWeightFunction(range)`** evaluates $w(r) = 1/(r^2 + 10^{-12})$. The offset keeps coincident particles finite. The kernel has no shape parameter: the older form `InverseWeightFunction(alpha, range)` (whose `alpha` was stored but never used) is deprecated and gives the same weights, and the builder ignores an `:alpha` given with `:name => :inverse` (with a one-time warning).
 
 For both, `range` is the absolute cutoff radius $R$. A common choice is $R \approx 2.5$–$3.5\,\Delta x$. Higher-order schemes need more neighbours: a degree-$p$ fit in $D$ dimensions needs at least $\binom{p+D}{D} - 1$ neighbours, and schemes drop to a lower degree when a neighbourhood is too small.
 

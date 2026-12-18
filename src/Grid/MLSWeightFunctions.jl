@@ -29,28 +29,41 @@ end
 
 """
     InverseWeightFunction{T} <: MLSWeightFunction
-    InverseWeightFunction(alpha::T, range::T)
+    InverseWeightFunction(range::T)
     (w::InverseWeightFunction)(dist_sq::Real) -> T
 
-An inverse distance weighting function for Moving Least Squares (MLS) algorithms. 
+An inverse distance weighting function for Moving Least Squares (MLS) algorithms.
 
 # Constructors
 
-    InverseWeightFunction(alpha::T, range::T)
+    InverseWeightFunction(range::T)
 
-- `alpha`: stored for a uniform interface with `ExponentialWeightFunction`; the inverse weight does not use it.
-- `range`: The spatial cutoff radius.
+- `range`: The spatial cutoff radius (an integer is converted to `Float64`).
+
+The kernel has no shape parameter. The form `InverseWeightFunction(alpha, range)` is deprecated: its `alpha` was stored
+but never entered the kernel; it forwards to `InverseWeightFunction(range)` and the weights are the same.
 
 # Callable / Functor
 
 Evaluates the weight for a given squared distance `dist_sq`. It uses a fixed `1e-12` tolerance offset in the denominator to prevent singularities and guarantee numerical stability upon coincident particle distances.
 """
 struct InverseWeightFunction{T} <: MLSWeightFunction
-    alpha::T
     range::T
 end
-InverseWeightFunction(alpha::T, range::T) where {T <: AbstractFloat} = InverseWeightFunction{T}(alpha, range)
-InverseWeightFunction(alpha::Real, range::Real) = InverseWeightFunction(promote(float(alpha), float(range))...)
+InverseWeightFunction(range::Real) = InverseWeightFunction{typeof(float(range))}(float(range))
+
+# Deprecated: `alpha` had no effect on the kernel.
+function InverseWeightFunction(alpha::Real, range::Real)
+    Base.depwarn("`InverseWeightFunction(alpha, range)` is deprecated, use `InverseWeightFunction(range)` " *
+                 "(`alpha` had no effect on the inverse weight)", :InverseWeightFunction)
+    r = promote(float(alpha), float(range))[2]                # (the float type of the pair, as before)
+    return InverseWeightFunction{typeof(r)}(r)
+end
+function InverseWeightFunction{T}(alpha, range) where {T}
+    Base.depwarn("`InverseWeightFunction{T}(alpha, range)` is deprecated, use `InverseWeightFunction{T}(range)` " *
+                 "(`alpha` had no effect on the inverse weight)", :InverseWeightFunction)
+    return InverseWeightFunction{T}(range)
+end
 
 function ExponentialWeightFunction(alpha::T, range::T) where {T <: AbstractFloat}
     inv_range_sq = one(T) / (range^2)
