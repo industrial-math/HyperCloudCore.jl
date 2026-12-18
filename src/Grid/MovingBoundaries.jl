@@ -546,7 +546,7 @@ function _add_static_ghosts!(hg::ParticleGrid{D, M, T}, geom, shape_t, t::T, box
     for b in boxes
         _sweep_lattice(hg, geom, b) do x
             _is_interior(geom, x, t) && return
-            φ, _, tag, pc = _probe(shape_t, x)
+            φ, _, tag, pc = boundary_probe(shape_t, x)
             (pc === nothing && tag != 0 && φ >= h_snap) || return
             _collect_near!(hg, x, gap^2, idx, dvec) == 0 || return
             any(y -> sum(abs2, _wrapped_diff(y, x, L, Li)) < gap^2, xs) && return

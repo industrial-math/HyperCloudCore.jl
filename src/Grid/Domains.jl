@@ -327,7 +327,7 @@ function _check_static_periodic_seams(geom::GeometricDomain{GEO, D, T}, dx) wher
             phi_y = signed_distance(shape, y)
             (phi_x < -tol && phi_y > tol || phi_y < -tol && phi_x > tol) || continue
             outside = phi_x > tol ? x : y
-            has_moving_pieces(geom) && _probe(shape, outside)[4] !== nothing && continue
+            has_moving_pieces(geom) && boundary_probe(shape, outside)[4] !== nothing && continue
             throw(ArgumentError("ParticleGrid: the shape disagrees across periodic axis $d at $x and $y. " *
                                 "Static obstacles must stay inside the periodic period, with matching interior on its two faces."))
         end
@@ -391,7 +391,7 @@ function get_points(
     posed0 = moving ? map(pc -> at_time(pc, zero(T)), geom.pieces) : ()
     function add_interior!(p)
         if moving
-            φ, _, _, pc = _probe(geom.shape, p)
+            φ, _, _, pc = boundary_probe(geom.shape, p)
             if pc !== nothing && φ > -h_snap
                 push!(ghost_candidates, _push_out(geom, p, h_snap, wrap))
                 return nothing
@@ -475,7 +475,7 @@ function _assign_pieces!(geom::GeometricDomain, positions, tags, is_boundary)
     seen = falses(max_tag + 1)
     for i in eachindex(positions)
         is_boundary[i] || continue
-        _, _, _, pc = _probe(geom.shape, positions[i])
+        _, _, _, pc = boundary_probe(geom.shape, positions[i])
         k = pc === nothing ? 0 : something(findfirst(p -> p === pc, geom.pieces))
         tag = tags[i]
         if seen[tag + 1]
@@ -577,7 +577,7 @@ function _snap_near_wall!(inner, ghosts, near, geom::GeometricDomain{GEO, D, T},
             any(q -> mindist2(q, s) < cell^2, get(taken, wrapkey(ntuple(d -> k[d] + off[d], Val(D))), ()))
         end
         g = has_moving_pieces(geom) ? _corner_ghost(geom, map(pc -> at_time(pc, zero(T)), geom.pieces), s, h_snap, wrap) : nothing
-        if _probe(geom.shape, pos)[4] !== nothing
+        if boundary_probe(geom.shape, pos)[4] !== nothing
             # A point on a moving piece would be covered as soon as it moves: it becomes a ghost at h/2 instead
             push!(ghosts, _push_out(geom, pos, h_snap, wrap))
         elseif g !== nothing
@@ -612,7 +612,7 @@ end
 function _push_out(geom::GeometricDomain{GEO, D, T}, pos, h_snap::T, wrap) where {GEO, D, T}
     p = pos
     for _ in 1:4
-        φ, n, _, _ = _probe(geom.shape, p)
+        φ, n, _, _ = boundary_probe(geom.shape, p)
         φ >= h_snap * (1 - T(1e-6)) && break
         p = wrap(p + (h_snap - φ) * n)
     end
@@ -655,16 +655,16 @@ wall_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}) where {GEO, D, T
 wall_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t) where {GEO, D, T} =
     geom.shape === nothing ? (Space{D, T}(ntuple(_ -> T(NaN), Val(D))), T(NaN)) : _wall_geometry(at_time(geom.shape, t), x)
 function _wall_geometry(shape::AbstractShape{D, T}, x::Space{D, T}) where {D, T}
-    φ0, n0, _ = _probe(shape, x)
+    φ0, n0, _ = boundary_probe(shape, x)
     tol = 64 * eps(T) * max(one(T), maximum(abs, x))
     (abs(φ0) <= tol || !isfinite(φ0)) && return (n0, φ0)     # on the boundary, or no boundary at all (all axes open)
     p = x - φ0 * n0
-    φp, np, _ = _probe(shape, p)
+    φp, np, _ = boundary_probe(shape, p)
     abs(φp) <= tol && return (n0, φ0)            # the projection is on the boundary: the piece's values are exact
     p = _onto_boundary(shape, p, tol)
     # Descend along the boundary: at a point of a face the nearest point is where `x - p` is normal to it
     for _ in 1:64
-        _, np, _ = _probe(shape, p)
+        _, np, _ = boundary_probe(shape, p)
         d  = x - p
         t  = d - sum(d .* np) * np               # tangential part of x - p
         dist2 = sum(abs2, d)
@@ -701,7 +701,7 @@ function _ghost_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = z
     n, φ = _wall_geometry(shape, x)
     tol = 64 * eps(T) * max(one(T), maximum(abs, x))
     (isfinite(φ) && φ > tol) || return (n, φ)
-    nf = _probe(shape, x)[5]
+    nf = boundary_probe(shape, x)[5]
     c  = sum(n .* nf)
     c >= 1 - T(1e-10) && return (n, φ)         # outside one face: the nearest point lies on it
     φf = φ * c                                 # (x - p) ⋅ n_face: the distance to the face's plane through p
@@ -714,7 +714,7 @@ end
 function _ghost_geometry_curv(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = zero(T)) where {GEO, D, T}
     n, φ = _ghost_geometry(geom, x, t)
     (geom.shape === nothing || !isfinite(φ) || D == 1) && return (n, φ, zero(Space{D, T}))
-    H = _sdf_hessian(at_time(geom.shape, t), x - φ * n)
+    H = boundary_hessian(at_time(geom.shape, t), x - φ * n)
     return (n, φ, _encode_curvature(H, n))
 end
 
@@ -722,7 +722,7 @@ end
 # angle: up to 512 steps for acute corners; the last iterate is used if it has not converged)
 function _onto_boundary(shape::AbstractShape{D, T}, p::Space{D, T}, tol::T) where {D, T}
     for _ in 1:512
-        φ, n, _ = _probe(shape, p)
+        φ, n, _ = boundary_probe(shape, p)
         abs(φ) <= tol && return p
         p = p - φ * n
     end
