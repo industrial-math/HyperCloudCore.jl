@@ -814,6 +814,13 @@ boundary_hessian(r::Rotated{D, T}, x::Space{D, T}) where {D, T} = r.R * boundary
 boundary_hessian(p::Posed{D, T}, x::Space{D, T}) where {D, T} = p.motion.R * boundary_hessian(p.shape, world_to_body(p.motion, x)) * p.motion.R'
 boundary_hessian(m::Moving{D, T}, x::Space{D, T}) where {D, T} = boundary_hessian(Posed(m, zero(T)), x)
 
+# Shapes with new face selection use the probe displacement as the scale for the ghost plane test.
+# Combinations inherit it when they contain such a shape. Keep the legacy threshold for existing shapes.
+_local_face_tolerance(::AbstractShape) = false
+_local_face_tolerance(s::Union{UnionShape, IntersectionShape}) = any(_local_face_tolerance, s.shapes)
+_local_face_tolerance(s::Union{Tagged, Translated, Rotated, ComplementShape, Moving, Posed}) =
+    _local_face_tolerance(s.shape)
+
 # Query x selects the face. The point p on its reflection plane can lie beyond that face's edges.
 # Shapes with a face-specific estimate opt in here; the fallback preserves the two-argument wall hook.
 _face_hessian(s::AbstractShape, x, p) = nothing

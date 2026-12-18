@@ -204,3 +204,22 @@ end
         @test !isempty(k) && all(h -> isapprox(h, 2.0; atol = 1e-10), k)
     end
 end
+
+include("shape_helpers.jl")
+
+@testset "WallPoint face selection at scaled prism rims" begin
+    for scale in (1f-6, 1f-4, 1f0, 1f6)
+        for shape in (Cylinder{Float32}((0, 0, 0), (0, 0, scale), scale / 2),
+                      Extruded(Ball((0f0, 0f0), scale / 2), 3, 0f0, scale))
+            _check_wall_faces(shape, scale / 20, x -> x[3] > scale && hypot(x[1], x[2]) > scale / 2)
+        end
+    end
+end
+
+@testset "Cylinder parameters after conversion" begin
+    for (a, b, r) in (((0, 0, 0), (0, 0, 1), Inf), ((0, 0, 0), (0, 0, Inf), 1),
+                     ((NaN, 0, 0), (0, 0, 1), 1), ((0, 0, 0), (0, 0, 1), 1e-80),
+                     ((0, 0, 0), (0, 0, 1), 1e80), ((0, 0, 0), (0, 0, 1e80), 1))
+        @test_throws ArgumentError Cylinder{Float32}(a, b, r)
+    end
+end

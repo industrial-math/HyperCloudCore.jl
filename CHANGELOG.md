@@ -20,7 +20,8 @@ changelog.
   differences of the default return zero on faceted surfaces. Renamed only: results of the existing shapes are
   unchanged (bit for bit on the reference configurations).
 - Cylinder wall queries handle points on oblique axes and include the full mantle in their bounds.
-  Cylinder and extrusion rim ghosts carry the curvature of the selected face.
+  Cylinder and extrusion rim ghosts use the selected face normal and curvature even on small geometries.
+  Cylinder endpoints and radius are checked in the requested precision.
 - `Cylinder(a, b, radius; open = false)`: the 3-D solid cylinder around any axis, exact signed distance, tags 1
   (mantle), 2 and 3 (caps), analytic curvature and volume. `Extruded(shape2d, axis, lo, hi; cap_tags = (5, 6))`: a 2-D
   shape extruded along a coordinate axis (unbounded without `lo`, `hi`), keeping the 2-D shape's tags, normals and

@@ -700,7 +700,8 @@ function _ghost_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = z
     geom.shape === nothing && return (Space{D, T}(ntuple(_ -> T(NaN), Val(D))), T(NaN))
     shape = at_time(geom.shape, t)
     n, φ = _wall_geometry(shape, x)
-    tol = 64 * eps(T) * max(one(T), maximum(abs, x))
+    scale = _local_face_tolerance(shape) ? abs(φ) : max(one(T), maximum(abs, x))
+    tol = 64 * eps(T) * scale
     (isfinite(φ) && φ > tol) || return (n, φ)
     nf = boundary_probe(shape, x)[5]
     c  = sum(n .* nf)

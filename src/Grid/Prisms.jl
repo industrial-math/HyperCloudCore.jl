@@ -46,11 +46,13 @@ struct Cylinder{T} <: AbstractShape{3, T}
     open::Bool
     function Cylinder{T}(a, b, radius; open::Bool = false) where {T}
         pa, pb = _space(T, Val(3), a), _space(T, Val(3), b)
+        all(isfinite, pa) && all(isfinite, pb) || throw(ArgumentError("Cylinder: the endpoints must be finite"))
         d = pb - pa
-        len = sqrt(sum(abs2, d))
-        len > zero(T) || throw(ArgumentError("Cylinder: the end points must differ"))
-        radius > 0 || throw(ArgumentError("Cylinder: the radius must be positive"))
-        return new{T}(pa, d / len, len, T(radius), open)
+        len = norm(d)
+        isfinite(len) && len > zero(T) || throw(ArgumentError("Cylinder: the endpoints must have finite positive separation"))
+        r = T(radius)
+        isfinite(r) && r > zero(T) || throw(ArgumentError("Cylinder: the radius must be finite and positive"))
+        return new{T}(pa, d / len, len, r, open)
     end
 end
 function Cylinder(a::NTuple{3, Real}, b::NTuple{3, Real}, radius::Real; open::Bool = false)
@@ -164,6 +166,8 @@ function Extruded(shape::AbstractShape{2, T}, axis::Integer, lo::Real, hi::Real;
 end
 Extruded(shape::AbstractShape{2, T}, axis::Integer; cap_tags = (5, 6)) where {T} =
     Extruded{T, typeof(shape)}(shape, axis, T(-Inf), T(Inf), cap_tags)
+
+_local_face_tolerance(::Union{Cylinder, Extruded}) = true
 
 @inline _ext_axes(e::Extruded) = e.axis == 1 ? (2, 3) : e.axis == 2 ? (1, 3) : (1, 2)
 @inline function _ext_split(e::Extruded{T}, x::Space{3, T}) where {T}
