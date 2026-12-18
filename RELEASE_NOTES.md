@@ -5,7 +5,7 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
-## Unreleased
+## 0.11.2 (2026-12-18)
 
 - A kinetic wall operator can give its reduction as a sum over the blocks (`wall_partial_type`, `block_wall_partial`,
   `block_wall_finalize`). On a block state split over devices the parts then exchange one small sum per wall ghost instead
