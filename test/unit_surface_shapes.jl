@@ -1,6 +1,7 @@
 # Surface meshes as shapes (`PolylineShape`, `TriangleSurface`): load checks, distances, normals, tags, curvature and
 # moments against the analytic shapes, and the clouds, ghost states and a small flow on them against `Ball`/`Cuboid`
 using Test, HyperCloudCore, StaticArrays, LinearAlgebra, Random
+include("shape_helpers.jl")
 
 # -------------------------------------------------------------------------
 # Test meshes (no file reader in Core): icosphere, torus, closed cylinder, box, L-prism, polygon disc
@@ -497,6 +498,14 @@ end
         sqmesh = PolylineShape(sq, seg)
         @test boundary_tag(sqmesh, x2) == 1
     end
+    # The Float32 edge-to-altitude limit is local: translation along the
+    # long edge leaves the admissibility of these plates unchanged.
+    for offset in (0f0, 2f5)
+        v, f, _ = _box_mesh((offset, 0f0, 0f0), (offset + 1f0, 1f0, 1f0 / 500))
+        @test shape_volume(TriangleSurface{Float32}(v, f)) ≈ 1f0 / 500
+        thin = [p .* SVector(1f0, 1f0, 500f0 / 520) for p in v]
+        @test occursin("ill-conditioned triangle", _mesh_report(() -> TriangleSurface{Float32}(thin, f)))
+    end
     # Project onto the flat face of a supported sliver close to its short altitude.
     # Gram-product cancellation moved these projections onto an edge.
     for (T, h, x) in ((Float32, 0.0021, SVector(0.07631135f0, 1.2559948f-6, -7.628846f-6)),
@@ -584,4 +593,142 @@ end
         samples = (lo + SVector(p) .* (hi - lo) for p in Iterators.product(-0.2:0.1:1.2, -0.2:0.1:1.2, -0.2:0.1:1.2))
         @test all(x -> hc._inside(m, x) == (signed_distance(m, x) <= 0), samples)
     end
+end
+
+@testset "Mesh membership on opposite-sign distance ties" begin
+    hc = HyperCloudCore
+    faces = [(1, 3, 2), (1, 2, 4), (1, 4, 3), (2, 3, 4)]
+    for (T, k) in ((Float32, 28), (Float64, 56))
+        h = T(2)^(-k)
+        v = SVector{3, T}[(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.25, 0.25, h)]
+        m = TriangleSurface(v, faces)
+        for z in (T(-1), T(1))
+            d, n, _, _, _ = boundary_probe(m, SVector{3, T}(0.3, 0.3, z))
+            @test d ≈ one(T)
+            @test n ≈ SVector{3, T}(0, 0, z)
+        end
+        @test signed_distance(m, SVector{3, T}(0.25, 0.25, h / 2)) < 0
+
+        p = SVector{2, T}[(0, 0), (1, 0), (1, 0.001), (0, 0.001)]
+        poly = PolylineShape(p, [(1, 2), (2, 3), (3, 4), (4, 1)])
+        d, n, _, _, _ = boundary_probe(poly, SVector{2, T}(0.3, 50000))
+        @test d ≈ T(49999.999)
+        @test n ≈ SVector{2, T}(0, 1) atol = 2e-5
+    end
+
+    # The centroid is between the shells and has a positive distance to their
+    # boxes. Positive clearance on its own cannot justify an interior cache.
+    v = SVector{3, Float32}[(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.25, 0.25, 2f0^-28)]
+    s = 2f0^-10
+    w = [SVector(0.25f0 + s * x, 0.25f0 + s * y, 4f0 + 0.25f0 * z / s^2) for (x, y, z) in v]
+    m = TriangleSurface([v; w], [faces; [f .+ 4 for f in faces]])
+    @test 0 < m.centroid[3] < 4
+    @test m.interior_radius2 == 0
+    x = SVector(0.6f0, 0.6f0, 0.7f0)
+    @test !hc._inside(m, x) && signed_distance(m, x) > 0
+    @test !hc._inside(m, m.centroid) && signed_distance(m, m.centroid) > 0
+end
+
+@testset "Mesh face selection under translation" begin
+    v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    p = SVector{2, Float64}[(0, 0), (1, 0), (1, 1), (0, 1)]
+    seg = [(1, 2), (2, 3), (3, 4), (4, 1)]
+    # Give the farther y-face the lowest tag to expose an over-large tie interval.
+    bt = [t == 4 ? 1 : t == 3 ? 2 : 3 + t for t in tags]
+    for (T, offset) in ((Float32, 2e5), (Float64, 2e14)), δ in (0., offset)
+        m = TriangleSurface{T}([a + SVector(δ, 0., 0.) for a in v], f; tags = bt)
+        poly = PolylineShape{T}([a + SVector(δ, 0.) for a in p], seg; tags = [2, 3, 1, 4])
+        for (shape, x, want) in ((m, SVector{3, T}(δ + 0.5, 0.4375, 0.5), SVector{3, T}(0, -1, 0)),
+                                 (poly, SVector{2, T}(δ + 0.5, 0.4375), SVector{2, T}(0, -1)))
+            d, n, tag, _, nf = boundary_probe(shape, x)
+            @test d == T(-0.4375) && n == nf == want && tag == 2
+        end
+    end
+end
+
+@testset "WallPoint face selection at scaled mesh corners" begin
+    v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    p = SVector{2, Float32}[(0, 0), (1, 0), (1, 1), (0, 1)]
+    seg = [(1, 2), (2, 3), (3, 4), (4, 1)]
+    for scale in (1f-6, 1f-3, 1f0, 1f6)
+        m = TriangleSurface{Float32}(scale * v, f; tags)
+        poly = PolylineShape(scale * p, seg)
+        for shape in (m, poly)
+            _check_wall_faces(shape, scale / 12, x -> x[1] < 0 && x[2] < 0)
+        end
+    end
+end
+
+@testset "CAD curvature belongs to the selected patch" begin
+    hc = HyperCloudCore
+    v, f, tags = _cylinder_mesh(64, 2)
+    normals = [iszero(hypot(x, y)) ? SVector(0., 0., z > 0 ? 1. : -1.) : 2SVector(x, y, 0.) for (x, y, z) in v]
+    H = [2t * t' for t in (2SVector(-y, x, 0.) for (x, y, _) in v)]
+    m = TriangleSurface(v, f; tags, normals, curvatures = H)
+    pg = ParticleGrid(GeometricDomain(m), (0.1, 0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
+    c = pg.core
+    i = findfirst(j -> c.is_boundary[j] && c.tags[j] == 3 && c.positions[j][3] > 1 &&
+                         hypot(c.positions[j][1], c.positions[j][2]) > 0.5, 1:pg.meta.N)
+    @test i !== nothing
+    if i !== nothing
+        wall = hc._ghost_wall_point(i, c.positions, c.normals, c.wall_distances, c.wall_curvatures, hc.GhostMotion(Val(3), Float64))
+        @test wall.normal == SVector(0., 0., 1.) && iszero(tr(wall.hessian))
+    end
+    @test tr(boundary_hessian(m, SVector(0.55, 0., 0.5))) ≈ 2
+
+    p, seg = _disc_poly(16)
+    poly = PolylineShape(p, seg; tags = 1:16, curvatures = ones(16))
+    @test all(s -> tr(boundary_hessian(poly, (p[s[1]] + p[s[2]]) / 2)) ≈ 1, seg)
+    square = SVector{2, Float64}[(0, 0), (1, 0), (1, 1), (0, 1)]
+    box = PolylineShape(square, [(1, 2), (2, 3), (3, 4), (4, 1)]; curvatures = ones(4))
+    @test iszero(boundary_hessian(box, SVector(0.5, 0.)))
+end
+
+@testset "Mesh moments for used vertices and separated components" begin
+    v, f, _ = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    p = SVector{2, Float64}[(0, 0), (1, 0), (1, 1), (0, 1)]
+    seg = [(1, 2), (2, 3), (3, 4), (4, 1)]
+    for (shape, points, elems) in ((TriangleSurface, v, f), (PolylineShape, p, seg))
+        for T in (Float32, Float64)
+            m = shape([T.(x) for x in points], elems)
+            unused = shape([T.(x) for x in [points; [zero(points[1]) .+ 1e6]]], elems)
+            @test (m.volume, m.centroid, m.second) == (unused.volume, unused.centroid, unused.second)
+            @test diag(m.second) ≈ zero(m.centroid) .+ T(1 / 12)
+        end
+        # A separation along x leaves the transverse moments unchanged.
+        shift = Base.setindex(zero(points[1]), 1e8, 1)
+        m = shape([points; [x + shift for x in points]], [elems; [e .+ length(points) for e in elems]])
+        @test m.volume ≈ 2
+        @test m.centroid ≈ zero(shift) .+ 0.5 + shift / 2
+        @test m.second[1, 1] ≈ 0.5e16 && all(x -> x ≈ 1 / 6, diag(m.second)[2:end])
+        diagonal = zero(shift) .+ 1e8
+        separated = shape([points; [x + diagonal for x in points]], [elems; [e .+ length(points) for e in elems]])
+        @test separated.volume ≈ 2
+        @test separated.second ≈ Diagonal(zero(shift) .+ 1 / 6) + diagonal * diagonal' / 2
+    end
+end
+
+@testset "Static input arrays for surface meshes" begin
+    v, f, _ = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    p = SVector{2, Float64}[(0, 0), (1, 0), (1, 1), (0, 1)]
+    seg = [(1, 2), (2, 3), (3, 4), (4, 1)]
+    for (shape, points, elems) in ((TriangleSurface, v, f), (PolylineShape, p, seg))
+        D, n = length(first(points)), length(points)
+        for (a, b) in ((SVector{n}(points), elems), (points, SVector{length(elems)}(elems)),
+                       (SMatrix{D, n}(hcat(points...)), elems))
+            m = shape(a, b)
+            @test m.vertices isa Vector && m.vertices == points && shape_volume(m) ≈ 1
+        end
+    end
+end
+
+@testset "Angle-weighted mesh vertex pseudonormal" begin
+    v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    a, b, c = first(f)
+    # Split one triangle through its interior. The corner gains an incident
+    # triangle on this side without changing the solid angle of any face.
+    j = length(v) + 1
+    push!(v, (v[a] + v[b] + v[c]) / 3)
+    m = TriangleSurface(v, [(a, b, j), (b, c, j), (c, a, j), f[2:end]...]; tags = [fill(tags[1], 3); tags[2:end]])
+    @test boundary_normal(m, SVector(0., 0., 0.)) ≈ normalize(SVector(-1., -1., -1.))
 end

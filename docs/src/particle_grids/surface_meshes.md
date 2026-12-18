@@ -18,7 +18,6 @@ profile = PolylineShape(points, [(k, mod1(k + 1, n)) for k in 1:n])
 
 ## What the mesh must be
 
-The closest feature's angle-weighted pseudonormal (Bærentzen and Aanæs) gives the sign of the distance.
 The method assumes closed, consistently oriented boundaries without self-intersections or contact between
 components. The constructors check the conditions below and report detected defects in [`MeshDefectError`](@ref)
 with counts and up to five locations each.
@@ -31,16 +30,19 @@ with counts and up to five locations each.
 | valid coordinates, tags and CAD data | finite vertices, positive integer tags, finite nonzero CAD normals and finite symmetric curvature matrices | same, with scalar curvatures |
 
 A triangle's edge cross product must have norm greater than `sqrt(32eps(T))` times the squared length of its longest
-edge. Squared cross products and squared segment lengths must be finite and at least `floatmin(T)`.
-These checks limit uncertainty and guard against underflow in closest-feature and curvature calculations. Repair overlapping components and
-self-intersections in the converter. The constructors check nesting orientation for closed components and assume
-their boundaries are disjoint. The mesh's walls must be thicker than the stencil (about five particle spacings)
+edge. This limits the longest edge to less than 512 times its corresponding altitude in Float32, including
+for elements in thin plates. Squared cross products and squared segment lengths must be finite and at least
+`floatmin(T)`. These local checks limit uncertainty and guard against underflow in projection and curvature
+calculations. Repair overlapping components and self-intersections in the converter. Nesting validation
+checks bounding boxes for each pair of components and evaluates winding only for possible containers. The mesh's walls must be thicker than the stencil (about five particle spacings)
 because neighbours can otherwise cross the wall.
 
 ## Distance, normals, tags, curvature
 
 - **Distance.** The bounding-volume tree computes closest-point distances to floating-point precision. Membership
-  near zero is sensitive to rounding in the mesh and query coordinates.
+  usually follows the closest feature's angle-weighted pseudonormal (Bærentzen and Aanæs). When round-off
+  ties disagree on the sign, the tree supports an independent ray parity test with exact predicates for
+  ambiguous crossings. Membership near zero is sensitive to rounding in the mesh and query coordinates.
 - **Normals.** [`boundary_normal`](@ref) is the signed-distance gradient where it is defined. The normal a ghost is
   reflected in ([`boundary_face_normal`](@ref)) interpolates the corner normals on smooth patches. A connected
   fan of facets at a vertex shares one angle-weighted corner normal. A supplied CAD normal takes precedence when it
@@ -50,25 +52,31 @@ because neighbours can otherwise cross the wall.
   9.39e-4 / 1.48e-4 / 3.19e-5 using interpolated ones.
 - **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
   (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
-  When closest candidates agree on which side of the mesh the point lies, the lowest tag wins round-off ties.
+  Distance ties use local displacements. The lowest tag wins among closest candidates on the determined side.
   At equal distances a CSG of two boxes can pick
   a different tag because it gives the first piece priority.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,
-  `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element, else a shape operator per
-  triangle fitted to its corner normals (Rusinkiewicz), in 2-D the turning angle per length at the vertices
-  (median errors of the mean curvature 1–3 % on the test spheres and tori; exact on a regular polygon).
-  With `smooth_normals = false`, ghosts use the selected facet or segment normal and retain the wall curvature
-  in that face's tangent basis. A rim ghost uses the curvature of its selected face.
+  `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element. Smooth vertices,
+  including smooth tag seams, can use a CAD sample when any supplied normal agrees with the corner fan.
+  At a geometric crease a vertex sample is ambiguous, so each incident patch uses its own estimate.
+  Each triangle fits a shape operator
+  to its corner normals (Rusinkiewicz). Each polyline segment uses the measured change of normal per unit
+  length at smooth ends and borrows the other end's curvature at a feature vertex without usable CAD data,
+  with zero when neither end has a sample. The test spheres and tori had median mean-curvature errors of
+  1–3 %. With `smooth_normals = false` the curvature stays in the facet or segment tangent basis.
+  At a convex corner, a separated ghost uses the selected face when its reflection along that normal
+  has positive distance beyond round-off.
 - **Volume, centroid, inertia** are those of the polyhedron (polygon), used by [`shape_volume`](@ref), the domain
-  volume and [`free_body`](@ref).
+  volume and [`free_body`](@ref). Integration uses component-local coordinates and combines the signed
+  moments of these components. Unused vertices do not contribute.
 
 ## Cost
 
 Every query runs on the host (see [Not yet on the device](@ref)). The table shows medians of three warmed runs
 on Float64 sphere meshes with Julia 1.13.5, three Julia threads and one BLAS thread. The wall band is within
 `0.1r` of the sphere, and the deep interior samples lie within `0.2r` of its centre. Sampled distance and wall
-queries allocated no memory.
+queries allocated no memory. An ambiguous ray crossing can allocate for exact arithmetic.
 
 | Triangles | Wall band | Deep interior | Centre | Mesh build | Allocated during build |
 |---:|---:|---:|---:|---:|---:|
@@ -77,7 +85,7 @@ queries allocated no memory.
 
 The grid classifies the lattice and makes additional distance, tag and wall-geometry queries for placement and
 reflection. Triangle surfaces can classify points in a conservative ball about the centroid without visiting the
-tree when the centroid is inside. In the 327,680-triangle case with 24 intervals per diameter, the cache
+tree. Ray parity certifies the centroid and the distance to the facet boxes bounds the radius. In the 327,680-triangle case with 24 intervals per diameter, the cache
 reduced grid construction from 1.394 s to 1.006 s with identical particle and wall arrays. Domain volume can be
 analytic for a single mesh. If the shape uses the fallback
 integration, for example a box with a mesh subtracted, it evaluates signed distance at roughly two million
