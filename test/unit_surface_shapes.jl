@@ -1,0 +1,386 @@
+# Surface meshes as shapes (`PolylineShape`, `TriangleSurface`): load checks, distances, normals, tags, curvature and
+# moments against the analytic shapes, and the clouds, ghost states and a small flow on them against `Ball`/`Cuboid`
+using Test, HyperCloudCore, StaticArrays, LinearAlgebra, Random
+
+# -------------------------------------------------------------------------
+# Test meshes (no file reader in Core): icosphere, torus, closed cylinder, box, L-prism, polygon disc
+# -------------------------------------------------------------------------
+function _icosphere(level::Int; radius = 1.0, center = (0.0, 0.0, 0.0))
+    t = (1 + sqrt(5)) / 2
+    vs = normalize.(SVector{3, Float64}[(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t),
+                                        (0, 1, -t), (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)])
+    fs = NTuple{3, Int}[(1, 12, 6), (1, 6, 2), (1, 2, 8), (1, 8, 11), (1, 11, 12), (2, 6, 10), (6, 12, 5), (12, 11, 3),
+                        (11, 8, 7), (8, 2, 9), (4, 10, 5), (4, 5, 3), (4, 3, 7), (4, 7, 9), (4, 9, 10), (5, 10, 6),
+                        (3, 5, 12), (7, 3, 11), (9, 7, 8), (10, 9, 2)]
+    for _ in 1:level
+        mid = Dict{Tuple{Int, Int}, Int}()
+        m(a, b) = get!(mid, minmax(a, b)) do
+            push!(vs, normalize((vs[a] + vs[b]) / 2)); length(vs)
+        end
+        fs = reduce(vcat, [[(a, m(a, b), m(c, a)), (b, m(b, c), m(a, b)), (c, m(c, a), m(b, c)), (m(a, b), m(b, c), m(c, a))]
+                           for (a, b, c) in fs])
+    end
+    return [SVector(center) + radius * v for v in vs], fs
+end
+function _torus(nu::Int, nv::Int; R = 1.0, r = 0.3)
+    vs = [SVector((R + r * cos(2π * j / nv)) * cos(2π * i / nu), (R + r * cos(2π * j / nv)) * sin(2π * i / nu), r * sin(2π * j / nv))
+          for i in 0:(nu - 1) for j in 0:(nv - 1)]
+    id(i, j) = mod(i, nu) * nv + mod(j, nv) + 1
+    fs = reduce(vcat, [[(id(i, j), id(i + 1, j), id(i + 1, j + 1)), (id(i, j), id(i + 1, j + 1), id(i, j + 1))] for i in 0:(nu - 1) for j in 0:(nv - 1)])
+    return vs, fs
+end
+# a closed cylinder around z from 0 to L: mantle tag 1, bottom 2, top 3 (as `Cylinder`)
+function _cylinder_mesh(n::Int, m::Int; R = 0.5, L = 1.0)
+    vs = [SVector(R * cos(2π * i / n), R * sin(2π * i / n), L * k / m) for k in 0:m for i in 0:(n - 1)]
+    id(i, k) = k * n + mod(i, n) + 1
+    fs, tg = NTuple{3, Int}[], Int[]
+    for k in 0:(m - 1), i in 0:(n - 1)
+        push!(fs, (id(i, k), id(i + 1, k), id(i + 1, k + 1)), (id(i, k), id(i + 1, k + 1), id(i, k + 1))); push!(tg, 1, 1)
+    end
+    push!(vs, SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, L))
+    cb, ct = length(vs) - 1, length(vs)
+    for i in 0:(n - 1)
+        push!(fs, (cb, id(i + 1, 0), id(i, 0)), (ct, id(i, m), id(i + 1, m))); push!(tg, 2, 3)
+    end
+    return vs, fs, tg
+end
+# welds a triangle soup (exact coordinates) into vertices and index triples
+function _weld(soup)
+    idx = Dict{SVector{3, Float64}, Int}(); vs = SVector{3, Float64}[]
+    key(p) = get!(idx, p) do
+        push!(vs, p); length(vs)
+    end
+    return vs, [(key(a), key(b), key(c)) for (a, b, c) in soup]
+end
+# axis-aligned box with the tags of `Cuboid` (2d - 1 lower, 2d upper face of axis d), `refine` times subdivided
+function _box_mesh(lo, hi; refine = 0)
+    p(i, j, k) = SVector((lo[1], hi[1])[i], (lo[2], hi[2])[j], (lo[3], hi[3])[k])
+    quads = (((1, 1, 1), (1, 1, 2), (1, 2, 2), (1, 2, 1), 1), ((2, 1, 1), (2, 2, 1), (2, 2, 2), (2, 1, 2), 2),
+             ((1, 1, 1), (2, 1, 1), (2, 1, 2), (1, 1, 2), 3), ((1, 2, 1), (1, 2, 2), (2, 2, 2), (2, 2, 1), 4),
+             ((1, 1, 1), (1, 2, 1), (2, 2, 1), (2, 1, 1), 5), ((1, 1, 2), (2, 1, 2), (2, 2, 2), (1, 2, 2), 6))
+    soup, tags = NTuple{3, SVector{3, Float64}}[], Int[]
+    for (a, b, c, d, t) in quads
+        push!(soup, (p(a...), p(b...), p(c...)), (p(a...), p(c...), p(d...))); push!(tags, t, t)
+    end
+    soup, tags = _refine(soup, tags, refine)
+    return _weld(soup)..., tags
+end
+function _refine(soup, tags, n)
+    for _ in 1:n
+        soup2, tags2 = empty(soup), empty(tags)
+        for ((a, b, c), t) in zip(soup, tags)
+            ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+            push!(soup2, (a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)); push!(tags2, t, t, t, t)
+        end
+        soup, tags = soup2, tags2
+    end
+    return soup, tags
+end
+# the L-shaped prism: the polygon (0,0)-(2,0)-(2,1)-(1,1)-(1,2)-(0,2) times z in [0, 1]; side k of the polygon has tag k,
+# bottom 7, top 8
+const _LPOLY = SVector{2, Float64}[(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)]
+function _l_prism(; refine = 0)
+    soup, tags = NTuple{3, SVector{3, Float64}}[], Int[]
+    q(v, z) = SVector(_LPOLY[v][1], _LPOLY[v][2], z)
+    for k in 1:6
+        a, b = k, mod1(k + 1, 6)
+        push!(soup, (q(a, 0.0), q(b, 0.0), q(b, 1.0)), (q(a, 0.0), q(b, 1.0), q(a, 1.0))); push!(tags, k, k)
+    end
+    for (i, j, k) in ((1, 2, 3), (1, 3, 4), (1, 4, 6), (4, 5, 6))
+        push!(soup, (q(i, 0.0), q(k, 0.0), q(j, 0.0)), (q(i, 1.0), q(j, 1.0), q(k, 1.0))); push!(tags, 7, 8)
+    end
+    soup, tags = _refine(soup, tags, refine)
+    return _weld(soup)..., tags
+end
+_disc_poly(n; radius = 1.0, center = (0.0, 0.0)) =
+    ([SVector(center[1] + radius * cos(2π * k / n), center[2] + radius * sin(2π * k / n)) for k in 0:(n - 1)], [(k, mod1(k + 1, n)) for k in 1:n])
+
+# The particle of grid `pa` within a quarter spacing of each particle of `pm` (0 if none): the clouds are one lattice,
+# the snapped wall points differ by the faceting error, the order may differ
+function _match(pa, pm, h)
+    D = length(pa.core.positions[1])
+    key(p) = ntuple(d -> floor(Int, p[d] / h), D)
+    ia = Dict{NTuple{D, Int}, Vector{Int}}()
+    for i in 1:pa.meta.N
+        push!(get!(ia, key(pa.core.positions[i]), Int[]), i)
+    end
+    return map(1:pm.meta.N) do j
+        p, k = pm.core.positions[j], key(pm.core.positions[j])
+        for off in Iterators.product(ntuple(_ -> -1:1, D)...), i in get(ia, k .+ off, Int[])
+            norm(pa.core.positions[i] - p) < h / 4 && return i
+        end
+        return 0
+    end
+end
+
+# the largest distance of the facets from the sphere / circle they approximate (the sag)
+_sag(vs, fs, c, R) = maximum(fs) do f
+    m = sum(vs[i] for i in f) / length(f)
+    R - norm(m - SVector(c))
+end
+
+@testset "surface meshes as shapes" begin
+    BCD = Dict{Int, AbstractBoundaryCondition}
+    rng = MersenneTwister(7)
+
+    # ---------------------------------------------------------------------
+    # Load checks: closed, consistent, outward, no degenerate elements, positive tags
+    # ---------------------------------------------------------------------
+    vs, fs = _icosphere(1)
+    @test TriangleSurface(vs, fs) isa TriangleSurface{Float64}
+    @test TriangleSurface(reduce(hcat, vs), reduce(hcat, collect.(fs))) isa TriangleSurface{Float64}      # (matrices)
+    msg(f) = try f(); "" catch e; e isa MeshDefectError ? sprint(showerror, e) : rethrow() end
+    flip = copy(fs); flip[3] = reverse(flip[3])
+    @test occursin("3 edge(s) used twice in the same direction", msg(() -> TriangleSurface(vs, flip)))
+    @test occursin("3 open edge(s)", msg(() -> TriangleSurface(vs, fs[2:end])))
+    @test occursin("oriented inwards", msg(() -> TriangleSurface(vs, reverse.(fs))))
+    @test occursin("tag below 1", msg(() -> TriangleSurface(vs, fs; tags = [0; ones(Int, length(fs) - 1)])))
+    @test occursin("degenerate", msg(() -> TriangleSurface([vs; [vs[1]]], [fs; [(1, 2, 2)]])))
+    bv1, bf1, _ = _box_mesh((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    @test occursin("3 non-manifold edge(s)", msg(() -> TriangleSurface(bv1, [bf1; [reverse(bf1[1])]])))
+    @test_throws MeshDefectError TriangleSurface(vs, [fs; [(1, 2, 99)]])
+    pv, ps = _disc_poly(16)
+    @test PolylineShape(pv, ps) isa PolylineShape{Float64}
+    @test occursin("open end", msg(() -> PolylineShape(pv, ps[2:end])))
+    @test occursin("oriented inwards", msg(() -> PolylineShape(pv, reverse.(ps))))
+    @test occursin("branching", msg(() -> PolylineShape(pv, [ps[1:3]; [reverse(ps[4])]; ps[5:end]])))
+    @test occursin("tag below 1", msg(() -> PolylineShape(pv, ps; tags = [-1; ones(Int, 15)])))
+
+    # ---------------------------------------------------------------------
+    # A box as 12 (and 48) triangles is the `Cuboid`: distances, tags (also at the ties of the edges, corners and
+    # bisectors on a lattice), face normals, volume and moments
+    # ---------------------------------------------------------------------
+    cub = Cuboid((0.0, 0.0, 0.0), (1.0, 2.0, 1.5))
+    for refine in (0, 1)
+        bv, bf, bt = _box_mesh((0.0, 0.0, 0.0), (1.0, 2.0, 1.5); refine)
+        bm = TriangleSurface(bv, bf; tags = bt)
+        pts = vcat([SVector(4 * rand(rng) - 1.5, 5 * rand(rng) - 1.5, 4 * rand(rng) - 1.25) for _ in 1:5000],
+                   vec([SVector(p) for p in Iterators.product(-0.5:0.25:1.5, -0.5:0.25:2.5, -0.5:0.25:2.0)]))
+        @test all(x -> isapprox(signed_distance(bm, x), signed_distance(cub, x); atol = 1e-14) && boundary_tag(bm, x) == boundary_tag(cub, x) &&
+                       boundary_face_normal(bm, x) == boundary_face_normal(cub, x) && HyperCloudCore._inside(bm, x) == HyperCloudCore._inside(cub, x), pts)
+        @test shape_volume(bm) ≈ 3.0 && bounding_box(bm) == bounding_box(cub) && boundary_hessian(bm, SVector(0.5, 0.5, 0.0)) == zero(SMatrix{3, 3, Float64, 9})
+        vol, c, S = HyperCloudCore._mass_moments(bm, 0)
+        @test vol ≈ 3 && c ≈ SVector(0.5, 1.0, 0.75) && S ≈ 3 * Diagonal(SVector(1.0, 4.0, 2.25)) / 12
+    end
+    # a free body made of it: mass, centre and inertia of the polyhedron
+    bv, bf, bt = _box_mesh((0.0, 0.0, 0.0), (1.0, 2.0, 1.5))
+    fb = free_body(Tagged(TriangleSurface(bv, bf; tags = bt), t -> t + 6); density = 2.0)
+    @test fb.motion.mass ≈ 6.0 && fb.motion.inertia ≈ Diagonal(SVector(6.25, 3.25, 5.0)) / 2
+
+    # ---------------------------------------------------------------------
+    # Sphere, torus and cylinder against the analytic shapes (E1): distance within the sag, signs, normals, curvature
+    # ---------------------------------------------------------------------
+    R = 0.5
+    vs, fs = _icosphere(4; radius = R)                       # 5120 triangles
+    sph = TriangleSurface(vs, fs)
+    ball = Ball((0.0, 0.0, 0.0), R)
+    sag = _sag(vs, fs, (0.0, 0.0, 0.0), R)
+    band = [normalize(randn(rng, SVector{3, Float64})) * (R + 0.2 * R * (2 * rand(rng) - 1)) for _ in 1:4000]
+    @test maximum(x -> abs(signed_distance(sph, x) - signed_distance(ball, x)), band) <= 1.01 * sag
+    @test all(x -> sign(signed_distance(sph, x)) == sign(signed_distance(ball, x)) || abs(signed_distance(ball, x)) <= sag, band)
+    angle(a, b) = acosd(clamp(dot(a, b), -1, 1))
+    # (against the sphere's normal at the closest point of the mesh)
+    wallp(s, x) = x - signed_distance(s, x) * boundary_normal(s, x)
+    fac = maximum(x -> angle(boundary_normal(sph, x), normalize(wallp(sph, x))), band)
+    smo = maximum(x -> angle(boundary_face_normal(sph, x), normalize(wallp(sph, x))), band)
+    @test smo < fac / 4 && smo < 0.5                          # interpolated corner normals against facet normals (E1: 0.8° / 5.4° at level 3)
+    # curvature at the wall points: (I - n n') / R, from the corner normals
+    κerr = map(band) do x
+        p = x - signed_distance(sph, x) * boundary_normal(sph, x)
+        H = boundary_hessian(sph, p); n = normalize(p)
+        norm(H - (I - n * n') / R) / (sqrt(2) / R)
+    end
+    @test sort(κerr)[end ÷ 2] < 0.03 && maximum(κerr) < 0.2
+    # the CAD's own normals and curvatures are used where they are given
+    sphc = TriangleSurface(vs, fs; normals = [normalize(v) for v in vs], curvatures = [(I - normalize(v) * normalize(v)') / R for v in vs])
+    @test maximum(x -> angle(boundary_face_normal(sphc, x), normalize(wallp(sphc, x))), band) < smo
+    @test maximum(band) do x
+        p = x - signed_distance(sphc, x) * boundary_normal(sphc, x)
+        n = normalize(p); t = normalize(cross(n, SVector(0.3, 0.1, 1.0)))
+        abs(t' * boundary_hessian(sphc, p) * t - 1 / R) * R
+    end < 0.02
+    @test boundary_hessian(TriangleSurface(vs, fs; smooth_normals = false), vs[1]) == zero(SMatrix{3, 3, Float64, 9})
+    @test isapprox(shape_volume(sph), 4π / 3 * R^3; rtol = 3 * sag / R) && shape_volume(sph) < 4π / 3 * R^3
+    vol, c, S = HyperCloudCore._mass_moments(sph, 0)
+    @test norm(c) < 1e-14 && isapprox(S, vol * R^2 / 5 * I; rtol = 0.01)
+    # Float32: the same queries in single precision
+    sph32 = TriangleSurface{Float32}(vs, fs)
+    x32 = SVector{3, Float32}(0.3, 0.2, 0.35)
+    @test signed_distance(sph32, x32) isa Float32 && boundary_probe(sph32, x32)[2] isa SVector{3, Float32} &&
+          boundary_hessian(sph32, x32) isa SMatrix{3, 3, Float32} &&
+          abs(signed_distance(sph32, x32) - signed_distance(sph, SVector{3, Float64}(x32))) < 1e-6
+    # torus: distance within the sag, mean curvature from the corner normals
+    Rt, rt = 1.0, 0.3
+    tv, tf = _torus(96, 32; R = Rt, r = rt)
+    tor = TriangleSurface(tv, tf)
+    tsd(x) = sqrt((sqrt(x[1]^2 + x[2]^2) - Rt)^2 + x[3]^2) - rt
+    tband = map(1:3000) do _
+        u, v, s = 2π * rand(rng), 2π * rand(rng), rt * (0.4 * rand(rng) - 0.2)
+        SVector((Rt + (rt + s) * cos(v)) * cos(u), (Rt + (rt + s) * cos(v)) * sin(u), (rt + s) * sin(v))
+    end
+    tsag = rt * (1 - cos(π / 32)) + (Rt + rt) * (1 - cos(π / 96))
+    @test maximum(x -> abs(signed_distance(tor, x) - tsd(x)), tband) <= tsag
+    mean_err = map(tband) do x
+        p = x - signed_distance(tor, x) * boundary_normal(tor, x)
+        ρ = sqrt(p[1]^2 + p[2]^2); cv = (ρ - Rt) / rt
+        abs(tr(boundary_hessian(tor, p)) - (1 / rt + cv / (Rt + rt * cv))) / (1 / rt)
+    end
+    @test sort(mean_err)[end ÷ 2] < 0.03
+    @test isapprox(shape_volume(tor), 2π^2 * Rt * rt^2; rtol = 0.01)
+    # cylinder: distances within the sag, tags off the rims, face normals of the caps exact
+    cv, cf, ct = _cylinder_mesh(128, 8; R = 0.5, L = 1.0)
+    cm = TriangleSurface(cv, cf; tags = ct)
+    cyl = Cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.5)
+    cpts = [SVector(1.6 * rand(rng) - 0.8, 1.6 * rand(rng) - 0.8, 1.6 * rand(rng) - 0.3) for _ in 1:4000]
+    csag = 0.5 * (1 - cos(π / 128))
+    @test maximum(x -> abs(signed_distance(cm, x) - signed_distance(cyl, x)), cpts) <= csag * 1.01
+    # (tags may differ only where the two faces of a rim are within the sag of a tie)
+    @test all(cpts) do x
+        boundary_tag(cm, x) == boundary_tag(cyl, x) && return true
+        z = x[3]; ρ = sqrt(x[1]^2 + x[2]^2)
+        abs((ρ - 0.5) - max(-z, z - 1)) <= 2csag
+    end
+    @test boundary_face_normal(cm, SVector(0.1, 0.2, 1.3)) == SVector(0.0, 0.0, 1.0) && boundary_tag(cm, SVector(0.1, 0.2, -0.3)) == 2
+    @test isapprox(shape_volume(cm), shape_volume(cyl); rtol = 1e-3)
+
+    # ---------------------------------------------------------------------
+    # 2-D: a polygonal disc against `Ball`, a polygonal box against `Cuboid` (ties included)
+    # ---------------------------------------------------------------------
+    pv, ps = _disc_poly(256; radius = 0.25)
+    pd = PolylineShape(pv, ps)
+    d2 = Ball((0.0, 0.0), 0.25)
+    psag = 0.25 * (1 - cos(π / 256))
+    ring = [0.25 * (1 + 0.4 * (2 * rand(rng) - 1)) * SVector(cos(θ), sin(θ)) for θ in 2π .* rand(rng, 3000)]
+    @test maximum(x -> abs(signed_distance(pd, x) - signed_distance(d2, x)), ring) <= psag * 1.01
+    @test maximum(x -> angle(boundary_face_normal(pd, x), normalize(wallp(pd, x))), ring) < 0.01
+    @test maximum(x -> (p = x - signed_distance(pd, x) * boundary_normal(pd, x); t = SVector(-p[2], p[1]) / norm(p);
+                        abs(t' * boundary_hessian(pd, p) * t - 4.0)), ring) < 1e-3
+    @test isapprox(shape_volume(pd), π * 0.25^2; rtol = 1e-3) && norm(HyperCloudCore._mass_moments(pd, 0)[2]) < 1e-15
+    sq = PolylineShape([SVector(0.0, 0.0), SVector(1.0, 0.0), SVector(1.0, 1.0), SVector(0.0, 1.0)], [(1, 2), (2, 3), (3, 4), (4, 1)];
+                       tags = [3, 2, 4, 1])
+    c2 = Cuboid((0.0, 0.0), (1.0, 1.0))
+    pts2 = vcat([SVector(3 * rand(rng) - 1, 3 * rand(rng) - 1) for _ in 1:4000], vec([SVector(p) for p in Iterators.product(-0.5:0.125:1.5, -0.5:0.125:1.5)]))
+    @test all(x -> signed_distance(sq, x) ≈ signed_distance(c2, x) && boundary_tag(sq, x) == boundary_tag(c2, x) &&
+                   boundary_face_normal(sq, x) == boundary_face_normal(c2, x), pts2)
+    @test HyperCloudCore._mass_moments(sq, 0)[3] ≈ SMatrix{2, 2}(1 / 12, 0, 0, 1 / 12)
+    # ... and extruded, the L-prism of triangles is the extruded L-polygon (same rules: also at the ties)
+    lp = PolylineShape(_LPOLY, [(k, mod1(k + 1, 6)) for k in 1:6]; tags = 1:6)
+    lv, lf, lt = _l_prism()
+    lm = TriangleSurface(lv, lf; tags = lt)
+    le = Extruded(lp, 3, 0.0, 1.0; cap_tags = (7, 8))
+    lpts = vec([SVector(p) for p in Iterators.product(-0.5:0.125:2.5, -0.5:0.125:2.5, -0.5:0.25:1.5)])
+    @test all(x -> signed_distance(lm, x) ≈ signed_distance(le, x) && boundary_tag(lm, x) == boundary_tag(le, x) &&
+                   boundary_face_normal(lm, x) == boundary_face_normal(le, x), lpts)
+
+    # ---------------------------------------------------------------------
+    # Clouds (E3): the same particles, roles and tags as on the analytic shapes, positions within the faceting error
+    # ---------------------------------------------------------------------
+    function same_cloud(ga, gm, h, D; postol)
+        wf = ExponentialWeightFunction(1.0, 2.5h)
+        pa, pm = ParticleGrid(ga, ntuple(_ -> h, D), wf, 1), ParticleGrid(gm, ntuple(_ -> h, D), wf, 1)
+        pa.meta.N == pm.meta.N || return false, pa, pm, Int[]
+        N = pa.meta.N
+        jmatch = _match(pa, pm, h)
+        all(>(0), jmatch) || return false, pa, pm, jmatch
+        ok = all(1:N) do j
+            i = jmatch[j]
+            pa.core.is_boundary[i] == pm.core.is_boundary[j] && norm(pa.core.positions[i] - pm.core.positions[j]) <= postol
+        end
+        return ok, pa, pm, jmatch
+    end
+    box3 = Cuboid((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))
+    sv, sf = _icosphere(4; radius = 0.5)
+    sphm = TriangleSurface(sv, sf)
+    for (ga, gm, h) in ((GeometricDomain(box3 - Tagged(Ball((0.0, 0.0, 0.0), 0.5), 7)), GeometricDomain(box3 - Tagged(sphm, 7)), 0.1),
+                        (GeometricDomain(Ball((0.0, 0.0, 0.0), 0.5)), GeometricDomain(sphm), 0.08))
+        # (a snapped wall point moves by the sag and by its distance times the facet angle, about 4° at this level)
+        ok, pa, pm, jm = same_cloud(ga, gm, h, 3; postol = _sag(sv, sf, (0.0, 0.0, 0.0), 0.5) + h / 2 * 0.07)
+        @test ok && all(j -> pa.core.tags[jm[j]] == pm.core.tags[j], 1:pm.meta.N)
+        # (the ghosts are reflected in the interpolated normal at their closest point, the analytic ones in the radius)
+        gh = [j for j in 1:pm.meta.N if pm.core.is_boundary[j]]
+        @test maximum(j -> angle(pm.core.normals[j], pa.core.normals[jm[j]]), gh) < 2.0
+    end
+    # L-prism against the CSG of boxes: identical positions; tags differ only at ties (points equally far outside two faces,
+    # where the CSG gives the first piece and the mesh the lowest tag)
+    csg = Tagged(Cuboid((0.0, 0.0, 0.0), (2.0, 2.0, 1.0)), t -> (6, 2, 1, 5, 7, 8)[t]) -
+          Tagged(Cuboid((1.0, 1.0, -1.0), (3.0, 3.0, 2.0)), t -> t == 1 ? 4 : t == 3 ? 3 : 9)
+    lmesh = TriangleSurface(lv, lf; tags = lt)
+    ok, pa, pm, jm = same_cloud(GeometricDomain(csg), GeometricDomain(lmesh), 0.125, 3; postol = 1e-13)
+    @test ok
+    diff = [j for j in 1:pm.meta.N if pa.core.tags[jm[j]] != pm.core.tags[j]]
+    @test length(diff) < 0.05 * count(view(pm.core.is_boundary, 1:pm.meta.N))
+    # (each a tie: the ghost is equally far outside the two faces, whose plane distances both clouds store)
+    @test all(j -> abs(pa.core.wall_distances[jm[j]] - pm.core.wall_distances[j]) < 1e-12, diff)
+    # ... and the extruded L-polygon gives the mesh's tags exactly (the same rule)
+    ok, pe, pm2, jm2 = same_cloud(GeometricDomain(le), GeometricDomain(lmesh), 0.125, 3; postol = 1e-13)
+    @test ok && all(j -> pe.core.tags[jm2[j]] == pm2.core.tags[j] && (!pm2.core.is_boundary[j] || pe.core.normals[jm2[j]] ≈ pm2.core.normals[j]), 1:pm2.meta.N)
+    # 2-D: a channel with a polygonal disc obstacle, the curvature stored per ghost
+    chan = Cuboid((-1.0, -0.5), (1.0, 0.5))
+    ok, pa, pm, jm = same_cloud(GeometricDomain(chan - Tagged(Ball((0.0, 0.0), 0.25), 5)), GeometricDomain(chan - Tagged(pd, 5)), 0.01, 2;
+                                postol = psag + 0.01 / 2 * 2π / 256)
+    @test ok && all(j -> pa.core.tags[jm[j]] == pm.core.tags[j], 1:pm.meta.N)
+    g5 = [j for j in 1:pm.meta.N if pm.core.tags[j] == 5]
+    @test maximum(j -> norm(pm.core.wall_curvatures[j] - pa.core.wall_curvatures[jm[j]]), g5) < 0.01 * 4
+    @test maximum(j -> angle(pm.core.normals[j], pa.core.normals[jm[j]]), g5) < 0.2
+
+    # ---------------------------------------------------------------------
+    # A constant state survives the mirror condition on a mesh obstacle (2-D and 3-D)
+    # ---------------------------------------------------------------------
+    for (geom, h, D) in ((GeometricDomain(chan - Tagged(pd, 5); bc_map = BCD(t => MirrorBC() for t in 1:5)), 0.04, 2),
+                         (GeometricDomain(box3 - Tagged(TriangleSurface(sv, sf), 7); bc_map = BCD(t => MirrorBC() for t in 1:7)), 0.2, 3))
+        pg = ParticleGrid(geom, ntuple(_ -> h, D), ExponentialWeightFunction(1.0, 2.5h), 1)
+        eq = LinearAdvection(ntuple(_ -> (0.0,), D), Float64)
+        fill!(view(pg.rhos, 1:pg.meta.N), State{1, Float64}(1.7))
+        buf = copy(pg.rhos)
+        for t in sort!(unique(pg.core.tags[i] for i in 1:pg.meta.N if pg.core.is_boundary[i]))
+            MirrorBC()(pg, buf, t, nothing, eq, 0.0)
+        end
+        @test maximum(i -> abs(buf[i][1] - 1.7), 1:pg.meta.N) < 1e-12
+    end
+end
+
+# -------------------------------------------------------------------------
+# A small flow past a polygonal disc against the `Ball` (E6): 2-D isothermal Euler, slip walls by reflection
+# -------------------------------------------------------------------------
+struct _IsoEuler2 <: HyperbolicPDE{2, 3, Float64} end
+@inline function HyperCloudCore.flux(::_IsoEuler2, U::State{3, Float64})
+    ρ, m1, m2 = U
+    return Flux{2, 3, Float64}((State{3, Float64}(m1, m1^2 / ρ + ρ, m1 * m2 / ρ), State{3, Float64}(m2, m1 * m2 / ρ, m2^2 / ρ + ρ)))
+end
+@inline HyperCloudCore.max_eigenvalue(::_IsoEuler2, U::State, d::Int, shift::Real) = abs(U[1 + d] / U[1] - shift) + 1.0
+struct _SlipReflect end
+@inline function (::_SlipReflect)(eq, U::State{3, Float64}, wall)
+    n = wall.normal
+    mn = U[2] * n[1] + U[3] * n[2]
+    return State{3, Float64}(U[1], U[2] - 2mn * n[1], U[3] - 2mn * n[2])
+end
+
+@testset "a flow past a polygonal disc against the Ball" begin
+    BCD = Dict{Int, AbstractBoundaryCondition}
+    eq = _IsoEuler2()
+    U0 = State{3, Float64}(1.0, 0.4, 0.0)
+    h = 1 / 32
+    function run(obstacle)
+        geom = GeometricDomain(Cuboid((-1.0, -0.5), (1.0, 0.5)) - Tagged(obstacle, 5);
+                               bc_map = BCD(1 => FixedDirichlet(), 2 => ExtrapolationBC(1), 3 => MirrorBC(_SlipReflect()),
+                                            4 => MirrorBC(_SlipReflect()), 5 => MirrorBC(_SlipReflect())))
+        pg = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 3)
+        fill!(view(pg.rhos, 1:pg.meta.N), U0)
+        ts = GeneralRKTimeStepper(eq, MUSCL(Float64, 2, 3, 2, VenkatakrishnanLimiter(:hard), RusanovFlux()), MOOD(NoMOOD()), RK2_SSP_Tableau(Float64))
+        dt = 0.25 * h / 1.4
+        for k in 0:47
+            ts(eq, pg, k * dt, dt)
+        end
+        return pg
+    end
+    ref = run(Ball((0.0, 0.0), 0.2))
+    errs = map(((64, false), (64, true), (128, false), (128, true))) do (n, smooth)
+        pv, ps = _disc_poly(n; radius = 0.2)
+        pg = run(PolylineShape(pv, ps; smooth_normals = smooth))
+        jm = _match(ref, pg, h)
+        @test pg.meta.N == ref.meta.N && all(>(0), jm)
+        maximum(j -> pg.core.is_boundary[j] ? 0.0 : abs(pg.rhos[j][1] - ref.rhos[jm[j]][1]), 1:pg.meta.N)
+    end
+    # (E6 measured 4.8e-3 with facet and 6.9e-4 with interpolated normals at 128 segments, over a longer run)
+    @test all(isfinite, errs) && errs[2] < errs[1] / 2 && errs[4] < errs[3] / 2 && errs[4] < errs[2]
+end
