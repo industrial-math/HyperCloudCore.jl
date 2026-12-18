@@ -19,6 +19,16 @@ break.
 - Shapes of your own can supply the face normal (`boundary_face_normal`), the wall curvature (`boundary_hessian`,
   which reaches `WallPoint.hessian`) and a one-call `boundary_probe`. These were internal (`_face_normal`,
   `_sdf_hessian`, `_probe`); code that extended the internal names must rename its methods.
+- **Breaking:** `ParticleGrid.curvatures` (an unused state-sized array) is removed; the positional `ParticleGrid`
+  constructor loses its last argument. A particle costs one state less, so the same memory limit reserves more
+  particles. Wall curvatures (`pg.core.wall_curvatures`) and checkpoints are unchanged.
+- An implicit source is solved at a stage only when `abs(a[i, i]) > sqrt(eps(T))` (was `T(1e-14)`); smaller diagonals
+  are evaluated explicitly like zero ones. Built-in tableaus are unaffected; custom tableaus with tiny diagonals no
+  longer lose the stage RHS to cancellation.
+- Deprecated (forwarding, with a warning): `sweep_boundaries!(pg, t_old, t_new, order)` → `sweep_boundaries!(pg, t_new,
+  order)`; `InverseWeightFunction(alpha, range)` → `InverseWeightFunction(range)` (`alpha` never had an effect); `:alpha`
+  for `:name => :inverse` weights is ignored with a one-time warning (saved configurations keep working and keep their
+  hash).
 
 ## 0.11.2 (2026-12-18)
 
