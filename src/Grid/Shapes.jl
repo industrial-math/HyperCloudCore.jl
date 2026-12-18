@@ -41,7 +41,7 @@ lie outside it.
 All of them are evaluated on the host only (when a grid is built, particles are inserted or moving pieces are swept);
 kernels read the per-particle normals, distances, curvatures and tags the grid stores.
 
-Built-in shapes: [`Cuboid`](@ref), [`Ball`](@ref), [`HalfSpace`](@ref), [`Cylinder`](@ref), [`Extruded`](@ref); combinations with `union`,
+Built-in shapes: [`Cuboid`](@ref), [`Ball`](@ref), [`HalfSpace`](@ref), [`Cylinder`](@ref), [`Extruded`](@ref), surface meshes ([`TriangleSurface`](@ref), [`PolylineShape`](@ref)); combinations with `union`,
 `intersect`, `setdiff` (or `-`) and [`complement`](@ref); [`Translated`](@ref) and [`Rotated`](@ref) copies;
 [`Tagged`](@ref) renumbers the boundary tags of a piece.
 """

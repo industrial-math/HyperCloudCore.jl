@@ -2,6 +2,7 @@ export GeometricDomain, get_rectangular_domain, get_spherical_domain, wall_geome
 
 include("Shapes.jl")
 include("Prisms.jl")
+include("SurfaceMeshes.jl")
 
 # =========================================================================
 # 1. THE PURE GEOMETRY LAYER
