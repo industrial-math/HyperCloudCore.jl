@@ -285,7 +285,9 @@ at every stage, weighted like the flux divergence; the constructor warns), since
 to solve them with; a tableau whose implicit part has a zero diagonal (e.g. `a = 0`, `b ≠ 0`) is kept as given and
 also evaluates them explicitly, with a warning. A stage solves only when `abs(a[i, i]) > sqrt(eps(T))`, with
 `T` the tableau's scalar type (up to 0.11: `T(1e-14)`). Smaller nonzero coefficients retain their weights, are
-evaluated explicitly like a zero diagonal and do not introduce a warning. Several implicit sources are solved one after another per stage
+evaluated explicitly like a zero diagonal. If a custom tableau has nonzero diagonals but none above the solve
+threshold in magnitude, the constructor warns and keeps the tableau's weights.
+Several implicit sources are solved one after another per stage
 (`U → implicit_solve(S₁, U) → implicit_solve(S₂, ·) …`), a first-order splitting inside the stage: the stage
 relation `Y = U + Δt a_ii ΣS(Y)` holds only for a single implicit source (or commuting ones). If `pg.mover` is
 not `NoGridMover`, particle positions are integrated as additional stage variables of the same tableau (see
@@ -432,15 +434,14 @@ function _implicit_sources_tableau(tableau::IMEXButcherTableau, has_implicit::Bo
         throw(ArgumentError("BlockTimeStepper: implicit block sources need an IMEX tableau with a stage satisfying " *
                             "abs(a[i, i]) > sqrt(eps(T)) (e.g. IMEX_ARS222_Tableau with default coefficients). " *
                             "Explicit sources work with any tableau."))
-    # A custom nonzero diagonal below the solve threshold has always run without a warning.
-    all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau)) || return tableau
     if all(iszero, tableau.a) && all(iszero, tableau.b)     # no implicit part
         @warn "Implicit source terms given with a purely explicit tableau: they are applied explicitly, with the " *
               "explicit weights of the tableau (no implicit solve)."
         return _explicit_implicit_part(tableau)
     end
-    # e.g. a hand-made `a = 0`, `b ≠ 0`: kept as given, but no stage solves anything either
-    @warn "Implicit source terms given with a tableau whose implicit part has a zero diagonal: they are " *
+    reason = all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau)) ?
+             "a zero diagonal" : "no diagonal entry with abs(a[i, i]) > sqrt(eps(T))"
+    @warn "Implicit source terms given with a tableau whose implicit part has $reason: they are " *
           "evaluated explicitly, with the implicit weights of the tableau (no implicit solve)."
     return tableau
 end
@@ -1053,16 +1054,22 @@ end
 
 # Every implicit term of the candidate of checkpoint `i`, for the diagnostics and the criteria that ask for them
 # (`_needs_implicit_parts`: the tolerance of `MOODk`, the transport part of `BeforeImplicit`): `(K_j, c_j)` over the
-# stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage: `Δt a_ij` for `j ≤ i`; the final combination: `Δt b_j`; an Euler substep (the implicit
-# sources applied explicitly): `h` for the stage it starts from. (Point values: in the content form of a moving grid the
+# stages, the candidate minus `Σ_j c_j K_j` being the state without them. A stage uses `Δt a_ij` for earlier stages
+# and includes its own diagonal only if it solved. The final combination uses `Δt b_j`. An Euler substep applies the
+# source explicitly with weight `h` at its starting stage. (Point values: in the content form of a moving grid the
 # terms carry the stage volumes, which this ignores.)
 function _mood_implicit_parts(ts::_Stages{D, M, T}, i::Int, dt, with_implicit::Bool) where {D, M, T}
     ((_needs_implicit_parts(ts.mood.criterion) || ts.work.diagnostics !== nothing) && with_implicit) || return nothing
     s, bt = ts.num_stages, ts.tableau
     S  = Val(length(ts.K_I_stages))
-    cs = _checks_substeps(ts) ? ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S) :
-         i <= s               ? ntuple(j -> j <= i ? T(dt * bt.a[i, j]) : zero(T), S) :
-                                ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
+    cs = if _checks_substeps(ts)
+        ntuple(j -> j == i - 1 ? T(ts.substep_ratio * dt) : zero(T), S)
+    elseif i <= s
+        last = _solves_implicit(bt, i) ? i : i - 1
+        ntuple(j -> j <= last ? T(dt * bt.a[i, j]) : zero(T), S)
+    else
+        ntuple(j -> j <= s ? T(dt * bt.b[j]) : zero(T), S)
+    end
     return (_written_rhs(ts, Val(:I), true), cs)
 end
 

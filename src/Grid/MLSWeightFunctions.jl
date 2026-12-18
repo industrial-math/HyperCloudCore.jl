@@ -37,11 +37,14 @@ An inverse distance weighting function for Moving Least Squares (MLS) algorithms
 # Constructors
 
     InverseWeightFunction(range::T)
+    InverseWeightFunction{T}(range)
 
-- `range`: The spatial cutoff radius (an integer is converted to `Float64`).
+- `range`: The spatial cutoff radius (an integer is converted to `Float64` by the untyped form).
 
-The kernel has no shape parameter. The form `InverseWeightFunction(alpha, range)` is deprecated: its `alpha` was stored
-but never entered the kernel; it forwards to `InverseWeightFunction(range)` and the weights are the same.
+The deprecated form `InverseWeightFunction(alpha, range)` keeps the promoted floating-point type of the pair.
+Use the typed one-argument form to retain that precision when removing `alpha`. For example,
+`InverseWeightFunction(1, 0.25f0)` uses `Float64`, so its equivalent is `InverseWeightFunction{Float64}(0.25f0)`.
+`InverseWeightFunction(0.25f0)` uses `Float32`. The kernel uses only the stored range type and the distance.
 
 # Callable / Functor
 

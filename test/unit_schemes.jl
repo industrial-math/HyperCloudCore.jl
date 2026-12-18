@@ -451,6 +451,8 @@ end
         make_stepper() = GeneralRKTimeStepper(eq, interp, MOOD(), (ImplicitSolveProbe(),), bt)
         ts = if iszero(diag)
             @test_logs (:warn, r"zero diagonal") make_stepper()
+        elseif !solves
+            @test_logs (:warn, r"no diagonal entry") make_stepper()
         else
             @test_logs make_stepper()
         end
@@ -461,7 +463,7 @@ end
         else
             @test_throws ArgumentError HyperCloudCore._implicit_sources_tableau(bt, true, :block)
         end
-        ts(eq, pg, zero(T), one(T))
+        @test_logs ts(eq, pg, zero(T), one(T))
         expected = State{1, T}(solves ? T(2) : one(T))
         @test all(i -> ts.Y_stages[1][i] == expected, 1:pg.meta.N)
     end
@@ -485,7 +487,13 @@ end
         pg = make_pg_1d(10; T)
         fill!(pg.rhos, State{1, T}(one(T)))
         make_stepper() = GeneralRKTimeStepper(eq, MUSCL(T, 1, 1, 2, NoLimiter(), RusanovFlux()), MOOD(), (), (TypedDecay(T(λ)),), bt)
-        ts = all(i -> iszero(bt.a[i, i]), axes(bt.a, 1)) ? (@test_logs (:warn, r"zero diagonal") make_stepper()) : (@test_logs make_stepper())
+        ts = if all(i -> iszero(bt.a[i, i]), axes(bt.a, 1))
+            @test_logs (:warn, r"zero diagonal") make_stepper()
+        elseif !any(i -> HyperCloudCore._solves_implicit(bt, i), axes(bt.a, 1))
+            @test_logs (:warn, r"no diagonal entry") make_stepper()
+        else
+            @test_logs make_stepper()
+        end
         dt = T(tend / n)
         for k in 0:(n - 1); ts(eq, pg, k * dt, dt); end
         return [pg.rhos[i][1] for i in interior_indices(pg)]
@@ -505,6 +513,32 @@ end
             @test order(trap(γ), exp(-5)) > 1.9
         end
     end
+end
+
+@testset "BeforeImplicit with a skipped point-source diagonal" begin
+    function decay_with_mood(γ)
+        T = Float32
+        eq = LinearAdvection(((0f0,),), T)
+        pg = make_pg_1d(20; T)
+        for i in 1:pg.meta.N
+            pg.rhos[i] = State{1, T}(1f0 + 0.2f0 * sin(T(pi) * pg.core.positions[i][1]))
+        end
+        a = T[0.5 0; 0 γ]
+        b = T[1, 3e-4]
+        bt = IMEXButcherTableau(a, zero(a), vec(sum(a; dims = 2)), zero(b), b, zero(b))
+        mood = MOOD(EPD1(), BeforeImplicit(MOODu1(1f-6)))
+        ts = @test_logs GeneralRKTimeStepper(eq, MUSCL(T, 1, 1, 2, NoLimiter(), RusanovFlux()), mood, (TypedDecay(1f0),), bt)
+        dt = 0.1f0
+        ts(eq, pg, 0f0, dt)
+        @test HyperCloudCore._mood_implicit_parts(ts.stages, 3, dt, true)[2] == Tuple(dt .* b)
+        return copy(pg.rhos), count(mood_flags(ts))
+    end
+
+    # Transport is zero. Subtracting the skipped diagonal falsely flags the maximum of the profile.
+    reference, reference_flags = decay_with_mood(0f0)
+    state, flags = decay_with_mood(3f-4)
+    @test state == reference
+    @test flags == reference_flags == 0
 end
 
 @testset "Implicit sources with an explicit tableau are applied explicitly" begin

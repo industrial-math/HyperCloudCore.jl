@@ -1733,3 +1733,31 @@ end
     @test_throws ArgumentError HyperCloudCore._implicit_sources_tableau(IMEXButcherTableau(fill(1f-12, 1, 1), zeros(Float32, 1, 1),
         zeros(Float32, 1), zeros(Float32, 1), ones(Float32, 1), zeros(Float32, 1)), true, :block)
 end
+
+@testset "BeforeImplicit with a skipped block-source diagonal" begin
+    function relax_with_mood(γ)
+        T = Float32
+        eq = DiscreteTransport(Val(2), fill((0f0,), 4); T)
+        pg = block_pg_1d(20, 2; T)
+        bs = BlockState(eq, pg)
+        set_block_states!(bs, pg) do x, b
+            u = 1f0 + 0.2f0 * sin(T(pi) * x[1])
+            return State{2, T}(u, -u)
+        end
+        a = T[0.5 0; 0 γ]
+        b = T[1, 3e-4]
+        bt = IMEXButcherTableau(a, zero(a), vec(sum(a; dims = 2)), zero(b), b, zero(b))
+        mood = MOOD(EPD1(), BeforeImplicit(MOODu1(1f-6)))
+        sources = (BlockSourceTerm(MeanRelaxation(1f0)),)
+        ts = BlockTimeStepper(eq, MUSCL(T, 1, 2, 2, NoLimiter(), RusanovFlux()), mood, sources, bt)
+        dt = 0.1f0
+        ts(eq, pg, bs, 0f0, dt)
+        @test HyperCloudCore._mood_implicit_parts(ts.stages, 3, dt, true)[2] == Tuple(dt .* b)
+        return [copy(block_view(bs, b)) for b in 1:bs.nb], count(mood_flags(ts))
+    end
+
+    reference, reference_flags = relax_with_mood(0f0)
+    state, flags = relax_with_mood(3f-4)
+    @test state == reference
+    @test flags == reference_flags == 0
+end

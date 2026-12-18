@@ -58,22 +58,29 @@ changelog.
   `(1/2, 1/2) = b`, `λ = 200` to `t = 0.025`: order -2.3 → 2.0 (the trapezoidal rule), and with the block stepper
   (mean relaxation): order -2.6 → 2.0. Every built-in tableau is untouched: its smallest nonzero diagonal is 1/4
   (`IMEX_SSP2332`), and the stages that solve are the same in Float32 and Float64. Custom tableaus with a diagonal
-  between `1e-14` and the new threshold no longer solve at that stage; implicit block sources then need another stage
-  that does.
+  between `1e-14` and the new threshold no longer solve at that stage. The point stepper warns at construction
+  when a tableau has nonzero implicit diagonals but every stage evaluates the source explicitly. The block stepper
+  requires at least one solving stage.
+
+### Fixed
+
+- MOOD accounts for a stage's own implicit diagonal only when that stage solves. In a Float32 decay check with a
+  skipped diagonal of `3e-4`, `BeforeImplicit` now flags zero particles, matching the zero-diagonal case.
 
 ### Deprecated
 
 - `sweep_boundaries!(pg, t_old, t_new, max_order; ...)`: use `sweep_boundaries!(pg, t_new, max_order; ...)`. The start
   time was never used (the sweep starts at `pg.meta.sweep_time`); the old method forwards with a deprecation warning.
 - `InverseWeightFunction(alpha, range)` (and `InverseWeightFunction{T}(alpha, range)`): use
-  `InverseWeightFunction(range)`. `alpha` was stored but never entered the kernel; the weights are unchanged bit for
-  bit. The old forms forward with a deprecation warning, for one release.
+  `InverseWeightFunction(range)` or `InverseWeightFunction{T}(range)` to preserve the old precision `T`.
+  The old forms retain their original precision and issue a deprecation warning for one release.
 - `:alpha` with `:name => :inverse` in a weight configuration (`build_weights`): no longer required, and ignored with a
   one-time warning when given. Configurations that still give it keep working and keep their parameter hash (the
   hash is taken from the configuration, which does not change); configurations without it have their own hash.
 
 ### Removed
 
+- **Breaking:** the field `InverseWeightFunction.alpha`. The inverse kernel used the range type and distance.
 - **Breaking:** the field `ParticleGrid.curvatures`, a state-sized array that was allocated, budgeted, moved to devices,
   permuted and reset but never read (the wall curvature is `pg.core.wall_curvatures`, unchanged). Code that read the
   field or called the positional `ParticleGrid(meta, geometry, domain, core, shared, neighbor, reorder, bins, mover,

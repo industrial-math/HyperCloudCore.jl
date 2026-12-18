@@ -805,7 +805,7 @@ reduction over the blocks at the stage state; implicit ones are solved at stages
 `K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
 evaluated explicitly at the others. Implicit block sources require an IMEX tableau with at least one solve stage.
 The explicit part of the tableau may be any explicit RK method. The standard stepper can evaluate its point
-sources explicitly in every stage and warns for an exactly zero diagonal.
+sources explicitly in every stage and warns when the tableau has no solve stage.
 
 `mood` works as in the standard stepper (the stage-wise fixed point, the Euler substeps of SSP tableaus, the
 forcing halos), with the particle's order shared by all its blocks: the criterion (`MOODu1`, `MOODu2`, `OnlyMOOD`,
