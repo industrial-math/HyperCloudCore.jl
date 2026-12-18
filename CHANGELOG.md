@@ -8,7 +8,7 @@ were developed on a private Forgejo server and carry no numbers. The physics and
 use this package live in [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl), which has its own
 changelog.
 
-## [Unreleased]
+## 0.11.2 (2026-12-18)
 
 ### Added
 
