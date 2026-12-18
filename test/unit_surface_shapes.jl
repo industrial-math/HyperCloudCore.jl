@@ -384,3 +384,84 @@ end
     # (E6 measured 4.8e-3 with facet and 6.9e-4 with interpolated normals at 128 segments, over a longer run)
     @test all(isfinite, errs) && errs[2] < errs[1] / 2 && errs[4] < errs[3] / 2 && errs[4] < errs[2]
 end
+function _mesh_report(f)
+    try
+        f()
+        return ""
+    catch e
+        e isa MeshDefectError || rethrow()
+        return sprint(showerror, e)
+    end
+end
+
+@testset "Mesh component orientation" begin
+    v = [SVector(0., 0., 0.), SVector(1., 0., 0.), SVector(0., 1., 0.), SVector(0., 0., 1.)]
+    f = [(1, 3, 2), (1, 2, 4), (1, 4, 3), (2, 3, 4)]
+    p = [SVector(0., 0.), SVector(1., 0.), SVector(0., 1.)]
+    s = [(1, 2), (2, 3), (3, 1)]
+    for (shape, vertices, faces, offset) in ((TriangleSurface, v, f, SVector(2., 0., 0.)),
+                                             (PolylineShape, p, s, SVector(2., 0.)))
+        nv = length(vertices)
+        reversed = [faces; [reverse(t) .+ nv for t in faces]]
+        disjoint = [vertices; [offset + x / 2 for x in vertices]]
+        @test occursin("1 component(s) oriented inwards", _mesh_report(() -> shape(disjoint, reversed)))
+        @test shape_volume(shape(disjoint, [faces; [t .+ nv for t in faces]])) ≈
+              shape_volume(shape(vertices, faces)) * (1 + 0.5^length(offset))
+
+        cavity_origin = zero(offset) .+ 0.125
+        cavity = [vertices; [cavity_origin + x / 4 for x in vertices]]
+        m = shape(cavity, reversed)
+        @test signed_distance(m, cavity_origin .+ 0.025) > 0
+        @test signed_distance(m, zero(offset) .+ 0.06) < 0
+        @test occursin("odd nesting depth", _mesh_report(() -> shape(cavity, [faces; [t .+ nv for t in faces]])))
+
+        island_origin = cavity_origin .+ 0.025
+        nested = [cavity; [island_origin + x / 16 for x in vertices]]
+        island = shape(nested, [reversed; [t .+ (2nv) for t in faces]])
+        @test signed_distance(island, island_origin .+ 0.01) < 0
+        @test signed_distance(island, cavity_origin .+ 0.02) > 0
+    end
+end
+
+@testset "Mesh topology and input diagnostics" begin
+    v = [SVector(0., 0., 0.), SVector(1., 0., 0.), SVector(0., 1., 0.), SVector(0., 0., 1.)]
+    f = [(1, 3, 2), (1, 2, 4), (1, 4, 3), (2, 3, 4)]
+    p = [SVector(0., 0.), SVector(1., 0.), SVector(0., 1.)]
+    s = [(1, 2), (2, 3), (3, 1)]
+    link = [f; [map(i -> i == 1 ? i : i + 3, reverse(t)) for t in f]]
+    @test occursin("1 non-manifold vertex/vertices (disconnected vertex link)",
+                   _mesh_report(() -> TriangleSurface([v; -v[2:4]], link)))
+    @test occursin("1 duplicate triangle(s)",
+                   _mesh_report(() -> TriangleSurface([v; [x .+ 3 for x in v[1:3]]], [f; [(5, 6, 7), (5, 7, 6)]])))
+    @test occursin("1 duplicate segment(s)", _mesh_report(() -> PolylineShape(p, [s; [(2, 1)]])))
+    four = _mesh_report(() -> TriangleSurface([v; -v[3:4]], [f; [map(i -> i <= 2 ? i : i + 2, t) for t in f]]))
+    @test occursin("1 non-manifold edge(s)", four) && occursin("1 edge(s) used twice", four)
+    @test !occursin("(0.5, 0.0, 0.0), (0.5, 0.0, 0.0)", four)
+    for (shape, vertices, faces) in ((TriangleSurface, v, f), (PolylineShape, p, s))
+        for value in (NaN, Inf)
+            @test occursin("non-finite vertices", _mesh_report(() -> shape([[(vertices[1] .+ value)]; vertices[2:end]], faces)))
+            @test occursin("non-finite CAD normals", _mesh_report(() -> shape(vertices, faces; normals = fill(vertices[2] .+ value, length(vertices)))))
+        end
+        @test occursin("zero CAD normal", _mesh_report(() -> shape(vertices, faces; normals = fill(vertices[1], length(vertices)))))
+        inds = reduce(hcat, collect.(faces))
+        for invalid in (Float64.(inds), replace(Float64.(inds), 1.0 => 1.5),
+                        replace(BigInt.(inds), big(1) => big(1) << 80))
+            @test_throws MeshDefectError shape(vertices, invalid)
+        end
+        for tag in (1.5, big(1) << 80)
+            @test_throws MeshDefectError shape(vertices, faces; tags = fill(tag, length(faces)))
+        end
+    end
+    @test occursin("non-finite CAD curvature", _mesh_report(() -> PolylineShape(p, s; curvatures = [0., Inf, NaN])))
+    report = _mesh_report(() -> TriangleSurface([v; [SVector(NaN, 0., 0.)]], [f; [(1, 2, 99), (1, 1, 2)]];
+                          tags = [1, 1, 1, 1, 0, 1], normals = fill(v[1], 5),
+                          curvatures = [zeros(3, 3), fill(Inf, 3, 3), [0 1 0; 0 0 0; 0 0 0], zeros(3, 3), zeros(3, 3)]))
+    for label in ("invalid vertex indices", "degenerate", "non-manifold edge", "non-finite vertices",
+                  "tag below 1", "zero CAD normal", "non-finite CAD curvature", "non-symmetric CAD curvature")
+        @test occursin(label, report)
+    end
+    report2 = _mesh_report(() -> PolylineShape(p, [s; [(2, 99), (1, 1)]];
+                           tags = [1, 1, 1, 0, 1], normals = fill(p[1], 3)))
+    @test all(label -> occursin(label, report2), ("invalid vertex indices", "degenerate", "branching", "tag below 1", "zero CAD normal"))
+end
+

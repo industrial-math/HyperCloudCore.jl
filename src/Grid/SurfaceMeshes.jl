@@ -168,23 +168,162 @@ end
     return a + ab * v + ac * w, 0, SVector{3, T}(1 - v - w, v, w)
 end
 
-# Plain input arrays to vectors of static vectors / tuples: a `D × n` matrix or a vector of `D`-element collections
-_points(::Type{T}, ::Val{D}, v::AbstractMatrix) where {T, D} =
-    (size(v, 1) == D || throw(ArgumentError("vertices: a $D × n matrix expected, got $(size(v))"));
-     [SVector{D, T}(ntuple(d -> T(v[d, i]), Val(D))) for i in axes(v, 2)])
-_points(::Type{T}, ::Val{D}, v::AbstractVector) where {T, D} =
-    [(length(p) == D || throw(ArgumentError("vertices: $D coordinates expected, got $(length(p))"));
-      SVector{D, T}(ntuple(d -> T(p[d]), Val(D)))) for p in v]
-_elements(::Val{K}, e::AbstractMatrix{<:Integer}) where {K} =
-    (size(e, 1) == K || throw(ArgumentError("elements: a $K × n matrix expected, got $(size(e))"));
-     [ntuple(k -> Int32(e[k, i]), Val(K)) for i in axes(e, 2)])
-_elements(::Val{K}, e::AbstractVector) where {K} =
-    [(length(t) == K || throw(ArgumentError("elements: $K vertex indices expected, got $(length(t))"));
-      ntuple(k -> Int32(t[k]), Val(K))) for t in e]
-function _tags(tags, n::Int)
+# Decode each record independently so a malformed row can be reported together with other defects.
+_records(e::AbstractVector, width) = e
+_records(e::AbstractMatrix, width) = size(e, 1) == width ? eachcol(e) : nothing
+_records(e, width) = nothing
+
+function _mesh_points(::Type{T}, ::Val{D}, input, defects, name) where {T, D}
+    records = _records(input, D)
+    if records === nothing
+        push!(defects.lines, "$name: a $D × n matrix or a vector of points is required")
+        return SVector{D, T}[]
+    end
+    points = map(records) do p
+        if p isa Union{Tuple, AbstractVector} && length(p) == D && all(c -> c isa Real, p)
+            return SVector{D, T}(p)
+        end
+        return SVector{D, T}(ntuple(_ -> T(NaN), Val(D)))
+    end
+    _defect!(defects, "invalid or non-finite $name", [(i,) for (i, p) in enumerate(points) if !all(isfinite, p)])
+    return points
+end
+
+@inline _mesh_index(i, lo, hi) = i isa Integer && lo <= i <= hi ? Int32(i) : Int32(0)
+function _mesh_elements(::Val{K}, input, nv, defects, name) where {K}
+    records = _records(input, K)
+    if records === nothing
+        push!(defects.lines, "$name: a $K × n integer matrix or a vector of index tuples is required")
+        return NTuple{K, Int32}[]
+    end
+    elements = map(records) do e
+        if e isa Union{Tuple, AbstractVector} && length(e) == K
+            return ntuple(k -> _mesh_index(e[k], 1, min(nv, typemax(Int32))), Val(K))
+        end
+        return ntuple(_ -> Int32(0), Val(K))
+    end
+    _defect!(defects, "$name with invalid vertex indices (expected integers in 1:$nv)",
+             [(i,) for (i, e) in enumerate(elements) if any(iszero, e)])
+    return elements
+end
+
+function _mesh_tags(tags, n, defects, name)
     tags === nothing && return ones(Int32, n)
-    length(tags) == n || throw(ArgumentError("tags: one per element expected ($n), got $(length(tags))"))
-    return Int32[Int32(t) for t in tags]
+    if !(tags isa AbstractVector || tags isa Tuple) || length(tags) != n
+        push!(defects.lines, "tags: one per element required ($n)")
+        return ones(Int32, n)
+    end
+    result = Int32[_mesh_index(t, 1, typemax(Int32)) for t in tags]
+    _defect!(defects, "$name with an invalid tag (non-integer, overflowing or tag below 1)",
+             [(i,) for i in eachindex(result) if iszero(result[i])])
+    return result
+end
+
+function _mesh_normals(::Type{T}, dim, input, nv, defects) where {T}
+    input === nothing && return nothing
+    normals = _mesh_points(T, dim, input, defects, "CAD normals")
+    length(normals) == nv || push!(defects.lines, "normals: one per vertex required ($nv)")
+    _defect!(defects, "zero CAD normal(s)", [(i,) for (i, n) in enumerate(normals) if iszero(n)])
+    return map(normals) do n
+        all(isfinite, n) && !iszero(n) ? _unit(n / maximum(abs, n)) : n
+    end
+end
+
+_cad_curvature(::Type{T}, k, ::Val{2}) where {T} = k isa Real ? T(k) : T(NaN)
+function _cad_curvature(::Type{T}, k, ::Val{3}) where {T}
+    k isa AbstractMatrix && size(k) == (3, 3) && all(x -> x isa Real, k) && return SMatrix{3, 3, T, 9}(k)
+    return SMatrix{3, 3, T, 9}(ntuple(_ -> T(NaN), Val(9)))
+end
+_finite_curvature(k::Number) = isfinite(k)
+_finite_curvature(k::AbstractMatrix) = all(isfinite, k)
+_symmetric_curvature(k::Number) = true
+_symmetric_curvature(k::AbstractMatrix) = issymmetric(k)
+function _mesh_curvatures(::Type{T}, dim, input, nv, defects) where {T}
+    input === nothing && return nothing
+    if !(input isa AbstractVector || input isa Tuple)
+        push!(defects.lines, "curvatures: one per vertex required ($nv)")
+        return nothing
+    end
+    length(input) == nv || push!(defects.lines, "curvatures: one per vertex required ($nv)")
+    curv = [_cad_curvature(T, k, dim) for k in input]
+    _defect!(defects, "invalid or non-finite CAD curvature(s)", [(i,) for (i, k) in enumerate(curv) if !_finite_curvature(k)])
+    _defect!(defects, "non-symmetric CAD curvature matrix/matrices",
+             [(i,) for (i, k) in enumerate(curv) if _finite_curvature(k) && !_symmetric_curvature(k)])
+    return curv
+end
+
+# Find the connected components using edge adjacency (3-D) or consecutive segments (2-D).
+function _mesh_components(adjacent, n)
+    components = Vector{Int}[]
+    seen = falses(n)
+    for i in 1:n
+        seen[i] && continue
+        component = [i]
+        seen[i] = true
+        k = 1
+        while k <= length(component)
+            for j in adjacent(component[k])
+                seen[j] && continue
+                push!(component, j)
+                seen[j] = true
+            end
+            k += 1
+        end
+        push!(components, component)
+    end
+    return components
+end
+
+@inline function _root!(parent, i)
+    while parent[i] != i
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    end
+    return i
+end
+
+@inline _mesh_delta(p, x) = Float64.(p) - Float64.(x)
+@inline _enclosed_measure(a, b) = (a[1] * b[2] - a[2] * b[1]) / 2
+@inline _enclosed_measure(a, b, c) = dot(a, cross(b, c)) / 6
+@inline _winding_angle(a, b) = atan(a[1] * b[2] - a[2] * b[1], dot(a, b))
+@inline function _winding_angle(a, b, c)
+    a, b, c = normalize(a), normalize(b), normalize(c)
+    return 2atan(dot(a, cross(b, c)), 1 + dot(a, b) + dot(b, c) + dot(c, a))
+end
+
+# For disjoint, non-touching boundaries, a vertex of one component is a witness for its
+# entire component relative to another. Unsigned winding counts containing shells even if
+# one has reversed orientation. Only bounding boxes containing the witness need a winding sum.
+function _component_orientation!(defects, V::Vector{SVector{D, T}}, elements, components) where {D, T}
+    starts = [V[first(elements[first(comp)])] for comp in components]
+    bounds = map(components) do comp
+        lo = hi = V[first(elements[first(comp)])]
+        for i in comp, v in elements[i]
+            lo, hi = min.(lo, V[v]), max.(hi, V[v])
+        end
+        return lo, hi
+    end
+    reversed = SVector{D, T}[]
+    zero_measure = SVector{D, T}[]
+    for (i, comp) in enumerate(components)
+        x = starts[i]
+        measure = sum(k -> _enclosed_measure(map(v -> _mesh_delta(V[v], x), elements[k])...), comp)
+        depth = 0
+        for (j, other) in enumerate(components)
+            lo, hi = bounds[j]
+            i != j && all(lo .<= x .<= hi) || continue
+            winding = sum(k -> _winding_angle(map(v -> _mesh_delta(V[v], x), elements[k])...), other)
+            depth += abs(winding) > (D - 1) * π
+        end
+        if !isfinite(measure) || iszero(measure)
+            push!(zero_measure, x)
+        elseif (measure < 0) != isodd(depth)
+            push!(reversed, x)
+        end
+    end
+    _defect!(defects, "component(s) with zero or non-finite enclosed measure", zero_measure)
+    _defect!(defects, "component(s) oriented inwards at even nesting depth or outwards at odd nesting depth", reversed)
+    return defects
 end
 
 # =========================================================================
@@ -251,61 +390,105 @@ struct TriangleSurface{T} <: AbstractShape{3, T}
     second::SMatrix{3, 3, T, 9}                  # ∫ (x - c)(x - c)' dV
 end
 
-TriangleSurface(vertices::AbstractMatrix{<:Real}, triangles; kwargs...) = TriangleSurface{float(eltype(vertices))}(vertices, triangles; kwargs...)
-TriangleSurface(vertices::AbstractVector, triangles; kwargs...) =
-    TriangleSurface{float(eltype(eltype(vertices)))}(vertices, triangles; kwargs...)
+_mesh_float(::Type{T}) where {T} = isconcretetype(T) && T <: Real ? float(T) : Float64
+_mesh_float(v::AbstractMatrix) = _mesh_float(eltype(v))
+_mesh_float(v::AbstractVector) = _mesh_float(eltype(eltype(v)))
+TriangleSurface(vertices::Union{AbstractMatrix, AbstractVector}, triangles; kwargs...) =
+    TriangleSurface{_mesh_float(vertices)}(vertices, triangles; kwargs...)
 
 function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothing, curvatures = nothing,
                             crease_angle::Real = 30, smooth_normals::Bool = true) where {T}
-    V = _points(T, Val(3), vertices)
-    F = _elements(Val(3), triangles)
-    tg = _tags(tags, length(F))
-    nv, nf = length(V), length(F)
-    nv >= 4 && nf >= 4 || throw(ArgumentError("TriangleSurface: a closed surface needs at least 4 vertices and 4 triangles"))
-    Nc = normals === nothing ? nothing : _points(T, Val(3), normals)
-    Nc === nothing || length(Nc) == nv || throw(ArgumentError("normals: one per vertex expected ($nv), got $(length(Nc))"))
-    Nc === nothing || (Nc = [_unit(n) for n in Nc])
-    Hc = curvatures === nothing ? nothing : [SMatrix{3, 3, T, 9}(H) for H in curvatures]
-    Hc === nothing || length(Hc) == nv || throw(ArgumentError("curvatures: one per vertex expected ($nv), got $(length(Hc))"))
-
-    # --- checks: indices, degenerate triangles, tags, manifold edges, orientation, volume
     defects = _Defects()
-    bad_index = [i for (i, t) in enumerate(F) if any(v -> !(1 <= v <= nv), t)]
-    _defect!(defects, "triangle(s) with vertex indices outside 1:$nv", [Float64[i] for i in bad_index])
-    isempty(bad_index) || throw(MeshDefectError("triangle surface", defects.lines))
-    lscale = maximum(p -> maximum(abs, p), V)
-    cen(t) = (V[t[1]] + V[t[2]] + V[t[3]]) / 3
-    degenerate = [cen(t) for t in F if t[1] == t[2] || t[2] == t[3] || t[1] == t[3] ||
-                                       norm(cross(V[t[2]] - V[t[1]], V[t[3]] - V[t[1]])) <= 64 * eps(T) * lscale^2]
-    _defect!(defects, "degenerate triangle(s) (repeated vertices or zero area)", degenerate)
-    _defect!(defects, "triangle(s) with a tag below 1", [cen(F[i]) for i in 1:nf if tg[i] < 1])
-    directed = Dict{Tuple{Int32, Int32}, Int32}()        # directed edge -> its triangle (the first one)
-    undirected = Dict{Tuple{Int32, Int32}, Int}()        # undirected edge -> number of triangles
-    dup_dir = SVector{3, T}[]
-    for (f, (i, j, k)) in enumerate(F), (p, q) in ((i, j), (j, k), (k, i))
-        haskey(directed, (p, q)) ? push!(dup_dir, (V[p] + V[q]) / 2) : (directed[(p, q)] = Int32(f))
-        undirected[minmax(p, q)] = get(undirected, minmax(p, q), 0) + 1
+    V = _mesh_points(T, Val(3), vertices, defects, "vertices")
+    F = _mesh_elements(Val(3), triangles, length(V), defects, "triangle(s)")
+    nv, nf = length(V), length(F)
+    nv >= 4 && nf >= 4 || push!(defects.lines, "a closed surface needs at least four vertices and four triangles")
+    tg = _mesh_tags(tags, nf, defects, "triangle(s)")
+    Nc = _mesh_normals(T, Val(3), normals, nv, defects)
+    Hc = _mesh_curvatures(T, Val(3), curvatures, nv, defects)
+    isfinite(crease_angle) && 0 <= crease_angle <= 180 || push!(defects.lines, "crease_angle must be between 0 and 180 degrees")
+
+    directed = Dict{Tuple{Int32, Int32}, Tuple{Int32, Int}}()
+    # The first use of an undirected edge, its incidence count, and vertex links.
+    undirected = Dict{Tuple{Int32, Int32}, Tuple{Int, Int}}()
+    faces = Set{NTuple{3, Int32}}()
+    links = collect(1:3nf)
+    degenerate, duplicates = SVector{3, T}[], SVector{3, T}[]
+    for (f, t) in enumerate(F)
+        any(iszero, t) && continue
+        i, j, k = t
+        a, b, c = V[i], V[j], V[k]
+        center = a / 3 + b / 3 + c / 3
+        ab, ac, bc = b - a, c - a, c - b
+        scale2 = max(sum(abs2, ab), sum(abs2, ac), sum(abs2, bc))
+        area2 = norm(cross(ab, ac))
+        if (i == j || j == k || k == i) || (all(isfinite, center) && !(area2 > sqrt(32eps(T)) * scale2 && isfinite(area2)))
+            push!(degenerate, center)
+        end
+        key = Tuple(sort(SVector(t)))
+        key in faces && push!(duplicates, center)
+        push!(faces, key)
+        for e in 1:3
+            u, v = t[e], t[mod1(e + 1, 3)]
+            u == v && continue
+            first_face, count = get(directed, (u, v), (Int32(f), 0))
+            directed[(u, v)] = (first_face, count + 1)
+            edge = minmax(u, v)
+            g, incidence = get(undirected, edge, (f, 0))
+            undirected[edge] = (g, incidence + 1)
+            if g != f
+                for vertex in (u, v)
+                    aroot = _root!(links, 3(f - 1) + findfirst(==(vertex), t))
+                    broot = _root!(links, 3(g - 1) + findfirst(==(vertex), F[g]))
+                    links[aroot] = broot
+                end
+            end
+        end
     end
-    open_edges = [(V[e[1]] + V[e[2]]) / 2 for (e, c) in undirected if c == 1]
-    nonmanifold = [(V[e[1]] + V[e[2]]) / 2 for (e, c) in undirected if c > 2]
-    sort!(open_edges); sort!(nonmanifold); sort!(dup_dir)
+    first_link, disconnected = zeros(Int, nv), falses(nv)
+    for (f, t) in enumerate(F)
+        (any(iszero, t) || t[1] == t[2] || t[2] == t[3] || t[1] == t[3]) && continue
+        for c in 1:3
+            v = t[c]
+            root = _root!(links, 3(f - 1) + c)
+            if iszero(first_link[v])
+                first_link[v] = root
+            elseif root != first_link[v]
+                disconnected[v] = true
+            end
+        end
+    end
+    mid(e) = V[e[1]] / 2 + V[e[2]] / 2
+    open_edges = sort!([mid(e) for (e, (_, count)) in undirected if count == 1])
+    nonmanifold = sort!([mid(e) for (e, (_, count)) in undirected if count > 2])
+    wrong_direction = sort!([mid(e) for (e, (_, count)) in undirected if count >= 2 &&
+                             max(get(directed, e, (0, 0))[2], get(directed, reverse(e), (0, 0))[2]) > 1])
+    _defect!(defects, "degenerate or ill-conditioned triangle(s)", degenerate)
+    _defect!(defects, "duplicate triangle(s)", duplicates)
     _defect!(defects, "open edge(s) (a hole: one triangle)", open_edges)
     _defect!(defects, "non-manifold edge(s) (more than two triangles)", nonmanifold)
-    _defect!(defects, "edge(s) used twice in the same direction (inconsistent orientation)", dup_dir)
+    _defect!(defects, "edge(s) used twice in the same direction (inconsistent orientation)", wrong_direction)
+    _defect!(defects, "non-manifold vertex/vertices (disconnected vertex link)", V[disconnected])
+    # Winding and signed measure need valid closed components, independent of optional CAD data.
+    closed = isempty(open_edges) && isempty(nonmanifold) && isempty(wrong_direction) && !any(disconnected) &&
+             isempty(degenerate) && isempty(duplicates) && all(t -> all(!iszero, t), F) && all(v -> all(isfinite, v), V)
+    if closed
+        eadj = [ntuple(e -> (t = F[f]; directed[(t[mod1(e + 1, 3)], t[e])][1]), Val(3)) for f in 1:nf]
+        components = _mesh_components(f -> eadj[f], nf)
+        _component_orientation!(defects, V, F, components)
+    end
+    isempty(defects.lines) || throw(MeshDefectError("triangle surface", defects.lines))
     # (volume, centroid and second moments about the centre of the box: exact for the polyhedron)
     x0 = (reduce((a, b) -> min.(a, b), V) + reduce((a, b) -> max.(a, b), V)) / 2
     vol, first_m, second = 0.0, zeros(3), zeros(3, 3)
     for (i, j, k) in F
-        a, b, c = Float64.(V[i] - x0), Float64.(V[j] - x0), Float64.(V[k] - x0)
+        a, b, c = _mesh_delta(V[i], x0), _mesh_delta(V[j], x0), _mesh_delta(V[k], x0)
         det6 = dot(a, cross(b, c))
         vol += det6 / 6
         s = a + b + c
         first_m .+= det6 / 24 .* s
         second .+= det6 / 120 .* (a * a' + b * b' + c * c' + s * s')
     end
-    isempty(defects.lines) && vol <= 0 &&
-        push!(defects.lines, "the enclosed volume is $(vol) <= 0: the triangles are oriented inwards (reverse every triangle)")
-    isempty(defects.lines) || throw(MeshDefectError("triangle surface", defects.lines))
     cm = first_m / vol
     S  = second - vol * cm * cm'
 
@@ -318,7 +501,6 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
         vps[F[f][c]] += corner_angle(f, c) * fn[f]
     end
     cosc = cosd(crease_angle)
-    eadj = [ntuple(e -> (t = F[f]; directed[(t[mod1(e + 1, 3)], t[e])]), Val(3)) for f in 1:nf]
     esharp = [ntuple(e -> (g = eadj[f][e]; tg[g] != tg[f] || dot(fn[g], fn[f]) < cosc), Val(3)) for f in 1:nf]
     vsharp = falses(nv)
     for f in 1:nf, e in 1:3
@@ -505,45 +687,54 @@ struct PolylineShape{T} <: AbstractShape{2, T}
     second::SMatrix{2, 2, T, 4}
 end
 
-PolylineShape(vertices::AbstractMatrix{<:Real}, segments; kwargs...) = PolylineShape{float(eltype(vertices))}(vertices, segments; kwargs...)
-PolylineShape(vertices::AbstractVector, segments; kwargs...) = PolylineShape{float(eltype(eltype(vertices)))}(vertices, segments; kwargs...)
+PolylineShape(vertices::Union{AbstractMatrix, AbstractVector}, segments; kwargs...) =
+    PolylineShape{_mesh_float(vertices)}(vertices, segments; kwargs...)
 
 function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing, curvatures = nothing,
                           crease_angle::Real = 30, smooth_normals::Bool = true) where {T}
-    V = _points(T, Val(2), vertices)
-    S = _elements(Val(2), segments)
-    tg = _tags(tags, length(S))
-    nv, ns = length(V), length(S)
-    ns >= 3 || throw(ArgumentError("PolylineShape: a closed polyline needs at least 3 segments"))
-    Nc = normals === nothing ? nothing : [_unit(n) for n in _points(T, Val(2), normals)]
-    Nc === nothing || length(Nc) == nv || throw(ArgumentError("normals: one per vertex expected ($nv), got $(length(Nc))"))
-    Kc = curvatures === nothing ? nothing : T[T(k) for k in curvatures]
-    Kc === nothing || length(Kc) == nv || throw(ArgumentError("curvatures: one per vertex expected ($nv), got $(length(Kc))"))
-
     defects = _Defects()
-    bad_index = [i for (i, s) in enumerate(S) if any(v -> !(1 <= v <= nv), s)]
-    _defect!(defects, "segment(s) with vertex indices outside 1:$nv", [Float64[i] for i in bad_index])
-    isempty(bad_index) || throw(MeshDefectError("polyline", defects.lines))
-    lscale = maximum(p -> maximum(abs, p), V)
-    mid(s) = (V[s[1]] + V[s[2]]) / 2
-    _defect!(defects, "degenerate segment(s) (repeated vertices or zero length)",
-             [mid(s) for s in S if s[1] == s[2] || norm(V[s[2]] - V[s[1]]) <= 64 * eps(T) * lscale])
-    _defect!(defects, "segment(s) with a tag below 1", [mid(S[i]) for i in 1:ns if tg[i] < 1])
+    V = _mesh_points(T, Val(2), vertices, defects, "vertices")
+    S = _mesh_elements(Val(2), segments, length(V), defects, "segment(s)")
+    nv, ns = length(V), length(S)
+    ns >= 3 || push!(defects.lines, "a closed polyline needs at least three segments")
+    tg = _mesh_tags(tags, ns, defects, "segment(s)")
+    Nc = _mesh_normals(T, Val(2), normals, nv, defects)
+    Kc = _mesh_curvatures(T, Val(2), curvatures, nv, defects)
+    isfinite(crease_angle) && 0 <= crease_angle <= 180 || push!(defects.lines, "crease_angle must be between 0 and 180 degrees")
+
     nin, nout = zeros(Int, nv), zeros(Int, nv)
     vin, vout = zeros(Int32, nv), zeros(Int32, nv)
+    degenerate, duplicates = SVector{2, T}[], SVector{2, T}[]
+    edges = Set{Tuple{Int32, Int32}}()
     for (k, (a, b)) in enumerate(S)
+        (iszero(a) || iszero(b)) && continue
+        mid = V[a] / 2 + V[b] / 2
+        d2 = sum(abs2, V[b] - V[a])
+        (a == b || (all(isfinite, mid) && !(isfinite(d2) && d2 > 0))) && push!(degenerate, mid)
+        e = minmax(a, b)
+        e in edges && push!(duplicates, mid)
+        push!(edges, e)
         nout[a] += 1; vout[a] = k
         nin[b] += 1; vin[b] = k
     end
     used = [nin[v] + nout[v] > 0 for v in 1:nv]
-    _defect!(defects, "open end(s) (a vertex that ends no segment or starts none)",
-             [V[v] for v in 1:nv if used[v] && (nin[v] == 0 || nout[v] == 0)])
-    _defect!(defects, "branching vertex(ices) (more than one segment in or out; also a reversed segment)",
-             [V[v] for v in 1:nv if nin[v] > 1 || nout[v] > 1])
+    open_ends = [V[v] for v in 1:nv if used[v] && (nin[v] == 0 || nout[v] == 0)]
+    branching = [V[v] for v in 1:nv if nin[v] > 1 || nout[v] > 1]
+    _defect!(defects, "degenerate segment(s) (repeated vertices or zero length)", degenerate)
+    _defect!(defects, "duplicate segment(s)", duplicates)
+    _defect!(defects, "open end(s) (a vertex that ends no segment or starts none)", open_ends)
+    _defect!(defects, "branching vertex/vertices (more than one segment in or out)", branching)
+    closed = isempty(open_ends) && isempty(branching) && isempty(degenerate) && isempty(duplicates) &&
+             all(t -> all(!iszero, t), S) && all(v -> all(isfinite, v), V)
+    if closed
+        components = _mesh_components(s -> (vout[S[s][2]],), ns)
+        _component_orientation!(defects, V, S, components)
+    end
+    isempty(defects.lines) || throw(MeshDefectError("polyline", defects.lines))
     x0 = (reduce((a, b) -> min.(a, b), V) + reduce((a, b) -> max.(a, b), V)) / 2
     area, first_m, second = 0.0, zeros(2), zeros(2, 2)
     for (i, j) in S
-        a, b = Float64.(V[i] - x0), Float64.(V[j] - x0)
+        a, b = _mesh_delta(V[i], x0), _mesh_delta(V[j], x0)
         cr = a[1] * b[2] - b[1] * a[2]
         area += cr / 2
         first_m .+= cr / 6 .* (a + b)
@@ -552,9 +743,6 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
         xy = cr / 24 * (a[1] * b[2] + 2 * a[1] * a[2] + 2 * b[1] * b[2] + b[1] * a[2])
         second[1, 2] += xy; second[2, 1] += xy
     end
-    isempty(defects.lines) && area <= 0 &&
-        push!(defects.lines, "the enclosed area is $(area) <= 0: the segments are oriented inwards (reverse every segment)")
-    isempty(defects.lines) || throw(MeshDefectError("polyline", defects.lines))
     cm = first_m / area
     S2 = second - area * cm * cm'
 
