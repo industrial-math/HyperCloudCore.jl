@@ -49,7 +49,8 @@ because neighbours can otherwise cross the wall.
   9.4e-4 / 1.5e-4 / 3.1e-5 using interpolated ones.
 - **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
   (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
-  The lowest tag wins round-off ties, as for [`Cuboid`](@ref). At equal distances the CSG of two boxes can pick
+  When closest candidates agree on which side of the mesh the point lies, the lowest tag wins round-off ties.
+  At equal distances a CSG of two boxes can pick
   a different tag because it gives the first piece priority.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,

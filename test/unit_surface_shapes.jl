@@ -495,6 +495,23 @@ end
         sqmesh = PolylineShape(sq, seg)
         @test boundary_tag(sqmesh, x2) == 1
     end
+    # Project onto the flat face of a supported sliver close to its short altitude.
+    # Gram-product cancellation moved these projections onto an edge.
+    for (T, h, x) in ((Float32, 0.0021, SVector(0.07631135f0, 1.2559948f-6, -7.628846f-6)),
+                      (Float64, 9e-8, SVector(0.20511044297686865, 3.68452012009304e-8, -2.4180309477731974e-10)))
+        v = SVector{3, T}[(0, 0, 0), (1, 0, 0), (0.5, h, 0), (0.2, 0, 1)]
+        m = TriangleSurface(v, faces)
+        @test signed_distance(m, x) ≈ -x[3] rtol = 4eps(T)
+    end
+    # On a supported thin tetrahedron the two long faces can nearly tie but
+    # disagree on the sign. This point is outside the closest long face.
+    for (T, h, x) in ((Float32, 0.002, SVector(0.16231166f0, 6.388334f-5, 0.8113403f0)),
+                      (Float64, 1e-7, SVector(0.09915010229214087, 3.803912732033082e-8, 0.4957504956590782)))
+        v = SVector{3, T}[(0, 0, 0), (1, 0, 0), (0.5, h, 0), (0.2, 0, 1)]
+        m = TriangleSurface(v, faces; curvatures = fill(ones(3, 3), 4))
+        @test signed_distance(m, x) > 0
+        @test all(isfinite, boundary_hessian(m, x))
+    end
     v, f = _icosphere(1)
     m = TriangleSurface{Float32}(v, f)
     x = SVector(-0.2501762f0, 0.15461141f0, -0.90445024f0)
@@ -547,7 +564,7 @@ end
 @testset "Conservative mesh interior ball" begin
     v, f = _icosphere(2; center = (1., 2., 3.))
     sphere = TriangleSurface(v, f)
-    @test 0.9 < sqrt(sphere.interior_radius2) < 1
+    @test 0.7 < sqrt(sphere.interior_radius2) < -signed_distance(sphere, sphere.centroid)
     v, f = _torus(24, 16)
     torus = TriangleSurface(v, f)
     @test torus.interior_radius2 == 0

@@ -87,42 +87,56 @@ end
 
 # The closest point on the mesh: (d², element, point, feature, barycentric coordinates). Elements at the same distance
 # (within round-off, see `_distance_tie`) go to the lowest tag, then the lowest element index, so that a tie is
-# decided by the mesh and not by the order of the tree. `closest(element, x) -> (p, feature, bary)`.
+# decided by the mesh and not by the order of the tree. Candidates must agree on the side of the nearest one.
+# `closest(element, x) -> (p, feature, bary)`.
 @inline function _closest_query(m, x::SVector{D, T}, closest::F) where {D, T, F}
-    result, best, retry = _closest_candidates(m, x, closest, T(Inf))
-    return retry ? first(_closest_candidates(m, x, closest, best)) : result
+    result, best, inside, retry = _closest_candidates(m, x, closest, T(Inf), false)
+    return retry ? first(_closest_candidates(m, x, closest, best, inside)) : result
 end
 
-@inline function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T) where {D, T, F}
+@inline function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T, best_inside::Bool) where {D, T, F}
     locked = isfinite(exact_min)
     best = exact_min
+    exact_element = Int32(0)
     retry = false
     b = m.bvh
     chosen, be, bp, bfeat = T(Inf), Int32(0), x, 0
     bbary = zero(SVector{D, T})
+    chose_inside = false
     scale = maximum(abs, x)
+    bound = _tie_bound(best, scale)
     stack = MVector{96, Int32}(undef)
     sp = 1
     stack[1] = Int32(1)
     @inbounds while sp > 0
         node = stack[sp]
         sp -= 1
-        _box_dist2(b, node, x) > _tie_bound(best, scale) && continue
+        _box_dist2(b, node, x) > bound && continue
         l = b.left[node]
         if l <= 0
             for k in (-l):(-l + b.count[node] - 1)
                 e = b.order[k]
                 p, feat, bary = closest(m, e, x)
-                d2 = sum(abs2, x - p)
-                if !locked && d2 < best
+                dx = x - p
+                d2 = sum(abs2, dx)
+                d2 > bound && continue
+                nearest = !locked && (d2 < best || (d2 == best &&
+                          (iszero(exact_element) || (m.tags[e], e) < (m.tags[exact_element], exact_element))))
+                nearest || _sq_tie(d2, best, scale) || continue
+                inside = _negative_side(m, e, feat, dx)
+                if nearest
                     # If the tie interval moves past the chosen face but still includes the
                     # old minimum, there may be an earlier candidate to reconsider.
-                    retry |= _sq_tie(best, d2, scale) && !_sq_tie(chosen, d2, scale)
-                    best = d2
+                    retry |= _sq_tie(best, d2, scale) && (!_sq_tie(chosen, d2, scale) || chose_inside != inside)
+                    best, best_inside, exact_element = d2, inside, e
+                    bound = _tie_bound(best, scale)
                 end
-                _sq_tie(d2, best, scale) || continue
-                if be == 0 || !_sq_tie(chosen, best, scale) || (m.tags[e], e) < (m.tags[be], be)
+                # Near-parallel faces of a thin section can be almost equidistant
+                # while reporting opposite sides. The closest side determines membership.
+                inside == best_inside || continue
+                if be == 0 || chose_inside != inside || !_sq_tie(chosen, best, scale) || (m.tags[e], e) < (m.tags[be], be)
                     chosen, be, bp, bfeat, bbary = d2, e, p, feat, bary
+                    chose_inside = inside
                 end
             end
         else
@@ -136,7 +150,7 @@ end
             end
         end
     end
-    return (chosen, be, bp, bfeat, bbary), best, retry
+    return (chosen, be, bp, bfeat, bbary), best, best_inside, retry
 end
 
 @inline function _sq_tie(a::T, b::T, scale::T) where {T}
@@ -161,7 +175,10 @@ end
     bp = p - b
     d3, d4 = dot(ab, bp), dot(ac, bp)
     (d3 >= 0 && d4 <= d3) && return b, 2, SVector{3, T}(0, 1, 0)
-    vc = d1 * d4 - d3 * d2
+    # Express the edge predicates as oriented areas. Differences of Gram products can
+    # cancel when two edges are nearly parallel, even though their cross product is resolved.
+    plane = cross(ab, ac)
+    vc = dot(cross(ab, ap), plane)
     if vc <= 0 && d1 >= 0 && d3 <= 0
         v = d1 / (d1 - d3)
         return a + v * ab, 4, SVector{3, T}(1 - v, v, 0)
@@ -169,17 +186,17 @@ end
     cp = p - c
     d5, d6 = dot(ab, cp), dot(ac, cp)
     (d6 >= 0 && d5 <= d6) && return c, 3, SVector{3, T}(0, 0, 1)
-    vb = d5 * d2 - d1 * d6
+    vb = dot(cross(ap, ac), plane)
     if vb <= 0 && d2 >= 0 && d6 <= 0
         w = d2 / (d2 - d6)
         return a + w * ac, 6, SVector{3, T}(1 - w, 0, w)
     end
-    va = d3 * d6 - d5 * d4
+    va = dot(cross(c - b, bp), plane)
     if va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0
         w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
         return b + w * (c - b), 5, SVector{3, T}(0, 1 - w, w)
     end
-    den = 1 / (va + vb + vc)
+    den = inv(sum(abs2, plane))
     v, w = vb * den, vc * den
     return a + ab * v + ac * w, 0, SVector{3, T}(1 - v - w, v, w)
 end
@@ -641,13 +658,15 @@ end
     return m.fnormal[f] + m.fnormal[m.eadj[f][feat - 3]]
 end
 
+@inline _negative_side(m, e, feat, dx) = dot(dx, _pseudonormal(m, e, feat)) < 0
+
 # (φ, n, tag, n_face, triangle, bary): the probe, and the triangle and barycentric coordinates the face normal and the
 # curvature are taken from
 function _surface_probe(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
     d2, f, p, feat, bary = _closest_query(m, x, _tri_closest)
     d  = sqrt(d2)
     dx = x - p
-    s  = dot(dx, _pseudonormal(m, f, feat)) < zero(T) ? -one(T) : one(T)
+    s  = _negative_side(m, f, feat, dx) ? -one(T) : one(T)
     tol = 64 * eps(T) * max(one(T), maximum(abs, x))
     n  = d > tol ? s * dx / d : _unit(_pseudonormal(m, f, feat))
     # at a feature edge or vertex the triangle that x is farthest outside of (or, inside, nearest to), lowest tag on ties
@@ -868,12 +887,14 @@ end
     return p, feat, SVector{2, T}(1 - t, t)
 end
 
+@inline _pseudonormal(m::PolylineShape, s, feat) = feat == 0 ? m.snormal[s] : m.vpseudo[m.segments[s][feat]]
+
 function _surface_probe(m::PolylineShape{T}, x::SVector{2, T}) where {T}
     d2, s, p, feat, bary = _closest_query(m, x, _seg_closest)
     d  = sqrt(d2)
     dx = x - p
-    pn = feat == 0 ? m.snormal[s] : m.vpseudo[m.segments[s][feat]]
-    sg = dot(dx, pn) < zero(T) ? -one(T) : one(T)
+    pn = _pseudonormal(m, s, feat)
+    sg = _negative_side(m, s, feat, dx) ? -one(T) : one(T)
     tol = 64 * eps(T) * max(one(T), maximum(abs, x))
     n  = d > tol ? sg * dx / d : _unit(pn)
     v  = feat == 0 ? Int32(0) : m.segments[s][feat]
