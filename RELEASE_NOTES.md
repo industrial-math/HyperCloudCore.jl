@@ -7,6 +7,14 @@ break.
 
 ## Unreleased
 
+- A guided slab or piston stops at the clearance from a cuboid's end walls when a side gap is smaller than
+  the clearance and each closed face's unit normal has at most `8eps(T)` in summed absolute components
+  outside the locked or free translation subspace it aligns with.
+  Infeasible axes centre the sampled body and cancel its velocity even with ample side gaps. Core warns
+  once when the shortfall exceeds `8eps(T)` times the largest of the chamber extent, sampled span, and clearance.
+  The test uses facet centroids, including overhangs, so refine the sampling for under-resolved shapes.
+  Rods in a neck and inclined composites retain the nearest-wall scan and its potential to miss an end wall.
+  Rotation remains unrestricted.
 - Moving boundary pieces and free bodies now run on a block state split over devices (`BlockDevices`). Every part sweeps
   its own copy of the cloud on the host. The step compares particle counts and checksums of the particle and wall
   geometry after each sweep. Use matching shapes and motions across the parts. Conservative wall faces remain

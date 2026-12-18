@@ -24,6 +24,16 @@ changelog.
 
 ### Fixed
 
+- A guided slab that fills a cuboid chamber now stops at the requested clearance from a lid. The former
+  nearest-wall scan picked the zero side gap, so a trial gap of 0.01985 went uncorrected with clearance 0.02.
+  The cuboid correction applies when each closed face's unit normal lies in the locked or free translation
+  subspace (sum of absolute components in the other subspace at most `8eps(T)`) and a side gap is smaller than
+  the clearance. It also checks for infeasible clearance before falling back, even with ample side gaps.
+  On an infeasible axis it centres the samples, cancels the velocity along that axis, and warns once if
+  the shortfall exceeds `8eps(T)` times the largest of the chamber extent, sampled span, and clearance.
+  It uses facet centroids and treats the end faces as planes, so overhanging samples can constrain translation.
+  Refine the surface sampling when an under-resolved body could miss a face. Rotation remains unrestricted.
+  Rods in a neck and inclined composites retain the nearest-wall scan, where a side face can mask an end wall.
 - The Central and WENO builders warn once per scheme when conservative walls are requested and the scheme uses ordinary ghost walls.
 - A conservative wall pair uses the open-pair fallback when its emission density is non-finite, including when a tiny incoming half flux makes the density overflow.
 - A moving-boundary sweep no longer divides by zero when quadrature misses a newly inserted point's share. It uses the remap's bounded nearest-donor reconstruction at that point; the volume remains zero. Finite donor data give a finite state, but this fallback does not resolve an under-resolved gap.
