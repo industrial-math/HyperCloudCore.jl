@@ -11,6 +11,11 @@ break.
   Cylinder and extrusion rim ghosts use the selected face normal and curvature even on small geometries.
   Cylinder endpoints and radius are checked in the requested precision.
 - New 3-D primitives `Cylinder` and `Extruded` (a 2-D shape along an axis).
+- Surface meshes as shapes: `TriangleSurface` (3-D) and `PolylineShape` (2-D) from plain arrays with tags per element
+  from a CAD converter. Supply closed, non-intersecting boundaries, with solid components facing out and cavities
+  facing in. Intake checks connectivity, component orientation, element conditioning, tags and CAD data.
+  Sign ties use ray parity. Curvature at geometric creases comes from the incident patch.
+  Membership very near the surface depends on floating-point rounding. See the new page "Surface Meshes".
 - Shapes of your own can supply the face normal (`boundary_face_normal`), the wall curvature (`boundary_hessian`,
   which reaches `WallPoint.hessian`) and a one-call `boundary_probe`. These were internal (`_face_normal`,
   `_sdf_hessian`, `_probe`); code that extended the internal names must rename its methods.

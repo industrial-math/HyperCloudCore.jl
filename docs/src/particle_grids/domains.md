@@ -24,6 +24,7 @@ The region is described by a **signed distance** $\varphi(x)$: negative inside, 
 | `HalfSpace(point, normal)` | `(x - point) ⋅ normal ≤ 0` (unbounded) | 1 |
 | `Cylinder(a, b, radius; open)` | the solid cylinder around the segment `a`–`b` (3-D); `open` drops the caps | 1 mantle, 2 cap at `a`, 3 cap at `b` |
 | `Extruded(shape2d, axis, lo, hi; cap_tags)`, `Extruded(shape2d, axis)` | a 2-D shape times `lo ≤ x[axis] ≤ hi` (3-D); without `lo`, `hi` unbounded | the 2-D shape's on the side, `cap_tags` (5, 6) on the caps |
+| `TriangleSurface(vertices, triangles; tags)`, `PolylineShape(vertices, segments; tags)` | the solid inside a closed triangle mesh (3-D), the region inside closed polylines (2-D); see [Surface Meshes](@ref) | one per element (default 1) |
 | `union(a, b, ...)`, `intersect(a, b, ...)` | `min` / `max` of the signed distances | of the active piece |
 | `complement(a)`, `setdiff(a, b, ...)`, `a - b` | the outside of `a`; `a` with `b` cut out | of the active piece (kept) |
 | `Tagged(shape, tag)`, `Tagged(shape, f)` | the same region | `tag`, or `f(tag)` |

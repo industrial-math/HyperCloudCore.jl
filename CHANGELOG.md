@@ -27,6 +27,24 @@ changelog.
   shape extruded along a coordinate axis (unbounded without `lo`, `hi`), keeping the 2-D shape's tags, normals and
   curvature on its side. Behind their rims both choose tags and face normals by the rule of `Cuboid`; a 2-D box
   extruded along `z` is tagged like the 3-D box.
+- Surface meshes as shapes: `TriangleSurface` (a closed triangle mesh, 3-D) and `PolylineShape` (closed polylines,
+  2-D), built from plain arrays with one tag per element and optional CAD normals and curvatures per vertex; a page
+  "Surface Meshes" in the docs. The bounding-volume tree computes closest-point distances to floating-point
+  precision. An independent ray test resolves sign disagreements on ties and certifies the interior cache centre.
+  Mesh intake checks connectivity, orientation at each nesting depth, element conditioning, tags and CAD data,
+  and reports defects with `MeshDefectError`. Supply surfaces free of intersections and component contact.
+  Round-off ties use the lowest tag on the selected side. The tie interval depends on local distances,
+  including on translated meshes.
+  Connected smoothing fans share corner normals. CAD curvature follows compatible corner fans, and small
+  meshes use the selected face for convex corner ghosts with positive reflection distance. Static array inputs
+  are normalised to vectors. Component-local analytic integrals provide volume, centroid and inertia for
+  `shape_volume` and `free_body`, excluding unused vertices. Validated against `Ball`, `Cuboid`, `Cylinder` and CSG.
+  HyperCloud's Euler runner past a polygonal disc differed from the run past the `Ball` by 6.58e-3 / 1.62e-3 / 3.18e-4
+  in density with segment normals and 9.39e-4 / 1.48e-4 / 3.19e-5 with
+  interpolated normals at 128 / 512 / 2048 segments.
+  Building a 327,680-triangle sphere allocated 0.747 GB and took 0.863 s. A certified centroid ball
+  reduced grid construction from 1.266 s to 0.986 s with 24 intervals per diameter and identical particle
+  and wall arrays. Measurements used Float64, three Julia threads and one BLAS thread.
 
 ## 0.11.2 (2026-12-18)
 

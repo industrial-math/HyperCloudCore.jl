@@ -49,6 +49,7 @@ makedocs(
         "Particle Grid" => [
             "Overview"            => "particle_grids/overview.md",
             "Domains"             => "particle_grids/domains.md",
+            "Surface Meshes"      => "particle_grids/surface_meshes.md",
             "Boundary Conditions" => "particle_grids/boundary_conditions.md",
             "Wall Faces"          => "particle_grids/wall_faces.md",
             "Weight Functions"    => "particle_grids/weights.md",
