@@ -801,7 +801,7 @@ split over devices, see [`BlockDevices`](@ref): such a stepper steps through the
 
 `sources` are [`BlockSourceTerm`](@ref)s. Explicit ones enter the right-hand side of every stage after a
 reduction over the blocks at the stage state; implicit ones are solved at stages with
-`abs(a_ii) > T(1e-14)` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
+`abs(a_ii) > sqrt(eps(T))` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
 `K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
 evaluated explicitly at the others. Implicit block sources require an IMEX tableau with at least one solve stage.
 The explicit part of the tableau may be any explicit RK method. The standard stepper can evaluate its point

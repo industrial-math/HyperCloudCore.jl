@@ -283,9 +283,9 @@ The one time integrator: explicit RK and IMEX share this struct, since an explic
 and implicit terms. With an explicit tableau (`a = 0` and `b = 0`), implicit terms are applied explicitly (their `evaluate_source`
 at every stage, weighted like the flux divergence; the constructor warns), since there is no implicit part
 to solve them with; a tableau whose implicit part has a zero diagonal (e.g. `a = 0`, `b ≠ 0`) is kept as given and
-also evaluates them explicitly, with a warning. A stage solves only when `abs(a[i, i]) > T(1e-14)`, with
-`T` the tableau's scalar type. Smaller nonzero coefficients retain their weights and do not introduce a
-warning. Several implicit sources are solved one after another per stage
+also evaluates them explicitly, with a warning. A stage solves only when `abs(a[i, i]) > sqrt(eps(T))`, with
+`T` the tableau's scalar type (up to 0.11: `T(1e-14)`). Smaller nonzero coefficients retain their weights, are
+evaluated explicitly like a zero diagonal and do not introduce a warning. Several implicit sources are solved one after another per stage
 (`U → implicit_solve(S₁, U) → implicit_solve(S₂, ·) …`), a first-order splitting inside the stage: the stage
 relation `Y = U + Δt a_ii ΣS(Y)` holds only for a single implicit source (or commuting ones). If `pg.mover` is
 not `NoGridMover`, particle positions are integrated as additional stage variables of the same tableau (see
@@ -430,7 +430,7 @@ function _implicit_sources_tableau(tableau::IMEXButcherTableau, has_implicit::Bo
     any(i -> _solves_implicit(tableau, i), 1:num_stages(tableau)) && return tableau
     pipeline === :block &&
         throw(ArgumentError("BlockTimeStepper: implicit block sources need an IMEX tableau with a stage satisfying " *
-                            "abs(a[i, i]) > T(1e-14) (e.g. IMEX_ARS222_Tableau with default coefficients). " *
+                            "abs(a[i, i]) > sqrt(eps(T)) (e.g. IMEX_ARS222_Tableau with default coefficients). " *
                             "Explicit sources work with any tableau."))
     # A custom nonzero diagonal below the solve threshold has always run without a warning.
     all(i -> iszero(tableau.a[i, i]), 1:num_stages(tableau)) || return tableau
@@ -674,7 +674,15 @@ end
 # The storage plan and the step share these tests for consumers of a stage RHS: later tableau rows, the final
 # weight, and the Euler substeps MOOD checks. An implicit diagonal may also need the RHS for the solve.
 # A coefficient below the solve threshold can still be a nonzero weight.
-_solves_implicit(bt::IMEXButcherTableau{T}, i::Int) where {T} = abs(bt.a[i, i]) > T(1e-14)
+_solves_implicit(bt::IMEXButcherTableau{T}, i::Int) where {T} = abs(bt.a[i, i]) > _implicit_solve_threshold(T)
+
+# The solve threshold of a diagonal. The RHS of a stage with a single implicit source is recovered from the solve,
+# K_I = (U_out - U_in) / (Δt a_ii): the rounding of U_out (a relative eps(T)) costs the stage eps(T) / |a_ii| of the
+# state, which stays below half the digits for |a_ii| > sqrt(eps(T)). A smaller diagonal is evaluated explicitly, as
+# a zero one (the two differ by O(a_ii Δt λ)). Up to 0.11 the threshold was T(1e-14): a Float32 sole diagonal 1e-12
+# with b = 1 returned the initial state (the recovered RHS was 0), a Float64 first diagonal nextfloat(1e-14) before a
+# row (0.5, 0.5) converged at order -2.3 instead of 2. Every built-in diagonal is at least 0.2.
+_implicit_solve_threshold(::Type{T}) where {T <: AbstractFloat} = sqrt(eps(T))
 _explicit_rhs_used(bt, i::Int, substeps::Bool) = substeps || _column_used(bt.a_t, bt.b_t, i, i + 1)
 _implicit_rhs_used(bt::IMEXButcherTableau, i::Int, substeps::Bool) =
     _solves_implicit(bt, i) || substeps || _column_used(bt.a, bt.b, i, i)

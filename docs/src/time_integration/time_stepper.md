@@ -26,8 +26,15 @@ U^{n+1} = U^n + \Delta t \sum_{j} \tilde b_j\, K_E(Y_j) + \Delta t \sum_{j} b_j\
 ```
 
 The implicit relation in $Y_k$ is local to each particle. The stepper calls the source term's `implicit_solve`
-when `abs(a[k, k]) > T(1e-14)`, with `T` the tableau's scalar type. Other stages evaluate the source explicitly
-when its RHS is needed. The coefficients in the tableau retain their values. With $A = 0$ and $b = 0$ and only
+when `abs(a[k, k]) > sqrt(eps(T))`, with `T` the tableau's scalar type ($1.5\cdot 10^{-8}$ for `Float64`,
+$3.5\cdot 10^{-4}$ for `Float32`). Other stages evaluate the source explicitly when its RHS is needed, like a zero
+diagonal. The threshold is set by the RHS of a single implicit source, which the stepper recovers from the solve,
+$K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$: the rounding of $Y_k$ (relative $\varepsilon$) costs the stage
+$\varepsilon / |a_{kk}|$ of the state, below half the digits for $|a_{kk}| > \sqrt{\varepsilon}$. Up to 0.11 the threshold was
+`T(1e-14)`: a `Float32` tableau with the sole diagonal $10^{-12}$ and $b = 1$ left a decay with rate $10^4$ at its
+initial value (the recovered RHS was zero), and a `Float64` tableau with the first diagonal `nextfloat(1e-14)` before
+the row $(1/2, 1/2)$ converged at order $-2.3$ instead of 2; both now behave as with a zero diagonal (orders 0.87 and
+2.0). The smallest nonzero diagonal of the built-in tableaus is $1/4$ (SSP2332; ARS222 and PRSSP3: $1 - 1/\sqrt 2 \approx 0.29$). The coefficients in the tableau retain their values. With $A = 0$ and $b = 0$ and only
 explicit sources, the method is classical explicit RK.
 
 ## Construction
@@ -59,7 +66,7 @@ All buffers (per-stage states $Y_k$ and right-hand sides $K_{E,k}$, $K_{I,k}$, p
 
 1. Copy $U^n$ (and the positions $x^n$ on a moving grid). Reset every particle's order to the scheme's maximum.
 2. For each stage $k = 1, \dots, s$:
-   1. **Form $Y_k$** from the explicit predictor, then solve the diagonal implicit relation when there are implicit sources and `abs(a[k, k]) > T(1e-14)`. Compute $K_{I,k}$ when it is needed, then apply boundary conditions. A solve with a single implicit source gives $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$. With several implicit sources or a diagonal at or below the solve threshold in magnitude, evaluate $S_I(Y_k)$ directly. Without implicit sources the predictor and stage omit $K_I$. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
+   1. **Form $Y_k$** from the explicit predictor, then solve the diagonal implicit relation when there are implicit sources and `abs(a[k, k]) > sqrt(eps(T))`. Compute $K_{I,k}$ when it is needed, then apply boundary conditions. A solve with a single implicit source gives $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$. With several implicit sources or a diagonal at or below the solve threshold in magnitude, evaluate $S_I(Y_k)$ directly. Without implicit sources the predictor and stage omit $K_I$. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
    2. **MOOD checkpoint** ($k \ge 2$): with an explicit SSP tableau, test the forward Euler substep $W_{k-1} = Y_{k-1} + (\Delta t / C)\,K_{E,k-1}$ against the neighbourhood of $Y_{k-1}$; with any other tableau (or with `mood_substeps = false`), test $Y_k$ against the neighbourhood of $U^n$. Wherever it fails, lower orders, recompute $K_{E,k-1}$ only where it changed, re-form $Y_k$, and repeat until nothing fails. Details are on the [MOOD page](@ref "Multi-Dimensional Optimal Order Detection (MOOD)").
    3. **Move** the grid to $X_k$ (moving grids only).
    4. **Explicit RHS:** pre-gather pass (`update_content!`, every particle, boundary particles included so that both sides of a wall pair carry a reconstruction; up to about 20 % of a step in 3-D, where the ghost band is half the cloud), then flux pass (interior particles; on a domain with [moving pieces](@ref "Moving Boundaries") the moving-grid path runs with grid velocity zero, the pieces' ghosts are placed at every stage time and the cloud is swept after the step), giving $K_{E,k}$ and, on a moving grid, the grid velocities $K_{X,k}$.
