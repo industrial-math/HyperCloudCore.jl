@@ -143,6 +143,9 @@ tags.
   velocity without what it had into that wall; the correction itself moves the body for the step only (a corner that
   turns into the clearance pushes the centre away, a body that starts inside it is moved out in its first step).
   Clearance tests the body's end pose against each prescribed piece's end pose and each other free body's start pose.
+  In a cuboid chamber with faces aligned with the locked and free translation subspaces, a nearby side face
+  orthogonal to the free axes is omitted. See the moving-boundaries guide for the tolerance and scope. Rotation is
+  never limited by the clearance.
 - **Load.** The equation provides it (`stress_moments`, `wall_traction`); `fit_degree` (0 or 1) is the degree of
   the fit of the moments at the surface points. With an equation without them the body moves under gravity and
   contact alone.
@@ -792,7 +795,16 @@ end
 # A nearest point beyond which the region continues is such a seam: for that surface point the distance is taken from
 # the real walls instead, the facets of the zero set of `rest` near the body (`_clearance_walls`, only those with the
 # outside beyond them): the plane distance to the facet with the nearest centroid.
+#
 function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, R, V, W, dt::T) where {D, T}
+    if b.clearance > zero(T) && rest !== nothing && dt > zero(T) && any(b.translate) && !all(b.translate)
+        guided = _keep_clearance_box(b, surf, rest, Xc, R, V, W, dt)
+        guided === nothing || return guided
+    end
+    return _keep_clearance_nearest(b, surf, rest, Xc, R, V, W, dt)
+end
+
+function _keep_clearance_nearest(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, R, V, W, dt::T) where {D, T}
     (b.clearance > zero(T) && rest !== nothing && dt > zero(T)) || return V, V
     Vk    = V
     h     = surf.spacing
@@ -825,6 +837,64 @@ function _keep_clearance(b::RigidBody{D, T}, surf::BodySurface{D, T}, rest, Xc, 
         into > zero(T) && (Vk -= (into / nfree_sq) * nfree)
     end
     return V, Vk
+end
+
+# Express the trial centre and the world axes in the chamber's coordinates.
+_clearance_box(rest, x, Q) = nothing
+_clearance_box(box::Cuboid, x, Q) = (box, x, Q)
+_clearance_box(r::Tagged, x, Q) = _clearance_box(r.shape, x, Q)
+_clearance_box(r::Translated, x, Q) = _clearance_box(r.shape, x - r.offset, Q)
+_clearance_box(r::Rotated, x, Q) = _clearance_box(r.shape, _local(r, x), r.R' * Q)
+_clearance_box(r::Posed, x, Q) = _clearance_box(r.shape, world_to_body(r.motion, x), r.motion.R' * Q)
+
+function _keep_clearance_box(b::RigidBody{D, T}, surf, rest, Xc, R, V, W, dt) where {D, T}
+    local_box = _clearance_box(rest, Xc + dt * V, one(R))
+    local_box === nothing && return nothing
+    box, Xe, Q = local_box
+    # Ignore orthogonal walls. With independent chamber faces we can omit them
+    # even where every sample's nearest face is a side, or a corner is outside.
+    # Eight epsilons in the unit normal allow round-off from pose transforms.
+    tol = 8 * eps(T)
+    translate = SVector(b.translate)
+    free = abs.(Q) * translate
+    locked = abs.(Q) * .!translate
+    sides = .!box.open .& (free .<= tol)
+    # Inclined faces that couple locked and free translation use the nearest-wall rule.
+    ends = .!box.open .& .!sides
+    any(ends .& (locked .> tol)) && return nothing
+
+    Re = Q * (_rotation(dt * W, Val(D)) * R)
+    hi = Space{D, T}(ntuple(_ -> T(-Inf), Val(D)))
+    lo = -hi
+    # Measure the sampled span from the trial centre so a distant origin
+    # cannot round away a clearance deficit. End faces act as planes.
+    for y in surf.points
+        x = Re * (y - b.com)
+        lo = min.(lo, x)
+        hi = max.(hi, x)
+    end
+    c = b.clearance
+    # Each retained face gives a bound on the displacement from the trial
+    # position. If the interval is empty, centre the samples between its faces.
+    span = hi .- lo
+    extent = box.maxs .- box.mins
+    deficit = span .- extent .+ 2c
+    infeasible = ends .& (deficit .> zero(T))
+    lower = (box.mins .- Xe) .- lo .+ c
+    upper = (box.maxs .- Xe) .- hi .- c
+    nearby_side = any(sides .& ((lower .> zero(T)) .| (upper .< zero(T))))
+    (nearby_side || any(infeasible)) || return nothing
+
+    scale = max.(span, extent, c)
+    if any(infeasible .& (deficit .> tol .* scale))
+        @warn "Rigid body cannot fit at the requested clearance between opposing chamber faces" clearance=c maxlog=1
+    end
+    shift = ifelse.(ends, ifelse.(infeasible, lower / 2 + upper / 2, min.(max.(zero(T), lower), upper)), zero(T))
+    v = Q * V
+    into_low = (lower .> zero(T)) .& (v .< zero(T))
+    into_high = (upper .< zero(T)) .& (v .> zero(T))
+    cancel = ends .& (infeasible .| into_low .| into_high)
+    return V + translate .* (Q' * (shift / dt)), V - translate .* (Q' * ifelse.(cancel, v, zero(T)))
 end
 
 # The real walls near the body for `_keep_clearance`: the facets of the zero set of `rest` within the clearance (twice,
@@ -906,6 +976,12 @@ function _host_stress_moments(eq, pg::ParticleGrid{D, M, T}, launch!) where {D, 
     launch!(parent(buf))
     return Array(view(parent(buf), 1:N))
 end
+# Moments that are on the host already, in place of a `launch!` (a state split over devices: the sums of the parts' partials,
+# BlockDevices.jl); `values` is `nothing` for an equation without stress moments
+struct _HostMoments{V}
+    values::V
+end
+_host_stress_moments(eq, pg::ParticleGrid, moments::_HostMoments) = moments.values
 
 """
     advance_bodies!(eq, pg, t, dt, launch!)

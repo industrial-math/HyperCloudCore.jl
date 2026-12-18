@@ -22,8 +22,8 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_
 #    the density λ that returns what the particle sends through this pair. For a numerical flux that is linear in the
 #    states the mass flux of the pair is a + λ b with
 #        a = mass[c ⋅ F*(U_i, 0)]   (what the particle sends),      b = mass[c ⋅ F*(0, E)]   (what the wall sends),
-#    (the states sorted per axis as the pass sorts them), so λ = −a / b; a pair with a ≤ 0 or b ≥ 0 cannot be closed
-#    (the weights of a one-sided stencil can point that way) and keeps U_i on both sides. Both numbers are sums over the
+#    (the states sorted per axis as the pass sorts them), so λ = −a / b. A pair with a ≤ 0, b ≥ 0, or non-finite λ
+#    stays open and keeps U_i on both sides. Both numbers are sums over the
 #    axes of the "half mass fluxes" mass[F*_d(U, 0)] and mass[F*_d(0, U)] of the two states, which the faces evaluate
 #    with the run's own flux once per layer particle and pass (`_wall_halves`), so the pass of the wall pairs
 #    (`_wall_pair_body!`) gets λ of a pair from 2 D numbers per conserved quantity and side. The ghost's state enters the
@@ -463,8 +463,11 @@ end
             a += c[d] * hp[o + 2d];     b += c[d] * he[o + 2d - 1]
         end
     end
-    closed = a > zero(T) && b < zero(T)
-    return (closed ? -a / b : zero(T), closed ? zero(T) : one(T), closed ? a : zero(T))
+    if a > zero(T) && b < zero(T)
+        λ = -a / b
+        isfinite(λ) && return (λ, zero(T), a)
+    end
+    return (zero(T), one(T), zero(T))
 end
 # The same for one pair on the host, from the states (tests and checks of a physics package): the ghost side of the pair
 # of a particle in the state `Ui` (standard form) with a ghost of the wall `face`, the densities and what the particle
@@ -655,12 +658,23 @@ function _check_wall_scheme(interp)
 end
 # A grid whose conditions close their wall pairs with a scheme whose flux has no wall faces: the walls are the ordinary
 # ghost walls (warned once; checked when the scheme's geometry changes)
+function _has_closing_walls(pg)
+    geom = pg.geometry
+    return hasproperty(geom, :bc_map) && any(closes_wall_pairs, values(geom.bc_map))
+end
+
 _warn_unwrapped_walls(::WallFaces, pg) = nothing
 function _warn_unwrapped_walls(::Any, pg)
-    geom = pg.geometry
-    (hasproperty(geom, :bc_map) && any(closes_wall_pairs, values(geom.bc_map))) &&
+    _has_closing_walls(pg) &&
         @warn "The grid has boundary conditions that close their wall pairs, but the scheme's flux has no wall faces: the " *
               "walls are not conservative. Wrap the flux with `wall_faces(flux, eq, pg)`." maxlog = 1
+    return nothing
+end
+
+function _warn_discarded_wall_faces(scheme, flux, pg)
+    if flux isa WallFaces || (pg isa ParticleGrid && _has_closing_walls(pg))
+        @warn "The $scheme scheme uses ordinary ghost walls. Conservative wall closure requires MUSCL with a wall-face flux." maxlog = 1 _id = Symbol(:discarded_wall_faces_, scheme)
+    end
     return nothing
 end
 

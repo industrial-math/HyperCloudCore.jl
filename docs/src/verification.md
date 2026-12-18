@@ -395,6 +395,13 @@ discrete-velocity gas (a fixed temperature, the temperature of the gas, two spec
 the single stepper with maximum absolute error below `100 * eps(T) * maximum(abs, state)` after 10 to 20 steps,
 where the maximum is over all components of the whole state's reference solution. Repeating the same partition gives
 the same bits in these tests.
+With moving pieces on two and four host parts (`test/bugs_devices_moving.jl`), the prescribed pistons without
+sources and the bar rotating in a 2-D cavity give the states, positions and volumes of the single block stepper
+bit for bit through particle removals and insertions. A prescribed piston with MOOD, cross-block admissibility and
+implicit mean relaxation gives identical positions and volumes, with states agreeing to within 1e-12 on two host
+parts. With a free piston and a ball falling off the cavity's symmetry line the states agree to 1e-12 and the
+positions and the body's centre to 1e-13. A free piston with MOOD, cross-block admissibility and mean relaxation
+flags the same particles.
 
 Checked against the standard pipeline: the number of launches
 of a step does not depend on the number of blocks, every chunking of the passes with scratch gives the standard run

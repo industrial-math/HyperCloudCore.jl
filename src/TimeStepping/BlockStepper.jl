@@ -701,12 +701,16 @@ end
 function _with_block_vectors(f, bs::BlockState, pg::ParticleGrid)
     lazy = _LazyStates(() -> _block_vectors(bs))
     out  = f(lazy)
+    _finish_block_vectors!(bs, pg, lazy)
+    return out
+end
+function _finish_block_vectors!(bs::BlockState, pg::ParticleGrid, lazy::_LazyStates)
     if lazy.vecs !== nothing
         _set_block_vectors!(bs, lazy.vecs, pg.meta.N)
     else
         bs.N[] == pg.meta.N || error("internal: the particle set changed without the block states being remapped")
     end
-    return out
+    return nothing
 end
 
 """

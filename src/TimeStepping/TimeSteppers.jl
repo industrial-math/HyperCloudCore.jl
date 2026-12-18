@@ -509,18 +509,25 @@ function _sync_boundaries!(pg::ParticleGrid{D, M, T}, t::T, max_order::Int; stat
     pg.mover isa NoGridMover ||
         throw(ArgumentError("moving pieces need a static interior cloud (NoGridMover), got $(nameof(typeof(pg.mover))): " *
                             "the volume estimators integrate the region at t = 0"))
-    tol = 8 * eps(T) * max(one(T), abs(t))
-    (abs(pg.meta.boundary_time - t) <= tol && abs(pg.meta.sweep_time - t) <= tol) && return nothing
-    # In sub-intervals over which no piece moves more than a quarter spacing (the sweep's clearance): one sweep over
-    # a long way lost the uncovered region farther than R from every particle (Σ V 1.9535 for 1.96 after 6 spacings)
     t0 = pg.meta.boundary_time
-    n  = _sync_substeps(pg, t0, t)
+    n = _boundary_sync_steps(pg, t)
     for k in 1:n
-        tk = k == n ? t : t0 + (t - t0) * T(k) / T(n)
-        place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, tk)
-        pg.neighbor(pg)
-        sweep_boundaries!(pg, pg.meta.sweep_time, tk, max_order; states = states)
+        _sync_boundary_interval!(pg, _boundary_sync_time(t0, t, k, n), max_order, states)
     end
+    return nothing
+end
+
+function _boundary_sync_steps(pg::ParticleGrid{D, M, T}, t::T) where {D, M, T}
+    tol = 8 * eps(T) * max(one(T), abs(t))
+    (abs(pg.meta.boundary_time - t) <= tol && abs(pg.meta.sweep_time - t) <= tol) && return 0
+    return _sync_substeps(pg, pg.meta.boundary_time, t)
+end
+_boundary_sync_time(t0::T, t::T, k, n) where {T} = k == n ? t : t0 + (t - t0) * T(k) / T(n)
+
+function _sync_boundary_interval!(pg::ParticleGrid, t, max_order, states)
+    place_ghosts!(pg, pg.core.positions, pg.meta.boundary_time, t)
+    pg.neighbor(pg)
+    sweep_boundaries!(pg, pg.meta.sweep_time, t, max_order; states)
     return nothing
 end
 
@@ -1290,11 +1297,16 @@ end
 # a copy of the state in the first stage's buffer (after `_part_begin!`: the orders at the maximum and `rho_n` the
 # state, as in the step's first stage, whose predictor then overwrites the whole buffer), and the moments are taken
 # from there. Nothing else is written: the state, the orders and the MOOD state stay as they are.
-# `moments!(out, Y)` fills `out[p]` with the stress moments of particle `p` of the state array `Y` (of a part's layout).
+# `moments!(out, Y)` fills `out[p]` with the stress moments of particle `p` of the state array `Y` (of a part's layout); a
+# state split over devices has its own `_advance_bodies_from_load!` and form of `moments!` (BlockDevices.jl).
 function _advance_free_bodies!(ex, parts, eq, time, dt, moments!::F) where {F}
     _foreach_part(pt -> copyto!(parent(_part_stage(pt, 1)), 1, _part_state(pt), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
     _parts_apply_bcs!(ex, parts, eq, 1, time)
-    pt = only(parts)                                        # (a state split over devices has no free bodies)
+    _advance_bodies_from_load!(ex, parts, eq, time, dt, moments!)
+    return nothing
+end
+function _advance_bodies_from_load!(::_NoExchange, parts, eq, time, dt, moments!::F) where {F}
+    pt = only(parts)
     advance_bodies!(eq, pt.pg, time, dt, out -> moments!(out, parent(_part_stage(pt, 1))))
     return nothing
 end

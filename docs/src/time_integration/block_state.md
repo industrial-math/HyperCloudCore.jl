@@ -227,11 +227,34 @@ add up to the whole; no hook of the physics package sees the split:
 - for a kinetic wall whose operator also has a `wall_partial_type`, no rows are gathered. Every part sums the
   contributions of its blocks for all ghosts, the host adds the sums of the parts, and each part finalizes its share of
   the ghosts. Every ghost with a donor is finalized once, so all its blocks get the same parameters on every device;
+- the stress moments of the fluid at a free body ([`block_stress_moments`](@ref)), summed on the host, where the body is
+  advanced;
 - [`host_reduction`](@ref) gives a user's per-block contribution (a snapshot's moments) summed over all blocks.
 
-The admissible split grid movers are static, prescribed and Lagrangian, including scaled Lagrangian for an equation
-with moments and a fluid-velocity finalizer. Split stepping refuses conservative wall faces, moving boundary pieces,
-free bodies and active MOOD diagnostics. The particle adaptivity and reordering events are available on the single
+[Moving boundary pieces](@ref "Moving Boundaries") and free bodies run on every part in lockstep, because every part holds
+the whole cloud. Each part places its ghosts at the stage times, searches its neighbours and sweeps its own
+cloud. The sweep decides which particles to remove or insert from the geometry, then remaps the part's blocks.
+After each sweep, including each sub-interval of a delayed start, the step compares particle and ghost counts
+and a checksum of the ordered positions, volumes, tags, boundary flags, wall distances, normals and curvatures.
+The tags and flags also identify the ghost rows. The comparison covers these fields at sweep boundaries.
+A mismatch raises an `ErrorException` with the first differing count or field.
+Each distinct body is advanced once per step from the load summed in part order. Parts may share an entire
+geometry, as with `device_grid`, or hold independent copies. A body shared by distinct geometries is rejected
+during construction. Parts must have matching shapes, motion parameters, free-body settings and stage neighbour
+search settings. Reuse the same
+deterministic callable for prescribed motion, or use callables of the same type that compare equal with `isequal`
+(for example, `translating` with identical velocities).
+
+The sweep is host work that is not divided: each part sweeps in turn, a device part on a host copy of its whole grid, and
+downloads and uploads its blocks when particles come or go. The parts' share of a step therefore grows with their number.
+The load on a body adds one download of `K N` numbers per part and step (`K` = 3, 6, 10 stress moments of the kinetic
+equations in 1-D, 2-D, 3-D). The split exchange needs a device buffer of `K N` numbers per part plus host
+receive buffers and an accumulator. The per-stepper memory estimate excludes this exchange workspace.
+
+For domains without moving pieces, the admissible split grid movers are static, prescribed and Lagrangian,
+including scaled Lagrangian for an equation with moments and a fluid-velocity finalizer. Every part must use
+the same mover type and parameters. Split stepping refuses conservative wall faces and active MOOD
+diagnostics, and a grid mover together with moving pieces, as on one device. The particle adaptivity and reordering events are available on the single
 stepper only. The block pipeline refuses the whole-state MOOD criteria `MOODsmin`, `MOODsprod`, `ShockOnly`,
 `OnComponents` and `MOODNAD(; primitive = true)`, including when wrapped in `BeforeImplicit`.
 
@@ -249,7 +272,7 @@ HyperCloudCore sums contributions in a fixed order, first in block order within 
 host. With deterministic hooks, the reduction is reproducible for a given partition.
 
 [`checkpoint_state`](@ref) stores the full block order and [`restore_checkpoint!`](@ref) can redistribute it over
-a different number of parts. In HyperCloud the automatic checkpoint filename depends on the run parameters,
+a different number of parts. The record of a free body is restored on every part. In HyperCloud the automatic checkpoint filename depends on the run parameters,
 including `:PDE_devices`.
 
 Scope of this version: host and single-device storage, and a split state over devices of one process. How the block pipeline was checked against the standard one (bit for bit or to round-off, with sources, MOOD, movers and walls, split over parts) is listed on the [Verification](@ref "Block pipeline against the standard pipeline") page.
