@@ -4,10 +4,10 @@ export PolylineShape, TriangleSurface, MeshDefectError
 # SURFACE MESHES AS SHAPES: closed polylines (2-D) and closed triangle surfaces (3-D)
 # =========================================================================
 #
-# A region bounded by a tagged surface mesh (from a CAD converter): the signed distance is the exact distance to the
-# mesh (closest point through a bounding-volume tree), its sign from the angle-weighted pseudonormal of the closest
-# feature (Bærentzen & Aanæs 2005), exact on a closed, consistently oriented mesh, which the constructors check. Every
-# element carries a tag (a CAD face, a physical group). Behind a feature edge (between patches, or sharper than the
+# A region bounded by a tagged surface mesh (from a CAD converter). The bounding-volume tree finds
+# the closest feature, whose angle-weighted pseudonormal gives the sign (Bærentzen & Aanæs 2005).
+# This assumes closed, oriented, non-intersecting boundaries. Every element carries a tag (a CAD face
+# or physical group). Behind a feature edge (between patches, or sharper than the
 # crease angle) the face the point is farthest outside of names the tag and the face normal, as for `Cuboid`. On smooth
 # patches the face normal is the interpolated corner normal (from the CAD, or angle-weighted), and the curvature comes
 # from the corner normals or from curvatures the CAD supplies: the facets alone would give first-order normals and no
@@ -19,17 +19,15 @@ export PolylineShape, TriangleSurface, MeshDefectError
 """
     MeshDefectError(kind, report)
 
-Thrown by [`TriangleSurface`](@ref) and [`PolylineShape`](@ref) when a mesh is not a closed, consistently and outward
-oriented manifold with positive tags and no degenerate elements (the sign of the distance would be wrong somewhere).
-`report` lists the defects by kind with their counts and up to five locations each.
+Thrown by [`TriangleSurface`](@ref) and [`PolylineShape`](@ref) when input validation fails.
+`report` lists defects by kind with counts and up to five locations for each count.
 """
 struct MeshDefectError <: Exception
     kind::String
     report::Vector{String}
 end
 Base.showerror(io::IO, e::MeshDefectError) =
-    print(io, "MeshDefectError: the ", e.kind, " is refused (the sign of its distance needs a closed manifold with consistent outward ",
-          "orientation):\n  ", join(e.report, "\n  "))
+    print(io, "MeshDefectError: invalid ", e.kind, "\n  ", join(e.report, "\n  "))
 
 # Defect counts with up to five locations each
 mutable struct _Defects
@@ -42,7 +40,6 @@ function _defect!(d::_Defects, what::String, locations)
     push!(d.lines, "$(length(locations)) $(what)" * (shown == "" ? "" : ": at $(shown)$(length(locations) > 5 ? ", …" : "")"))
     return d
 end
-_defect_count!(d::_Defects, what::String, n::Int, detail::String = "") = (n > 0 && push!(d.lines, "$n $what$detail"); d)
 
 # -------------------------------------------------------------------------
 # Bounding-volume tree: axis-aligned boxes, median split along the longest axis of the centroids, leaves of up to
@@ -85,14 +82,23 @@ function _BVH(plo::Vector{SVector{D, T}}, phi::Vector{SVector{D, T}}; leaf::Int 
     end
     return _BVH{D, T}(lo, hi, left, count, order)
 end
-@inline _box_dist2(b::_BVH{D, T}, node, x::SVector{D, T}) where {D, T} = sum(abs2, max.(b.lo[node] - x, x - b.hi[node], zero(T)))
+@inline _box_dist2(lo, hi, x::SVector{D, T}) where {D, T} = sum(abs2, max.(lo - x, x - hi, zero(T)))
+@inline _box_dist2(b::_BVH, node, x) = _box_dist2(b.lo[node], b.hi[node], x)
 
 # The closest point on the mesh: (d², element, point, feature, barycentric coordinates). Elements at the same distance
 # (within round-off, see `_distance_tie`) go to the lowest tag, then the lowest element index, so that a tie is
 # decided by the mesh and not by the order of the tree. `closest(element, x) -> (p, feature, bary)`.
 @inline function _closest_query(m, x::SVector{D, T}, closest::F) where {D, T, F}
+    result, best, retry = _closest_candidates(m, x, closest, T(Inf))
+    return retry ? first(_closest_candidates(m, x, closest, best)) : result
+end
+
+@inline function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T) where {D, T, F}
+    locked = isfinite(exact_min)
+    best = exact_min
+    retry = false
     b = m.bvh
-    best, be, bp, bfeat = T(Inf), Int32(0), x, 0
+    chosen, be, bp, bfeat = T(Inf), Int32(0), x, 0
     bbary = zero(SVector{D, T})
     scale = maximum(abs, x)
     stack = MVector{96, Int32}(undef)
@@ -108,13 +114,15 @@ end
                 e = b.order[k]
                 p, feat, bary = closest(m, e, x)
                 d2 = sum(abs2, x - p)
-                better = d2 < best
-                if !better && be != 0 && _sq_tie(d2, best, scale)
-                    better = m.tags[e] < m.tags[be] || (m.tags[e] == m.tags[be] && e < be)
-                    better && (d2 = min(d2, best))
+                if !locked && d2 < best
+                    # If the tie interval moves past the chosen face but still includes the
+                    # old minimum, there may be an earlier candidate to reconsider.
+                    retry |= _sq_tie(best, d2, scale) && !_sq_tie(chosen, d2, scale)
+                    best = d2
                 end
-                if better
-                    best, be, bp, bfeat, bbary = d2, e, p, feat, bary
+                _sq_tie(d2, best, scale) || continue
+                if be == 0 || !_sq_tie(chosen, best, scale) || (m.tags[e], e) < (m.tags[be], be)
+                    chosen, be, bp, bfeat, bbary = d2, e, p, feat, bary
                 end
             end
         else
@@ -128,11 +136,19 @@ end
             end
         end
     end
-    return best, be, bp, bfeat, bbary
+    return (chosen, be, bp, bfeat, bbary), best, retry
 end
-# Squared distances that tie as distances (`_distance_tie`: 8 eps times the larger of the distance and the coordinates)
-@inline _sq_tie(a::T, b::T, scale::T) where {T} = abs(a - b) <= 16 * eps(T) * sqrt(max(a, b)) * max(sqrt(max(a, b)), scale)
-@inline _tie_bound(best::T, scale::T) where {T} = isfinite(best) ? best + 16 * eps(T) * sqrt(best) * max(sqrt(best), scale) : best
+
+@inline function _sq_tie(a::T, b::T, scale::T) where {T}
+    a == b && return true
+    (a > 0 && b > 0 && isfinite(a) && isfinite(b)) || return false
+    return _distance_tie(sqrt(a), sqrt(b), scale)
+end
+@inline function _tie_bound(best::T, scale::T) where {T}
+    (iszero(best) || !isfinite(best)) && return best
+    d = sqrt(best)
+    return (d + 16eps(T) * max(d, scale))^2
+end
 
 # -------------------------------------------------------------------------
 # Closest point on a triangle (Ericson, Real-Time Collision Detection, 5.1.5) with the feature it lies on:
@@ -274,6 +290,11 @@ function _mesh_components(adjacent, n)
     return components
 end
 
+function _check_mesh_moments(::Type{T}, measure, center, second, name) where {T}
+    isfinite(T(measure)) && T(measure) > 0 && all(x -> isfinite(T(x)), center) && all(x -> isfinite(T(x)), second) && return
+    throw(MeshDefectError(name, ["enclosed measure or moments are outside the representable range"]))
+end
+
 @inline function _root!(parent, i)
     while parent[i] != i
         parent[i] = parent[parent[i]]
@@ -338,19 +359,22 @@ as a `3 × nt` integer matrix or a vector of index triples (counter-clockwise se
 `(b - a) × (c - a)` points out of the solid), `tags` one positive integer per triangle (the CAD face or patch; default
 all `1`). Float32 or Float64, from the element type of `vertices` (or `TriangleSurface{T}(…)`).
 
-The mesh is checked when it is built: every edge must belong to exactly two triangles, used once in each direction
-(consistent orientation), the enclosed volume must be positive (outward orientation), no triangle may be degenerate
-(repeated or out-of-range vertices, zero area) and all tags positive. A mesh that fails is refused with a
-[`MeshDefectError`](@ref) that counts the defects and lists up to five locations of each. (A sign for meshes with holes
-or self-intersections, the generalized winding number, is not implemented.)
+Each edge must have two incident triangles, one in each direction, and each used vertex must have a connected
+link. Disconnected solids point outward and cavity shells point into the cavity. Vertex coordinates and optional
+CAD data must be finite, tags positive, CAD normals nonzero and CAD curvature matrices symmetric. Duplicate and
+poorly conditioned triangles are rejected. The length of the edge cross product must exceed
+`sqrt(32eps(T))` times the squared length of the longest edge. [`MeshDefectError`](@ref) reports defects.
+Supply boundaries without self-intersections or component contact. The constructor checks connectivity and
+nesting orientation and assumes the surfaces do not intersect.
 
-- **Distance.** The exact distance to the mesh through a bounding-volume tree (deterministic), signed by the
-  angle-weighted pseudonormal of the closest feature (face, edge or vertex): exact on a checked mesh.
+- **Distance.** Closest-point distance to the mesh up to floating-point rounding, with sign from the
+  angle-weighted pseudonormal of the closest feature. Distances within round-off of zero can be sensitive to
+  the query coordinates.
 - **Normals.** [`boundary_normal`](@ref) is the gradient of the distance (towards the closest point; the facet normal in
   front of a face). [`boundary_face_normal`](@ref), the normal a ghost is reflected in, is on a smooth patch the
-  interpolated corner normal (`smooth_normals = true`): the corner normals are `normals` (one per vertex, from the CAD,
-  used for the triangles whose facet normal is within the crease angle of it), else the angle-weighted average of the
-  facet normals around the vertex within the patch. With `smooth_normals = false` it is the facet normal.
+  interpolated corner normal (`smooth_normals = true`). The angle-weighted corner normal is shared by the connected
+  fan at each vertex across smooth edges. A supplied CAD normal replaces it if it is within the crease angle of
+  every facet in the fan. With `smooth_normals = false` the face normal is the selected facet normal.
 - **Feature edges** are the edges between triangles of different tags or whose normals differ by more than
   `crease_angle` degrees. Behind a feature edge or vertex (and on the plane bisecting it) the triangle the point is
   farthest outside of among those meeting there (the largest `(x - p) ⋅ n` with `p` the closest point) names the tag
@@ -363,8 +387,8 @@ or self-intersections, the generalized winding number, is not implemented.)
   slip wall without the curvature term is wrong at first order however fine the facets).
 - **Volume, centroid, inertia** are exact for the polyhedron: [`shape_volume`](@ref) and [`free_body`](@ref) use them.
 
-The input arrays are kept (fields `vertices`, `triangles`, `tags`, `normals`, `curvatures`, `crease_angle`,
-`smooth_normals`), so that a configuration can identify the shape by its content.
+Converted input is available in the fields `vertices`, `triangles`, `tags`, `normals`, `curvatures`,
+`crease_angle` and `smooth_normals`. Treat the arrays as read-only after construction.
 """
 struct TriangleSurface{T} <: AbstractShape{3, T}
     vertices::Vector{SVector{3, T}}
@@ -479,7 +503,7 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
     end
     isempty(defects.lines) || throw(MeshDefectError("triangle surface", defects.lines))
     # (volume, centroid and second moments about the centre of the box: exact for the polyhedron)
-    x0 = (reduce((a, b) -> min.(a, b), V) + reduce((a, b) -> max.(a, b), V)) / 2
+    x0 = reduce((a, b) -> min.(a, b), V) / 2 + reduce((a, b) -> max.(a, b), V) / 2
     vol, first_m, second = 0.0, zeros(3), zeros(3, 3)
     for (i, j, k) in F
         a, b, c = _mesh_delta(V[i], x0), _mesh_delta(V[j], x0), _mesh_delta(V[k], x0)
@@ -491,6 +515,7 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
     end
     cm = first_m / vol
     S  = second - vol * cm * cm'
+    _check_mesh_moments(T, vol, cm, S, "triangle surface")
 
     # --- normals, pseudonormals, adjacency, feature edges
     fn = [_unit(cross(V[j] - V[i], V[k] - V[i])) for (i, j, k) in F]
@@ -516,23 +541,9 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
         vlist[fill_at[v]] = f
         fill_at[v] += 1
     end
-    # corner normals: within the triangle's patch (same tag, within the crease angle of its facet normal)
-    cn = map(1:nf) do f
-        ntuple(Val(3)) do c
-            v = F[f][c]
-            if Nc !== nothing && dot(Nc[v], fn[f]) >= cosc
-                return Nc[v]
-            end
-            s = zero(SVector{3, T})
-            for k in vstart[v]:(vstart[v + 1] - 1)
-                g = vlist[k]
-                (tg[g] == tg[f] && dot(fn[g], fn[f]) >= cosc) || continue
-                cg = F[g][1] == v ? 1 : F[g][2] == v ? 2 : 3
-                s += corner_angle(g, cg) * fn[g]
-            end
-            sum(abs2, s) > zero(T) ? _unit(s) : fn[f]
-        end
-    end
+    # Corner normals are shared by all triangles connected through the smooth edges at a vertex.
+    # A CAD normal is used for the entire fan only when it agrees with every facet in it.
+    cn = _triangle_fan_normals(F, fn, eadj, esharp, Nc, cosc, corner_angle)
     # shape operator per triangle fitted to the corner normals: dn = S dx along the three edges (least squares in a
     # tangent basis; Rusinkiewicz 2004)
     fc = map(1:nf) do f
@@ -549,9 +560,46 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
         s = A \ r
         SMatrix{3, 3, T, 9}(s[1] * (u * u') + s[2] * (u * w' + w * u') + s[3] * (w * w'))
     end
+    all(H -> all(isfinite, H), fc) ||
+        throw(MeshDefectError("triangle surface", ["fitted curvature is outside the representable range"]))
     bvh = _BVH([min.(V[i], V[j], V[k]) for (i, j, k) in F], [max.(V[i], V[j], V[k]) for (i, j, k) in F])
     return TriangleSurface{T}(V, F, tg, Nc, Hc, Float64(crease_angle), smooth_normals, fn, vps, eadj, esharp, vsharp,
                               vstart, vlist, cn, fc, bvh, T(vol), x0 + SVector{3, T}(cm), SMatrix{3, 3, T, 9}(S))
+end
+
+function _triangle_fan_normals(F, fn::Vector{SVector{3, T}}, eadj, esharp, Nc, cosc, corner_angle) where {T}
+    cn = Matrix{SVector{3, T}}(undef, 3, length(F))
+    seen = falses(size(cn))
+    fan = Tuple{Int, Int}[]
+    for f in eachindex(F), c in 1:3
+        seen[c, f] && continue
+        v = F[f][c]
+        empty!(fan)
+        push!(fan, (f, c))
+        seen[c, f] = true
+        avg = zero(SVector{3, T})
+        use_cad = Nc !== nothing
+        k = 1
+        while k <= length(fan)
+            g, cg = fan[k]
+            avg += corner_angle(g, cg) * fn[g]
+            use_cad = use_cad && dot(Nc[v], fn[g]) >= cosc
+            for edge in (cg, mod1(cg - 1, 3))
+                esharp[g][edge] && continue
+                h = eadj[g][edge]
+                ch = findfirst(==(v), F[h])
+                seen[ch, h] && continue
+                seen[ch, h] = true
+                push!(fan, (h, ch))
+            end
+            k += 1
+        end
+        n = use_cad ? Nc[v] : iszero(avg) ? fn[f] : _unit(avg)
+        for (g, cg) in fan
+            cn[cg, g] = n
+        end
+    end
+    return [ntuple(c -> cn[c, f], Val(3)) for f in eachindex(F)]
 end
 
 @inline function _tri_closest(m::TriangleSurface{T}, f, x::SVector{3, T}) where {T}
@@ -560,7 +608,17 @@ end
     p, feat, bary = _closest_on_triangle(x, a, m.vertices[j], m.vertices[k])
     # in front of the face the point is x minus its distance to the plane along the facet normal (exactly x on an
     # axis-aligned face: a lattice point on a wall has distance 0, as on a `Cuboid`, and is interior)
-    feat == 0 && return x - dot(x - a, m.fnormal[f]) * m.fnormal[f], feat, bary
+    if feat == 0
+        n = m.fnormal[f]
+        dx = x - a
+        offset = dot(dx, n)
+        if abs(offset) <= 8eps(T) * maximum(abs, dx)
+            # Near the plane, keep its original coefficients through the dot product.
+            plane = cross(m.vertices[j] - a, m.vertices[k] - a)
+            offset = dot(dx, plane) / norm(plane)
+        end
+        return x - offset * n, feat, bary
+    end
     return p, feat, bary
 end
 @inline function _pseudonormal(m::TriangleSurface, f, feat)
@@ -581,40 +639,34 @@ function _surface_probe(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
     # at a feature edge or vertex the triangle that x is farthest outside of (or, inside, nearest to), lowest tag on ties
     sharp = feat >= 4 ? m.esharp[f][feat - 3] : feat >= 1 ? m.vsharp[m.triangles[f][feat]] : false
     if sharp
-        best = dot(dx, m.fnormal[f])
+        source = m.triangles[f]
+        scale = max(d, maximum(abs, x))
         if feat >= 4
             g = m.eadj[f][feat - 3]
-            v = dot(dx, m.fnormal[g])
-            if _distance_tie(v, best, max(d, maximum(abs, x))) ? m.tags[g] < m.tags[f] : v > best
-                f, best = g, v
+            v, w = dot(dx, m.fnormal[g]), dot(dx, m.fnormal[f])
+            if _distance_tie(v, w, scale) ? (m.tags[g], g) < (m.tags[f], f) : v > w
+                f = g
             end
         else
             vtx = m.triangles[f][feat]
-            for k in m.vstart[vtx]:(m.vstart[vtx + 1] - 1)
-                g = m.vlist[k]
-                v = dot(dx, m.fnormal[g])
-                if _distance_tie(v, best, max(d, maximum(abs, x))) ? (m.tags[g] < m.tags[f] || (m.tags[g] == m.tags[f] && g < f)) : v > best
-                    f, best = g, v
-                end
-            end
+            faces = @view m.vlist[m.vstart[vtx]:(m.vstart[vtx + 1] - 1)]
+            best = maximum(g -> dot(dx, m.fnormal[g]), faces)
+            f = minimum(g -> _distance_tie(dot(dx, m.fnormal[g]), best, scale) ? (m.tags[g], g) :
+                             (typemax(Int32), typemax(Int32)), faces)[2]
         end
-        # (the barycentric coordinates of the feature point in the chosen triangle)
-        bary = _bary3(m, f, p)
+        # Reindex the original feature weights when another incident triangle wins.
+        # Its vertex or edge is the same geometric feature; the opposite vertex has weight zero.
+        selected = m.triangles[f]
+        weights = bary
+        bary = SVector{3, T}(ntuple(Val(3)) do i
+            j = findfirst(==(selected[i]), source)
+            return j === nothing ? zero(T) : weights[j]
+        end)
         nf = m.fnormal[f]
     else
-        nf = m.smooth_normals ? _interp_normal(m, f, bary) : n
+        nf = m.smooth_normals ? _interp_normal(m, f, bary) : m.fnormal[f]
     end
     return s * d, n, Int(m.tags[f]), nf, f, bary
-end
-@inline function _bary3(m::TriangleSurface{T}, f, p::SVector{3, T}) where {T}
-    i, j, k = m.triangles[f]
-    a, b, c = m.vertices[i], m.vertices[j], m.vertices[k]
-    v0, v1, v2 = b - a, c - a, p - a
-    d00, d01, d11, d20, d21 = dot(v0, v0), dot(v0, v1), dot(v1, v1), dot(v2, v0), dot(v2, v1)
-    den = d00 * d11 - d01 * d01
-    v = (d11 * d20 - d01 * d21) / den
-    w = (d00 * d21 - d01 * d20) / den
-    return SVector{3, T}(1 - v - w, v, w)
 end
 @inline function _interp_normal(m::TriangleSurface{T}, f, bary) where {T}
     c = m.cnormal[f]
@@ -631,6 +683,10 @@ boundary_tag(m::TriangleSurface{T}, x::SVector{3, T}) where {T} = _surface_probe
 boundary_face_normal(m::TriangleSurface{T}, x::SVector{3, T}) where {T} = _surface_probe(m, x)[4]
 function boundary_hessian(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
     _, _, _, _, f, bary = _surface_probe(m, x)
+    return _surface_hessian(m, f, bary)
+end
+_face_hessian(m::TriangleSurface, x, p) = boundary_hessian(m, x)
+function _surface_hessian(m::TriangleSurface, f, bary)
     m.curvatures === nothing && return m.fcurv[f]
     i, j, k = m.triangles[f]
     return bary[1] * m.curvatures[i] + bary[2] * m.curvatures[j] + bary[3] * m.curvatures[k]
@@ -654,16 +710,17 @@ The region bounded by closed polylines (2-D): `vertices` as a `2 × nv` matrix o
 `2 × ns` integer matrix or a vector of index pairs `(a, b)`, oriented so that the outward normal is on the right of
 `a → b` (outer loops counter-clockwise, holes clockwise), `tags` one positive integer per segment. Float32 or Float64.
 The 2-D counterpart of [`TriangleSurface`](@ref), with the same checks (every vertex starts one segment and ends one,
-positive enclosed area, no zero-length segments, positive tags; else a [`MeshDefectError`](@ref)) and the same rules:
-exact distance signed by the pseudonormal of the closest feature; feature vertices between segments of different tags
+nesting orientation, finite coordinates, distinct nonzero-length segments, positive tags and finite CAD data) and
+the same rules. Distance is computed to floating-point precision and signed by the pseudonormal of the closest
+feature. Feature vertices separate segments of different tags
 or turning by more than `crease_angle` degrees, behind which the segment the point is farthest outside of names the tag
 and the face normal (lowest tag on ties); on smooth stretches the face normal interpolates the vertex normals
 (`normals`, one per vertex from the CAD, or the average of the two segment normals) and the curvature
 ([`boundary_hessian`](@ref), `κ t t'` with `κ > 0` where the region is convex: `1/r` on a polygonal disc) interpolates
 per-vertex curvatures (`curvatures`, one number per vertex, or the turning angle of the polyline over the mean length of
-the two segments; across a feature vertex the other end's), also with `smooth_normals = false`. The area, centroid and second moments
-are exact for the polygon. The input arrays are kept as fields (`vertices`, `segments`, `tags`, `normals`,
-`curvatures`, `crease_angle`, `smooth_normals`).
+the two segments; across a feature vertex the other end's). With `smooth_normals = false` the face normal is the
+selected segment's normal and curvature is evaluated in its tangent basis. The area, centroid and second
+moments are analytic for the polygon. Treat the stored input arrays as read-only.
 """
 struct PolylineShape{T} <: AbstractShape{2, T}
     vertices::Vector{SVector{2, T}}
@@ -731,7 +788,7 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
         _component_orientation!(defects, V, S, components)
     end
     isempty(defects.lines) || throw(MeshDefectError("polyline", defects.lines))
-    x0 = (reduce((a, b) -> min.(a, b), V) + reduce((a, b) -> max.(a, b), V)) / 2
+    x0 = reduce((a, b) -> min.(a, b), V) / 2 + reduce((a, b) -> max.(a, b), V) / 2
     area, first_m, second = 0.0, zeros(2), zeros(2, 2)
     for (i, j) in S
         a, b = _mesh_delta(V[i], x0), _mesh_delta(V[j], x0)
@@ -745,6 +802,7 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
     end
     cm = first_m / area
     S2 = second - area * cm * cm'
+    _check_mesh_moments(T, area, cm, S2, "polyline")
 
     sn = [(d = V[j] - V[i]; _unit(SVector{2, T}(d[2], -d[1]))) for (i, j) in S]
     cosc = cosd(crease_angle)
@@ -755,8 +813,10 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
     cnormal = map(1:ns) do s
         ntuple(Val(2)) do c
             v = S[s][c]
-            Nc !== nothing && dot(Nc[v], sn[s]) >= cosc && return Nc[v]
-            return vsharp[v] ? sn[s] : _unit(vps[v])
+            if vsharp[v]
+                return Nc !== nothing && dot(Nc[v], sn[s]) >= cosc ? Nc[v] : sn[s]
+            end
+            return Nc !== nothing && min(dot(Nc[v], sn[vin[v]]), dot(Nc[v], sn[vout[v]])) >= cosc ? Nc[v] : _unit(vps[v])
         end
     end
     vcurv = map(1:nv) do v
@@ -806,7 +866,7 @@ function _surface_probe(m::PolylineShape{T}, x::SVector{2, T}) where {T}
         nf = m.snormal[s]
     else
         c = m.cnormal[s]
-        nf = m.smooth_normals ? _unit(bary[1] * c[1] + bary[2] * c[2]) : n
+        nf = m.smooth_normals ? _unit(bary[1] * c[1] + bary[2] * c[2]) : m.snormal[s]
     end
     return sg * d, n, Int(m.tags[s]), nf, s, bary
 end
@@ -825,6 +885,7 @@ function boundary_hessian(m::PolylineShape{T}, x::SVector{2, T}) where {T}
     t = _tangent2(nf)
     return κ * (t * t')
 end
+_face_hessian(m::PolylineShape, x, p) = boundary_hessian(m, x)
 bounding_box(m::PolylineShape) = (m.bvh.lo[1], m.bvh.hi[1])
 shape_volume(m::PolylineShape; kwargs...) = m.volume
 _mass_moments(m::PolylineShape, samples::Int) = (m.volume, m.centroid, m.second)

@@ -384,6 +384,7 @@ end
     # (E6 measured 4.8e-3 with facet and 6.9e-4 with interpolated normals at 128 segments, over a longer run)
     @test all(isfinite, errs) && errs[2] < errs[1] / 2 && errs[4] < errs[3] / 2 && errs[4] < errs[2]
 end
+
 function _mesh_report(f)
     try
         f()
@@ -465,3 +466,78 @@ end
     @test all(label -> occursin(label, report2), ("invalid vertex indices", "degenerate", "branching", "tag below 1", "zero CAD normal"))
 end
 
+@testset "Mesh conditioning, membership and round-off ties" begin
+    hc = HyperCloudCore
+    faces = [(1, 3, 2), (1, 2, 4), (1, 4, 3), (2, 3, 4)]
+    for (T, h, intercept) in ((Float32, 1f-4, 2), (Float64, 1e-9, 5))
+        v = SVector{3, T}[(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        m = TriangleSurface([p .+ T(400) for p in v], faces)
+        @test shape_volume(m) ≈ T(1 / 6)
+        sliver = SVector{3, T}[(0, 0, 0), (1, 0, 0), (0.5, h, 0), (0.2, 0, 1)]
+        @test occursin("ill-conditioned triangle", _mesh_report(() -> TriangleSurface(sliver, faces; curvatures = fill(ones(3, 3), 4))))
+        oblique = TriangleSurface([v[1:2]; [intercept * v[3], v[4]]], faces)
+        coplanar = SVector{3, T}(0.25, intercept / 4, 0.5)
+        @test signed_distance(oblique, coplanar) == 0 && hc._inside(oblique, coplanar)
+
+        box, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+        x = SVector{3, T}(nextfloat(T(0.25)), 0.5, 0.25)
+        b = TriangleSurface{T}(box, f; tags)
+        perm = reverse(eachindex(f))
+        br = TriangleSurface{T}(box, f[perm]; tags = tags[perm])
+        @test boundary_tag(b, x) == boundary_tag(br, x) == boundary_tag(Cuboid{3, T}((0, 0, 0), (1, 1, 1)), x) == 1
+        @test norm(boundary_normal(b, x)) ≈ one(T)
+        @test boundary_probe(b, x)[1:3] == boundary_probe(br, x)[1:3]
+
+        sq = SVector{2, T}[(0, 0), (1, 0), (1, 1), (0, 1)]
+        seg = [(4, 1), (1, 2), (2, 3), (3, 4)]
+        @test shape_volume(PolylineShape([p .+ SVector{2, T}(200000, 0) for p in sq], seg)) ≈ one(T)
+        x2 = SVector{2, T}(nextfloat(T(0.25)), 0.25)
+        sqmesh = PolylineShape(sq, seg)
+        @test boundary_tag(sqmesh, x2) == 1
+    end
+    v, f = _icosphere(1)
+    m = TriangleSurface{Float32}(v, f)
+    x = SVector(-0.2501762f0, 0.15461141f0, -0.90445024f0)
+    @test norm(boundary_normal(m, x)) ≈ 1f0 atol = 2eps(Float32)
+end
+
+@testset "Mesh smooth fans and selected face curvature" begin
+    hc = HyperCloudCore
+    v, f = _icosphere(1)
+    for normals in (nothing, normalize.(v .+ Ref(SVector(0., 0.27, 0.))))
+        m = TriangleSurface(v, f; normals)
+        jumps = Float64[]
+        for i in eachindex(f), e in 1:3
+            j = m.eadj[i][e]
+            (m.esharp[i][e] || i >= j) && continue
+            mid = (v[f[i][e]] + v[f[i][mod1(e + 1, 3)]]) / 2
+            n(k) = boundary_face_normal(m, mid + 1e-8 * (sum(v[t] for t in f[k]) / 3 - mid))
+            push!(jumps, norm(n(i) - n(j)))
+        end
+        @test !isempty(jumps) && maximum(jumps) < 1e-6
+    end
+    disc, seg = _disc_poly(16)
+    flat = PolylineShape(disc, seg; smooth_normals = false)
+    x = 1.1 * disc[1]
+    @test boundary_face_normal(flat, x) in (flat.snormal[1], flat.snormal[end])
+    @test tr(boundary_hessian(flat, x)) > 0.9
+
+    v, f, tags = _cylinder_mesh(64, 5)
+    body = TriangleSurface(v, f; tags)
+    pg = ParticleGrid(GeometricDomain(body), (0.1, 0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
+    c = pg.core
+    motion = hc.GhostMotion(Val(3), Float64)
+    rim = [i for i in 1:pg.meta.N if c.is_boundary[i] && c.tags[i] == 1 && !(0 < c.positions[i][3] < 1)]
+    @test !isempty(rim) && all(rim) do i
+        w = hc._ghost_wall_point(i, c.positions, c.normals, c.wall_distances, c.wall_curvatures, motion)
+        tr(w.hessian) > 1.9
+    end
+end
+
+@testset "BVH median splits and stable leaf ordering" begin
+    # Deliberately shuffled centres, including a tie that stays in one leaf.
+    points = [SVector(x, 0.) for x in (4., 1., 3., 1., 2., 0., 7., 6.)]
+    tree = HyperCloudCore._BVH(points, points; leaf = 2)
+    @test tree.order == [6, 2, 4, 5, 3, 1, 8, 7]
+    @test all(i -> tree.left[i] <= 0 || tree.hi[tree.left[i]][1] <= tree.lo[tree.left[i] + 1][1], eachindex(tree.left))
+end
