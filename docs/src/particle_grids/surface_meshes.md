@@ -46,8 +46,8 @@ because neighbours can otherwise cross the wall.
   fan of facets at a vertex shares one angle-weighted corner normal. A supplied CAD normal takes precedence when it
   agrees with every facet in the fan within the crease angle. In HyperCloud's Euler run past a polygonal disc
   (Mach 0.34, radius 0.15, 12 620 particles, `t = 0.6`), the largest density differences from the [`Ball`](@ref)
-  run for 128 / 512 / 2048 segments were 5.7e-3 / 1.6e-3 / 3.2e-4 using segment normals and
-  9.4e-4 / 1.5e-4 / 3.1e-5 using interpolated ones.
+  run for 128 / 512 / 2048 segments were 6.58e-3 / 1.62e-3 / 3.18e-4 using segment normals and
+  9.39e-4 / 1.48e-4 / 3.19e-5 using interpolated ones.
 - **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
   (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
   When closest candidates agree on which side of the mesh the point lies, the lowest tag wins round-off ties.
@@ -65,20 +65,21 @@ because neighbours can otherwise cross the wall.
 
 ## Cost
 
-Every query runs on the host, like every shape (see [Not yet on the device](@ref)). Measured on
-one thread (closest point and sign, no allocation; Float32 the same):
+Every query runs on the host (see [Not yet on the device](@ref)). The table shows medians of three warmed runs
+on Float64 sphere meshes with Julia 1.13.5, three Julia threads and one BLAS thread. The wall band is within
+`0.1r` of the sphere, and the deep interior samples lie within `0.2r` of its centre. Sampled distance and wall
+queries allocated no memory.
 
-| Mesh | in the wall band (‖φ‖ < 0.1 r) | far inside (‖x‖ < 0.2 r, the worst case: every facet nearly equidistant) | build |
-|---|---|---|---|
-| sphere, 1 280 triangles | 0.56 µs | 14 µs | |
-| sphere, 20 480 triangles | 1.2 µs | 63 µs | 0.06 s |
-| sphere, 327 680 triangles | 3.9 µs | 300 µs | 0.9 s |
-| torus, 131 072 triangles | 1.1 µs | | |
-| polygon, 128 / 2 048 / 32 768 segments | 0.13 / 0.29 / 0.92 µs | | |
+| Triangles | Wall band | Deep interior | Centre | Mesh build | Allocated during build |
+|---:|---:|---:|---:|---:|---:|
+| 20,480 | 1.30 µs | 72.9 µs | 337 µs | 0.048 s | 49 MB |
+| 327,680 | 4.92 µs | 358 µs | 6.77 ms | 0.886 s | 747 MB |
 
 The grid classifies the lattice and makes additional distance, tag and wall-geometry queries for placement and
 reflection. Triangle surfaces can classify points in a conservative ball about the centroid without visiting the
-tree when the centroid is inside. Domain volume can be analytic for a single mesh. If the shape uses the fallback
+tree when the centroid is inside. In the 327,680-triangle case with 24 intervals per diameter, the cache
+reduced grid construction from 1.394 s to 1.006 s with identical particle and wall arrays. Domain volume can be
+analytic for a single mesh. If the shape uses the fallback
 integration, for example a box with a mesh subtracted, it evaluates signed distance at roughly two million
 sample points by default. In one measured box-minus-sphere case with 20,480 triangles, volume integration took 9.6 s.
 
