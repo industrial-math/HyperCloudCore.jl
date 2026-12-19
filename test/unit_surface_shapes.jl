@@ -665,7 +665,7 @@ end
         @test tag == boundary_tag(box, x) == 2 && nf == SVector{3, T}(1, 0, 0)
         @test n == SVector{3, T}(0, 0, 1)
         chamber = Cuboid(T.((-1, -1, -1)), T.((2, 2, 2)))
-        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) == (-nf, -d)
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) == (-nf, 5e)
         x = SVector(30e, 26e, 1 - 26e)
         @test boundary_tag(mesh, x) == boundary_tag(box, x) == 1
 
@@ -680,7 +680,7 @@ end
         x = SVector(1 + 2e, 1 + 5e)
         d, n, tag, _, nf = boundary_probe(lpoly, x)
         @test (d, n, tag, nf) == (2e, SVector{2, T}(1, 0), 3, SVector{2, T}(0, 1))
-        @test HyperCloudCore._ghost_geometry(GeometricDomain(lpoly), x) == (nf, d)
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(lpoly), x) == (nf, 5e)
 
         a = one(T) / (8e)
         lo, hi = (a, zero(T), zero(T)), (a + 1, one(T), one(T))
@@ -704,6 +704,76 @@ end
         mesh = TriangleSurface{T}([rotated.R * SVector{3, T}(p) for p in v], f; tags)
         x = rotated.R * SVector(T(0.25) + 32e, T(0.25), T(8))
         @test boundary_probe(mesh, x) == boundary_probe(rotated, x)
+    end
+end
+
+@testset "Selected mesh wall at a rim and across components" begin
+    hc = HyperCloudCore
+    v, f, tags = _l_prism()
+    for T in (Float32, Float64)
+        mesh = TriangleSurface{T}(v, f; tags)
+        polygon = PolylineShape{T}(_LPOLY, [(i, mod1(i + 1, 6)) for i in 1:6]; tags = 1:6)
+        extruded = Extruded(polygon, 3, 0, 1; cap_tags = (7, 8))
+        y = T(1.125) + eps(T)
+        normal = SVector{3, T}(0, 1, 0)
+        for shape in (mesh, extruded), z in (one(T), T(1.0625))
+            geom = GeometricDomain(shape)
+            x = SVector(T(1.125), y, z)
+            @test boundary_tag(shape, x) == 3
+            @test hc._ghost_geometry(geom, x) == (normal, y - 1)
+            inner, ghosts = typeof(x)[], typeof(x)[]
+            hc._snap_near_wall!(inner, ghosts, [x], geom, T(0.2), identity)
+            @test inner == [SVector(x[1], one(T), one(T))] && isempty(ghosts)
+            # Reflection in the side plane above the cap cannot land inside.
+            expected = z == 1 ? SVector(x[1], 2 - y, z) : zero(x)
+            @test hc._reflect_inside(geom, x, zero(x), identity) == expected
+        end
+        tagged = Extruded(Tagged(polygon, t -> t + 10), 3, 0, 1; cap_tags = (7, 8))
+        above_rim = SVector(T(1.125), y, T(1.0625))
+        @test boundary_tag(tagged, above_rim) == 13
+        @test hc._ghost_geometry(GeometricDomain(tagged), above_rim) == (normal, y - 1)
+
+        x = SVector(T(1.125), y, T(1.25))
+        @test boundary_tag(extruded, x) == 8
+        @test hc._ghost_geometry(GeometricDomain(extruded), x) == (SVector{3, T}(0, 0, 1), T(0.25))
+
+        vertices = [(0, 0), (1, 0), (1, 1), (0, 1), (3, 1.5), (3.5, 1.5), (3.5, 2.5), (3, 2.5)]
+        edges = [(1, 2), (2, 3), (3, 4), (4, 1), (5, 6), (6, 7), (7, 8), (8, 5)]
+        x2 = SVector{2, T}(1.75, 2)
+        a = Tagged(Cuboid(T.((0, 0)), T.((1, 1))), t -> (4, 2, 1, 3)[t])
+        b = Tagged(Cuboid(T.((3, 1.5)), T.((3.5, 2.5))), t -> (8, 6, 5, 7)[t])
+        shape = PolylineShape{T}(vertices, edges; tags = 1:8)
+        @test boundary_probe(shape, x2) == boundary_probe(union(a, b), x2)
+        shape = PolylineShape{T}(vertices, edges; tags = 8:-1:1)
+        @test boundary_probe(shape, x2)[1:3] == (T(1.25), SVector{2, T}(0.6, 0.8), 6)
+        perm = [5:8; 1:4]
+        shape = PolylineShape{T}(vertices, edges[perm]; tags = perm)
+        @test boundary_probe(shape, x2) == boundary_probe(union(b, a), x2)
+    end
+end
+
+@testset "Mesh face weights agree across BVH orders" begin
+    hc = HyperCloudCore
+    v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    for T in (Float32, Float64)
+        box = TriangleSurface{T}(v, f; tags)
+        visits = zeros(Int, length(f))
+        count_projection(m, i, x) = (visits[i] += 1; hc._tri_closest(m, i, x))
+        x = SVector{3, T}(0.25, 0.25, 0.25)
+        anchor = hc._closest_candidates(box, x, hc._tri_closest, sum(abs, x), nothing)[1][2]
+        hc._closest_query(box, x, count_projection)
+        @test visits[anchor] == 1
+
+        mesh = TriangleSurface{T}(_icosphere(1)...)
+        x = SVector{3, T}(-2.448524, 0.46733773, 0.6464879)
+        expected = T === Float32 ? SVector{3, T}(-0.962231, 0.15837489, 0.22142488) :
+                                   SVector{3, T}(-0.9622309554050571, 0.15837478701675264, 0.22142496538933745)
+        @test boundary_face_normal(mesh, x) == expected
+        bvh = mesh.bvh
+        for (i, l) in enumerate(bvh.left)
+            l > 0 || reverse!(view(bvh.order, -l:(-l + bvh.count[i] - 1)))
+        end
+        @test boundary_face_normal(mesh, x) == expected
     end
 end
 
@@ -741,9 +811,17 @@ end
 
         @testset "Square obstacle on a symmetric lattice ($T)" begin
             channel = Cuboid(T.((-1, -0.5)), T.((1, 0.5)))
-            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4),
-                                                           channel - PolylineShape(corners, loop; tags = tags .+ 4), h, Val(2))
-            @test analytic_grid.core.positions[match] == mesh_grid.core.positions[1:mesh_grid.meta.N]
+            obstacle = channel - PolylineShape(corners, loop; tags = tags .+ 4)
+            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4), obstacle, h, Val(2))
+            @test all(1:mesh_grid.meta.N) do j
+                p = analytic_grid.core.positions[match[j]]
+                q = mesh_grid.core.positions[j]
+                p == q && return true
+                # A tied mesh face snaps exactly onto its own plane. The
+                # analytic box can instead nudge the point inside after projection.
+                return !mesh_grid.core.is_boundary[j] && iszero(signed_distance(obstacle, q)) &&
+                       maximum(abs, p - q) <= 64eps(T) * max(one(T), maximum(abs, q))
+            end
         end
 
         @testset "Forward-facing step ($T)" begin

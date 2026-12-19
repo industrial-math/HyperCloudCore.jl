@@ -821,15 +821,37 @@ _local_face_tolerance(s::Union{UnionShape, IntersectionShape}) = any(_local_face
 _local_face_tolerance(s::Union{Tagged, Translated, Rotated, ComplementShape, Moving, Posed}) =
     _local_face_tolerance(s.shape)
 
-# Follow the probe's active piece and local frame for mesh face ties with separate projections.
-_tied_face_projections(::AbstractShape, x) = false
-@inline _tied_face_projections(s::Union{Tagged, ComplementShape}, x) = _tied_face_projections(s.shape, x)
-@inline _tied_face_projections(s::Translated, x) = _tied_face_projections(s.shape, x - s.offset)
-@inline _tied_face_projections(s::Rotated, x) = _tied_face_projections(s.shape, _local(s, x))
-@inline _tied_face_projections(s::Posed, x) = _tied_face_projections(s.shape, world_to_body(s.motion, x))
-@inline _tied_face_projections(s::Moving{D, T}, x) where {D, T} = _tied_face_projections(Posed(s, zero(T)), x)
-@inline _tied_face_projections(s::UnionShape, x) = _select_piece(_tied_face_projections, s.shapes, x, min)
-@inline _tied_face_projections(s::IntersectionShape, x) = _select_piece(_tied_face_projections, s.shapes, x, max)
+# A wall selection keeps its projection and reflection plane alongside the signed distance.
+struct _FaceGeometry{D, T}
+    distance::T
+    normal::Space{D, T}
+    tag::Int
+    face_normal::Space{D, T}
+    face_distance::T
+    displacement::Space{D, T}
+    separate::Bool
+end
+_face_geometry(::AbstractShape, x) = nothing
+@inline function _face_geometry(s::Tagged, x)
+    w = _face_geometry(s.shape, x)
+    w === nothing && return nothing
+    return _FaceGeometry(w.distance, w.normal, _retag(s.tag, w.tag), w.face_normal, w.face_distance, w.displacement, w.separate)
+end
+@inline _face_geometry(s::Translated, x) = _face_geometry(s.shape, x - s.offset)
+@inline function _face_geometry(s::ComplementShape, x)
+    w = _face_geometry(s.shape, x)
+    w === nothing && return nothing
+    return _FaceGeometry(-w.distance, -w.normal, w.tag, -w.face_normal, -w.face_distance, w.displacement, w.separate)
+end
+@inline function _rotate_face_geometry(R, w)
+    w === nothing && return nothing
+    return _FaceGeometry(w.distance, R * w.normal, w.tag, R * w.face_normal, w.face_distance, R * w.displacement, w.separate)
+end
+@inline _face_geometry(s::Rotated, x) = _rotate_face_geometry(s.R, _face_geometry(s.shape, _local(s, x)))
+@inline _face_geometry(s::Posed, x) = _rotate_face_geometry(s.motion.R, _face_geometry(s.shape, world_to_body(s.motion, x)))
+@inline _face_geometry(s::Moving{D, T}, x) where {D, T} = _face_geometry(Posed(s, zero(T)), x)
+@inline _face_geometry(s::UnionShape, x) = _select_piece(_face_geometry, s.shapes, x, min)
+@inline _face_geometry(s::IntersectionShape, x) = _select_piece(_face_geometry, s.shapes, x, max)
 
 # Query x selects the face. The point p on its reflection plane can lie beyond that face's edges.
 # Shapes with a face-specific estimate opt in here; the fallback preserves the two-argument wall hook.

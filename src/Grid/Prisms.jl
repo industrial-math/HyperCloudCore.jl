@@ -178,10 +178,12 @@ end
     i, j = _ext_axes(e)
     return Space{3, T}(ntuple(d -> d == i ? v[1] : d == j ? v[2] : w, Val(3)))
 end
-# The distance of a point outside the 2-D shape to the plane of the side face its tag names (behind a corner of the
-# cross-section the plane distance, `Cuboid`'s measure, not the distance to the corner): the side and the caps are
-# compared by it
-@inline _ext_face_distance(qs::T, n2, nf2) where {T} = qs > zero(T) ? qs * sum(n2 .* nf2) : qs
+@inline function _extrusion_side(s, y)
+    wall = _face_geometry(s, y)
+    wall === nothing || return wall.distance, wall.normal, wall.tag, wall.face_normal, wall
+    qs, n, tag, _, nf = boundary_probe(s, y)
+    return qs, n, tag, nf, nothing
+end
 @inline _ext_caps(e::Extruded{T}, z::T) where {T} = isinf(e.lo) ? (T(-Inf), T(-Inf)) : (e.lo - z, z - e.hi)
 
 function signed_distance(e::Extruded{T}, x::Space{3, T}) where {T}
@@ -193,37 +195,43 @@ function _inside(e::Extruded{T}, x::Space{3, T}) where {T}
     y, z = _ext_split(e, x)
     return _inside(e.shape, y) && z >= e.lo && z <= e.hi
 end
-function boundary_probe(e::Extruded{T}, x::Space{3, T}) where {T}
+function _extruded_probe(e::Extruded{T}, x::Space{3, T}) where {T}
     y, z = _ext_split(e, x)
-    qs, n2, t2, _, nf2 = boundary_probe(e.shape, y)
+    qs, n2, t2, nf2, side = _extrusion_side(e.shape, y)
     ql, qh = _ext_caps(e, z)
     qz = max(ql, qh)
-    tag, which = _prism_face(_ext_face_distance(qs, n2, nf2), ql, qh, t2, e.cap_tags, maximum(abs, x))
+    # Compare planes at a rim. The selected side can have a different
+    # projection from the one defining the cross-section distance.
+    side_plane = side === nothing ? qs * sum(n2 .* nf2) : side.face_distance
+    # Inside, the finite side can be farther away than the extension of its plane.
+    side_priority = qs > zero(T) ? side_plane : qs
+    tag, which = _prism_face(side_priority, ql, qh, t2, e.cap_tags, maximum(abs, x))
     ez = _ext_lift(e, zero(Space{2, T}), one(T))
     nf = which == 0 ? _ext_lift(e, nf2, zero(T)) : which == 1 ? -ez : ez
-    n  = if max(qs, qz) > zero(T)
-        _unit(_ext_lift(e, (qs > zero(T) ? qs : zero(T)) * n2, qz > zero(T) ? (ql > qh ? -qz : qz) : zero(T)))
+    dz = qz > zero(T) ? (ql > qh ? -qz : qz) : zero(T)
+    n = if max(qs, qz) > zero(T)
+        _unit(_ext_lift(e, (qs > zero(T) ? qs : zero(T)) * n2, dz))
     else
         which == 0 ? _ext_lift(e, n2, zero(T)) : nf
     end
-    return (_prism_distance(qs, qz), n, tag, nothing, nf)
+    distance = _prism_distance(qs, qz)
+    probe = (distance, n, tag, nothing, nf)
+    separate = which == 0 && side !== nothing && side.separate
+    displ = separate ? _ext_lift(e, side.displacement, dz) : distance * n
+    plane = which == 0 ? side_plane : which == 1 ? ql : qh
+    return probe, which, _FaceGeometry(distance, n, tag, nf, plane, displ, separate)
 end
+boundary_probe(e::Extruded{T}, x::Space{3, T}) where {T} = _extruded_probe(e, x)[1]
 boundary_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[2]
 boundary_tag(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[3]
 boundary_face_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[5]
-@inline function _tied_face_projections(e::Extruded, x)
-    y, _ = _ext_split(e, x)
-    return _tied_face_projections(e.shape, y) && iszero(boundary_face_normal(e, x)[e.axis])
-end
+@inline _face_geometry(e::Extruded, x) = _extruded_probe(e, x)[3]
 boundary_hessian(e::Extruded{T}, x::Space{3, T}) where {T} = _extruded_hessian(e, x, x, (s, _, p) -> boundary_hessian(s, p))
 _face_hessian(e::Extruded, x, p) = _extruded_hessian(e, x, p, _ghost_hessian)
 
 function _extruded_hessian(e::Extruded{T}, x, p, hessian) where {T}
-    y, z = _ext_split(e, x)
-    ql, qh = _ext_caps(e, z)
-    qs, n2, t2, _, nf2 = boundary_probe(e.shape, y)
-    _, which = _prism_face(_ext_face_distance(qs, n2, nf2), ql, qh, t2, e.cap_tags, maximum(abs, x))
-    which == 0 || return zero(SMatrix{3, 3, T, 9})
+    _extruded_probe(e, x)[2] == 0 || return zero(SMatrix{3, 3, T, 9})
+    y, _ = _ext_split(e, x)
     H2 = hessian(e.shape, y, _ext_split(e, p)[1])
     i, j = _ext_axes(e)
     return SMatrix{3, 3, T, 9}(ntuple(Val(9)) do k
