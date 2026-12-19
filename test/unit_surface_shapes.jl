@@ -646,6 +646,331 @@ end
     end
 end
 
+@testset "Mesh face priority and closest displacement" begin
+    for T in (Float32, Float64)
+        e = eps(T)
+        lo, hi = T.((0, 0, 0)), T.((1, 1, 1))
+        v, f, tags = _box_mesh(lo, hi)
+        mesh, box = TriangleSurface{T}(v, f; tags), Cuboid(lo, hi)
+        for x in (SVector(one(T), 1 - 12e, 1 + 11e),
+                  SVector(1 - 12e, 1 - 11e, 1 - 2e),
+                  SVector(1 - 12e, T(0.5), 1 - 2e),
+                  SVector{3, T}(1.01, 0.25, 0.2501),
+                  SVector(-T(0.125) + 8e, -T(0.125) + 7e, T(0.5)))
+            @test boundary_probe(mesh, x) == boundary_probe(box, x)
+        end
+        x = SVector(1 - 5e, T(0.6), 1 - 2e)
+        d, n, tag, _, nf = boundary_probe(mesh, x)
+        @test d == signed_distance(box, x)
+        @test tag == boundary_tag(box, x) == 2 && nf == SVector{3, T}(1, 0, 0)
+        @test n == SVector{3, T}(0, 0, 1)
+        chamber = Cuboid(T.((-1, -1, -1)), T.((2, 2, 2)))
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) == (-nf, 5e)
+        x = SVector(30e, 26e, 1 - 26e)
+        @test boundary_tag(mesh, x) == boundary_tag(box, x) == 1
+
+        lo2, hi2 = T.((0, 0)), T.((1, 1))
+        square = PolylineShape(SVector{2, T}[(0, 0), (1, 0), (1, 1), (0, 1)],
+                               [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [3, 2, 4, 1])
+        box2 = Cuboid(lo2, hi2)
+        for x in (SVector(1 - e, 1 + 2e), SVector(T(0.25) + 3e, T(0.25)))
+            @test boundary_probe(square, x) == boundary_probe(box2, x)
+        end
+        lpoly = PolylineShape(SVector{2, T}.(_LPOLY), [(i, mod1(i + 1, 6)) for i in 1:6]; tags = 1:6)
+        x = SVector(1 + 2e, 1 + 5e)
+        d, n, tag, _, nf = boundary_probe(lpoly, x)
+        @test (d, n, tag, nf) == (2e, SVector{2, T}(1, 0), 3, SVector{2, T}(0, 1))
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(lpoly), x) == (nf, 5e)
+
+        a = one(T) / (8e)
+        lo, hi = (a, zero(T), zero(T)), (a + 1, one(T), one(T))
+        v, f, tags = _box_mesh(lo, hi)
+        x = SVector(a + T(1.125), T(0.25), T(0.75))
+        for perm in (eachindex(f), reverse(eachindex(f)))
+            mesh = TriangleSurface{T}(v, f[perm]; tags = tags[perm])
+            @test boundary_probe(mesh, x) == boundary_probe(Cuboid(lo, hi), x)
+            @test HyperCloudCore._ghost_geometry(GeometricDomain(mesh), x) == (SVector{3, T}(1, 0, 0), T(0.125))
+        end
+
+        lo, hi = T.((0, 0, -16)), T.((1, 1, 16))
+        v, f, tags = _box_mesh(lo, hi)
+        box = Cuboid(lo, hi)
+        mesh = TriangleSurface{T}(v, f; tags)
+        for x in (SVector(-e / 4, 1 + 20e, 16 - 16e),
+                  SVector(-17e, 1 + 32e, prevfloat(T(16))))
+            @test boundary_probe(mesh, x) == boundary_probe(box, x)
+        end
+        rotated = Rotated(box, (0, 1, 0), T(π / 4))
+        mesh = TriangleSurface{T}([rotated.R * SVector{3, T}(p) for p in v], f; tags)
+        x = rotated.R * SVector(T(0.25) + 32e, T(0.25), T(8))
+        @test boundary_probe(mesh, x) == boundary_probe(rotated, x)
+    end
+end
+
+@testset "Selected mesh wall at a rim and across components" begin
+    hc = HyperCloudCore
+    v, f, tags = _l_prism()
+    for T in (Float32, Float64)
+        mesh = TriangleSurface{T}(v, f; tags)
+        polygon = PolylineShape{T}(_LPOLY, [(i, mod1(i + 1, 6)) for i in 1:6]; tags = 1:6)
+        extruded = Extruded(polygon, 3, 0, 1; cap_tags = (7, 8))
+        y = T(1.125) + eps(T)
+        normal = SVector{3, T}(0, 1, 0)
+        for shape in (mesh, extruded), z in (one(T), T(1.0625))
+            geom = GeometricDomain(shape)
+            x = SVector(T(1.125), y, z)
+            @test boundary_tag(shape, x) == 3
+            @test hc._ghost_geometry(geom, x) == (normal, y - 1)
+            inner, ghosts = typeof(x)[], typeof(x)[]
+            hc._snap_near_wall!(inner, ghosts, [x], geom, T(0.2), identity)
+            @test inner == [SVector(x[1], one(T), one(T))] && isempty(ghosts)
+            # Reflection in the side plane above the cap cannot land inside.
+            expected = z == 1 ? SVector(x[1], 2 - y, z) : zero(x)
+            @test hc._reflect_inside(geom, x, zero(x), identity) == expected
+        end
+        tagged = Extruded(Tagged(polygon, t -> t + 10), 3, 0, 1; cap_tags = (7, 8))
+        above_rim = SVector(T(1.125), y, T(1.0625))
+        @test boundary_tag(tagged, above_rim) == 13
+        @test hc._ghost_geometry(GeometricDomain(tagged), above_rim) == (normal, y - 1)
+
+        x = SVector(T(1.125), y, T(1.25))
+        @test boundary_tag(extruded, x) == 8
+        @test hc._ghost_geometry(GeometricDomain(extruded), x) == (SVector{3, T}(0, 0, 1), T(0.25))
+
+        vertices = [(0, 0), (1, 0), (1, 1), (0, 1), (3, 1.5), (3.5, 1.5), (3.5, 2.5), (3, 2.5)]
+        edges = [(1, 2), (2, 3), (3, 4), (4, 1), (5, 6), (6, 7), (7, 8), (8, 5)]
+        x2 = SVector{2, T}(1.75, 2)
+        a = Tagged(Cuboid(T.((0, 0)), T.((1, 1))), t -> (4, 2, 1, 3)[t])
+        b = Tagged(Cuboid(T.((3, 1.5)), T.((3.5, 2.5))), t -> (8, 6, 5, 7)[t])
+        shape = PolylineShape{T}(vertices, edges; tags = 1:8)
+        @test boundary_probe(shape, x2) == boundary_probe(union(a, b), x2)
+        shape = PolylineShape{T}(vertices, edges; tags = 8:-1:1)
+        @test boundary_probe(shape, x2)[1:3] == (T(1.25), SVector{2, T}(0.6, 0.8), 6)
+        perm = [5:8; 1:4]
+        shape = PolylineShape{T}(vertices, edges[perm]; tags = perm)
+        @test boundary_probe(shape, x2) == boundary_probe(union(b, a), x2)
+    end
+end
+
+@testset "Hidden cutter wall and exact rim projections" begin
+    hc = HyperCloudCore
+    v, f, tags = _l_prism()
+    square, faces, cube_tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    edges = [(1, 2), (2, 3), (3, 4), (4, 1)]
+    for T in (Float32, Float64)
+        e = eps(T)
+        a = Cuboid(T.((-1, -1)), T.((2, 2)))
+        b = Cuboid(T.((0, 0)), (1 + e, one(T)))
+        c = Cuboid(T.((-2, -2)), T.((3, 0.9375)))
+        poly = PolylineShape{T}([(0, 0), (1 + e, 0), (1 + e, 1), (0, 1)], edges; tags = [3, 2, 4, 1])
+        h = T(0.375)
+        x = SVector{2, T}(0.875, 0.875)
+        for cutter in (b, poly)
+            geom = GeometricDomain(setdiff(a, Tagged(cutter, t -> 4 + t), Tagged(c, t -> 8 + t)))
+            grid = ParticleGrid(geom, (h, h), ExponentialWeightFunction(one(T), T(2.5) * h), 1)
+            nearby = findall(p -> norm(p - x) < T(0.24), grid.core.positions[1:grid.meta.N])
+            @test length(nearby) == 1 && !grid.core.is_boundary[only(nearby)]
+        end
+
+        x = SVector{3, T}(1.125, 1.125, 1.0625)
+        function rim_geometry(p)
+            geom = GeometricDomain(TriangleSurface{T}(v, f[p]; tags = tags[p]))
+            return (boundary_tag(geom.shape, x), hc._ghost_geometry(geom, x),
+                    hc._reflect_inside(geom, x, zero(x), identity))
+        end
+        rim = rim_geometry(eachindex(f))
+        @test isequal(rim, rim_geometry(reverse(eachindex(f))))
+        @test rim == (3, (SVector{3, T}(0, 1, 0), T(0.125)), zero(x))
+
+        chamber = Cuboid(T.((-1, -1, -1)), T.((2, 2, 2)))
+        cube = Cuboid(T.((0, 0, 0)), T.((1, 1, 1)))
+        mesh = TriangleSurface{T}(square, faces; tags = cube_tags)
+        poly = PolylineShape{T}([(0, 0), (1, 0), (1, 1), (0, 1)], edges; tags = [3, 2, 4, 1])
+        ext = Extruded(poly, 3, 0, 1; cap_tags = (5, 6))
+        x = SVector(1 - 5e, T(0.5), 1 - 2e)
+        n = SVector{3, T}(-1, 0, 0)
+        for cutter in (cube, mesh, ext)
+            geom = GeometricDomain(chamber - cutter)
+            @test boundary_tag(geom.shape, x) == 2
+            offset = cutter === cube ? 2e : 5e
+            @test hc._ghost_geometry(geom, x) == (n, offset)
+            expected = cutter === cube ? zero(x) : SVector(1 + 5e, x[2], x[3])
+            @test hc._reflect_inside(geom, x, zero(x), identity) == expected
+        end
+    end
+end
+
+@testset "Extruded unions skip hidden side projections" begin
+    for T in (Float32, Float64), cap in (one(T), one(T) - eps(T))
+        a = PolylineShape{T}([(0, 0), (1, 0), (1, 1), (0, 1)],
+                             [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [3, 2, 4, 1])
+        b = Cuboid(T.((0.8125, 0)), T.((1.5, 1)))
+        shape = complement(Extruded(union(a, b), 3, 0, cap))
+        geom = GeometricDomain(shape; is_periodic = true, mins = (-1, -1, -1), maxs = (2, 2, 2), volume = T(25.5))
+        x = SVector{3, T}(0.875, 0.5, 0.875)
+        p = SVector(x[1], x[2], cap)
+        h = T(0.375)
+        grid = ParticleGrid(geom, (h, h, h), ExponentialWeightFunction(one(T), T(2.5) * h), 1)
+        nearby = findall(q -> norm(q - x) < T(0.24), grid.core.positions[1:grid.meta.N])
+        @test length(nearby) == 1
+        if length(nearby) == 1
+            i = only(nearby)
+            @test (grid.core.positions[i], grid.core.is_boundary[i], grid.core.tags[i]) == (p, false, 0)
+        end
+        @test HyperCloudCore._ghost_geometry(geom, x) == (SVector{3, T}(0, 0, -1), cap - x[3])
+        @test HyperCloudCore._reflect_inside(geom, x, zero(x), identity) == 2p - x
+    end
+end
+
+@testset "Flat face subdivisions preserve reflection" begin
+    for T in (Float32, Float64), refine in 0:1
+        v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.); refine)
+        geom = GeometricDomain(TriangleSurface{T}(v, f; tags))
+        z = T(0.5) - sqrt(eps(T)) / 4
+        x = SVector(T(1.125), T(1.0625), z)
+        lattice = SVector(one(T), one(T), z)
+        @test HyperCloudCore._reflect_inside(geom, x, lattice, identity) == SVector(T(0.875), T(0.9375), z)
+    end
+end
+
+@testset "Mesh face weights agree across BVH orders" begin
+    hc = HyperCloudCore
+    v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    for T in (Float32, Float64)
+        box = TriangleSurface{T}(v, f; tags)
+        visits = zeros(Int, length(f))
+        count_projection(m, i, x) = (visits[i] += 1; hc._tri_closest(m, i, x))
+        x = SVector{3, T}(0.25, 0.25, 0.25)
+        anchor = hc._closest_candidates(box, x, hc._tri_closest, sum(abs, x), nothing)[1][2]
+        hc._closest_query(box, x, count_projection)
+        @test visits[anchor] == 1
+
+        mesh = TriangleSurface{T}(_icosphere(1)...)
+        x = SVector{3, T}(-2.448524, 0.46733773, 0.6464879)
+        expected = T === Float32 ? SVector{3, T}(-0.962231, 0.15837489, 0.22142488) :
+                                   SVector{3, T}(-0.9622309554050571, 0.15837478701675264, 0.22142496538933745)
+        @test boundary_face_normal(mesh, x) == expected
+        bvh = mesh.bvh
+        for (i, l) in enumerate(bvh.left)
+            l > 0 || reverse!(view(bvh.order, -l:(-l + bvh.count[i] - 1)))
+        end
+        @test boundary_face_normal(mesh, x) == expected
+    end
+end
+
+@testset "Mesh corner ties agree with Cuboid" begin
+    function check_ghosts(analytic, mesh, h::T, ::Val{D}; distances = true) where {T, D}
+        spacing = ntuple(_ -> h, Val(D))
+        wf = ExponentialWeightFunction(one(T), T(2.5) * h)
+        a = ParticleGrid(GeometricDomain(analytic), spacing, wf, 1)
+        m = ParticleGrid(GeometricDomain(mesh), spacing, wf, 1)
+        match = _match(a, m, h)
+        @test a.meta.N == m.meta.N
+        @test all(>(0), match)
+        @test a.core.is_boundary[match] == m.core.is_boundary[1:m.meta.N]
+        ghosts = findall(@view m.core.is_boundary[1:m.meta.N])
+        @test !isempty(ghosts)
+        @test a.core.tags[match[ghosts]] == m.core.tags[ghosts]
+        normal_error = maximum(j -> norm(a.core.normals[match[j]] - m.core.normals[j]), ghosts)
+        @test normal_error <= 32eps(T)
+        if distances
+            distance_error = maximum(j -> abs(a.core.wall_distances[match[j]] - m.core.wall_distances[j]), ghosts)
+            @test distance_error <= 32eps(T)
+        end
+        @test all(j -> iszero(a.core.wall_curvatures[match[j]]) && iszero(m.core.wall_curvatures[j]), ghosts)
+        return a, m, match
+    end
+
+    for T in (Float32, Float64)
+        h = T(0.01)
+        a = T(0.1)
+        loop = [(1, 2), (2, 3), (3, 4), (4, 1)]
+        corners = SVector{2, T}[(-a, -a), (a, -a), (a, a), (-a, a)]
+        tags = [3, 2, 4, 1]
+        solid = Cuboid((-a, -a), (a, a))
+        poly = PolylineShape(corners, loop; tags)
+
+        @testset "Square obstacle on a symmetric lattice ($T)" begin
+            channel = Cuboid(T.((-1, -0.5)), T.((1, 0.5)))
+            obstacle = channel - PolylineShape(corners, loop; tags = tags .+ 4)
+            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4), obstacle, h, Val(2))
+            @test all(1:mesh_grid.meta.N) do j
+                p = analytic_grid.core.positions[match[j]]
+                q = mesh_grid.core.positions[j]
+                p == q && return true
+                # The mesh can snap exactly to its selected face while the
+                # cuboid nudges the projected point inside by round-off.
+                return !mesh_grid.core.is_boundary[j] && iszero(signed_distance(obstacle, q)) &&
+                       maximum(abs, p - q) <= 64eps(T) * max(one(T), maximum(abs, q))
+            end
+        end
+
+        @testset "Forward-facing step ($T)" begin
+            duct = Cuboid(T.((0, 0)), T.((3, 1)))
+            lo, hi = T.((0.6, -1)), T.((4, 0.2))
+            block = PolylineShape(SVector{2, T}[(lo[1], lo[2]), (hi[1], lo[2]), (hi[1], hi[2]), (lo[1], hi[2])],
+                                  loop; tags = tags .+ 4)
+            fluid = PolylineShape(SVector{2, T}[(0, 0), (0.6, 0), (0.6, 0.2), (3, 0.2), (3, 1), (0, 1)],
+                                  [(i, mod1(i + 1, 6)) for i in 1:6]; tags = [3, 5, 8, 2, 4, 1])
+            ref = duct - Tagged(Cuboid(lo, hi), t -> t + 4)
+            check_ghosts(ref, duct - block, T(0.025), Val(2))
+            # Compare the selected faces. The CSG also approximates the distance
+            # around corners shared by the duct and the step block.
+            check_ghosts(ref, fluid, T(0.025), Val(2); distances = false)
+            q = SVector(lo[1] + h, nextfloat(hi[2] - h, 4))
+            @test boundary_tag(ref, q) == boundary_tag(duct - block, q) == boundary_tag(fluid, q) == 5
+        end
+
+        @testset "Rotated square ($T)" begin
+            θ = T(π / 6)
+            R = SMatrix{2, 2}(cos(θ), sin(θ), -sin(θ), cos(θ))
+            rotated = Rotated(solid, θ)
+            mesh = PolylineShape([R * p for p in corners], loop; tags)
+            # Sample a rotated lattice on both sides. Shift its x coordinate by
+            # a few ulps to exercise the incident-face tie at an exterior vertex.
+            for j in -12:12, i in -12:12
+                x = R * SVector(prevfloat(i * h, 4), j * h)
+                dr, _, tr, _, nr = boundary_probe(rotated, x)
+                dm, _, tm, _, nm = boundary_probe(mesh, x)
+                # Boundary membership at the rounding scale is tested separately.
+                h / 4 < abs(dr) < 3h || continue
+                @test tm == tr && norm(nm - nr) <= 16eps(T)
+                @test abs(dm - dr) <= 16eps(T)
+                @test iszero(boundary_hessian(mesh, x))
+            end
+        end
+
+        @testset "Triangulated cube edges and corners ($T)" begin
+            lo, hi = (-a, -a, -a), (a, a, a)
+            v, f, tags3 = _box_mesh(lo, hi)
+            mesh = TriangleSurface{T}(v, f; tags = tags3)
+            box = Cuboid(lo, hi)
+            outer = Cuboid(T.((-0.32, -0.16, -0.24)), T.((0.32, 0.16, 0.24)))
+            check_ghosts(outer - Tagged(box, t -> t + 6),
+                         outer - TriangleSurface{T}(v, f; tags = tags3 .+ 6), h, Val(3))
+
+            for y in (zero(T), a + h, a - h)
+                # Edge and vertex probes with unequal rounded plane distances.
+                q = SVector(prevfloat(a + h, 4), a + h, y)
+                dr, nr, tr, _, nfr = boundary_probe(box, q)
+                dm, nm, tm, _, nfm = boundary_probe(mesh, q)
+                @test tm == tr && nfm ≈ nfr && nm ≈ nr && dm ≈ dr
+                @test iszero(boundary_hessian(mesh, q))
+            end
+        end
+
+        @testset "Analytic rims ($T)" begin
+            cyl = Cylinder(T.((0, 0, 0)), T.((0, 0, 0.1)), a)
+            ext = Extruded(Ball(T.((0, 0)), a), 3, zero(T), a; cap_tags = (2, 3))
+            for r in (prevfloat(a + h), prevfloat(a - h)), shape in (cyl, ext)
+                q = SVector(r, zero(T), r > a ? a + h : a - h)
+                @test boundary_tag(shape, q) == 1
+                @test boundary_face_normal(shape, q) == SVector{3, T}(1, 0, 0)
+            end
+        end
+    end
+end
+
 @testset "WallPoint face selection at scaled mesh corners" begin
     v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
     p = SVector{2, Float32}[(0, 0), (1, 0), (1, 1), (0, 1)]

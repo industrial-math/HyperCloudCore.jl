@@ -15,6 +15,10 @@ break.
   aligned disc (`+1.97e-4` → `+3.26e-4` in both precisions, rounded). Runs with such walls change slightly (densities
   by up to `8e-4` in that vessel, also on boxes, through the sorting of pairs along a tied axis); runs without them are
   bit for bit unchanged. A step of the measured BGK disc took a few percent longer.
+- Mesh wall queries carry the selected projection through snapping and reflection at exposed ties.
+  Mesh extrusions check exposure after lifting the projection, and coplanar subdivisions share one wall.
+  Equal-distance ties across disconnected components follow input order. Baked rotations and
+  translations can shift ties at the rounding scale.
 
 ## 0.12.0 (2026-12-18)
 

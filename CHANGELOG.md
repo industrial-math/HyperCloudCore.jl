@@ -44,6 +44,13 @@ changelog.
   In the follow-up probe, the common and rare band flux kernels used 255 registers with both `RusanovFlux` and
   `AlignedRusanovFlux`. The aligned common-path stack grew from 440 to 504 B per thread and the rare path stayed
   at 4584 B. Stack size alone cannot establish spill traffic or execution time, and both remain unmeasured on device.
+- Mesh probes retain the closest displacement for signed distance and its gradient. Face priority
+  uses the lowest eligible tag within a connected boundary and scales tolerance along the relevant
+  face normals. Disconnected components at equal squared distance follow input order. At ties
+  with separate mesh wall projections, snapping and reflection use the selected wall when the
+  projection lies on the exposed boundary, including the lifted projection at extrusion side and
+  cap ties. Redundant projections on the same oriented plane keep the closest-point reflection.
+  Baked rotations and translations can shift the tie threshold.
 
 ## 0.12.0 (2026-12-18)
 

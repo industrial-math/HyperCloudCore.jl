@@ -821,6 +821,50 @@ _local_face_tolerance(s::Union{UnionShape, IntersectionShape}) = any(_local_face
 _local_face_tolerance(s::Union{Tagged, Translated, Rotated, ComplementShape, Moving, Posed}) =
     _local_face_tolerance(s.shape)
 
+# A wall selection keeps its projection and reflection plane alongside the signed distance.
+struct _FaceGeometry{D, T}
+    distance::T
+    normal::Space{D, T}
+    tag::Int
+    face_normal::Space{D, T}
+    face_distance::T
+    displacement::Space{D, T}
+    separate::Bool
+end
+_face_geometry(::AbstractShape, x) = nothing
+@inline function _face_geometry(s::Tagged, x)
+    w = _face_geometry(s.shape, x)
+    w === nothing && return nothing
+    return _FaceGeometry(w.distance, w.normal, _retag(s.tag, w.tag), w.face_normal, w.face_distance, w.displacement, w.separate)
+end
+@inline _face_geometry(s::Translated, x) = _face_geometry(s.shape, x - s.offset)
+@inline function _face_geometry(s::ComplementShape, x)
+    w = _face_geometry(s.shape, x)
+    w === nothing && return nothing
+    return _FaceGeometry(-w.distance, -w.normal, w.tag, -w.face_normal, -w.face_distance, w.displacement, w.separate)
+end
+@inline function _rotate_face_geometry(R, w)
+    w === nothing && return nothing
+    return _FaceGeometry(w.distance, R * w.normal, w.tag, R * w.face_normal, w.face_distance, R * w.displacement, w.separate)
+end
+@inline _face_geometry(s::Rotated, x) = _rotate_face_geometry(s.R, _face_geometry(s.shape, _local(s, x)))
+@inline _face_geometry(s::Posed, x) = _rotate_face_geometry(s.motion.R, _face_geometry(s.shape, world_to_body(s.motion, x)))
+@inline _face_geometry(s::Moving{D, T}, x) where {D, T} = _face_geometry(Posed(s, zero(T)), x)
+@inline _face_geometry(s::UnionShape, x) = _composite_face_geometry(s, x, min)
+@inline _face_geometry(s::IntersectionShape, x) = _composite_face_geometry(s, x, max)
+@inline function _composite_face_geometry(s, x, pick)
+    w = _select_piece(_face_geometry, s.shapes, x, pick)
+    return _exposed_face_geometry(s, x, w)
+end
+@inline function _exposed_face_geometry(s, x::Space{D, T}, w) where {D, T}
+    (w === nothing || !w.separate) && return w
+    # A composite can hide the selected projection. Fall back to wall refinement.
+    p = x - w.displacement
+    tol = 64eps(T) * max(one(T), maximum(abs, p))
+    abs(signed_distance(s, p)) <= tol || return nothing
+    return w
+end
+
 # Query x selects the face. The point p on its reflection plane can lie beyond that face's edges.
 # Shapes with a face-specific estimate opt in here; the fallback preserves the two-argument wall hook.
 _face_hessian(s::AbstractShape, x, p) = nothing
