@@ -96,7 +96,9 @@ because neighbours can otherwise cross the wall.
   (gmsh and OCC tessellations, 1–4 mm elements) the 95th percentile of the relative curvature error on curved faces
   went from 2.5–194 % with the vertex values to 0.5–4 %, and the false curvature on the flat faces next to the fillets
   (95th percentile up to 0.16 /mm, the fillets have 0.33 /mm) is gone where the closest triangle lies on the flat face. The CAD normals stay per vertex: they are continuous
-  across a tangent seam, and at a crease each fan falls back to its own facet average.
+  across a tangent seam. At a crease the vertex has one normal per fan (the triangles between two sharp edges; in 2-D
+  each segment): a fan keeps the supplied vertex normal if it lies within the crease angle of every facet normal in
+  that fan, and otherwise uses the angle-weighted average of its facet normals (in 2-D the segment's own normal).
   At a convex corner, a separated ghost uses the selected face when its reflection along that normal
   has positive distance beyond round-off.
 - **Volume, centroid, inertia** are those of the polyhedron (polygon), used by [`shape_volume`](@ref), the domain
