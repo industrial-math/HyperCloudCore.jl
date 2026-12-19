@@ -10,6 +10,10 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- Experimental `wall_faces(...; shared_wall_tags = (...,))` shares a normal emission density per particle, face and species on selected fixed Cuboid faces. A shared selection requires MUSCL. When a group falls back to pairwise closure, a non-finite or zero density leaves that pair open.
+
 ## 0.12.1 (2026-12-19)
 
 ### Fixed

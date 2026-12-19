@@ -90,6 +90,7 @@ function UpwindDivergence(
     algType::Symbol, flux::NumericalFluxFunction; 
     div_order::Int=0
 ) where {T}
+    _check_shared_wall_scheme(flux, :Upwind)
     @assert order == 1 "Upwind evaluates piecewise-constant states and is strictly 1st order."
     if div_order > order; div_order = order; end
     

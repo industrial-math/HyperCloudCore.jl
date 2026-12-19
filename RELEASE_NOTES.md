@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Opt in to shared wall emission density on selected fixed box faces with `shared_wall_tags`. The shared closure requires MUSCL.
+
 ## 0.12.1 (2026-12-19)
 
 - Conservative walls (`WallFaces`) now hold the species mass of closed lattice vessels with stationary curved, oblique
