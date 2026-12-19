@@ -62,9 +62,9 @@ because neighbours can otherwise cross the wall.
   lies on or move a comparison across the tie threshold. With a nonzero rotation center, the wrapped cuboid
   uses the original coordinate origin in its local frame, while the mesh projects world coordinates.
   Inside a cuboid, the lowest-tag face can also determine its distance normal when two distances tie to
-  round-off. The mesh uses its closest displacement for that normal. When a ghost lies inside a solid mesh
-  obstacle and separate face projections tie, it reflects along the selected face normal using the closest
-  distance, as for a cuboid obstacle. Use distinct face tags before applying
+  round-off. The mesh uses its closest displacement for that normal. When separate face projections tie,
+  such as inside a solid obstacle or outside a re-entrant corner, the ghost reflects along the selected
+  face normal using the closest distance. Use distinct face tags before applying
   `Tagged` if faces need a deterministic priority and all share the same boundary condition.
   A CSG of two boxes gives the first piece priority at a tie.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes

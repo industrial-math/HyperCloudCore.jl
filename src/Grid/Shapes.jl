@@ -821,15 +821,15 @@ _local_face_tolerance(s::Union{UnionShape, IntersectionShape}) = any(_local_face
 _local_face_tolerance(s::Union{Tagged, Translated, Rotated, ComplementShape, Moving, Posed}) =
     _local_face_tolerance(s.shape)
 
-# Follow the probe's active piece and local frame for interior mesh face ties.
-_tied_interior_face(::AbstractShape, x) = false
-@inline _tied_interior_face(s::Union{Tagged, ComplementShape}, x) = _tied_interior_face(s.shape, x)
-@inline _tied_interior_face(s::Translated, x) = _tied_interior_face(s.shape, x - s.offset)
-@inline _tied_interior_face(s::Rotated, x) = _tied_interior_face(s.shape, _local(s, x))
-@inline _tied_interior_face(s::Posed, x) = _tied_interior_face(s.shape, world_to_body(s.motion, x))
-@inline _tied_interior_face(s::Moving{D, T}, x) where {D, T} = _tied_interior_face(Posed(s, zero(T)), x)
-@inline _tied_interior_face(s::UnionShape, x) = _select_piece(_tied_interior_face, s.shapes, x, min)
-@inline _tied_interior_face(s::IntersectionShape, x) = _select_piece(_tied_interior_face, s.shapes, x, max)
+# Follow the probe's active piece and local frame for mesh face ties with separate projections.
+_tied_face_projections(::AbstractShape, x) = false
+@inline _tied_face_projections(s::Union{Tagged, ComplementShape}, x) = _tied_face_projections(s.shape, x)
+@inline _tied_face_projections(s::Translated, x) = _tied_face_projections(s.shape, x - s.offset)
+@inline _tied_face_projections(s::Rotated, x) = _tied_face_projections(s.shape, _local(s, x))
+@inline _tied_face_projections(s::Posed, x) = _tied_face_projections(s.shape, world_to_body(s.motion, x))
+@inline _tied_face_projections(s::Moving{D, T}, x) where {D, T} = _tied_face_projections(Posed(s, zero(T)), x)
+@inline _tied_face_projections(s::UnionShape, x) = _select_piece(_tied_face_projections, s.shapes, x, min)
+@inline _tied_face_projections(s::IntersectionShape, x) = _select_piece(_tied_face_projections, s.shapes, x, max)
 
 # Query x selects the face. The point p on its reflection plane can lie beyond that face's edges.
 # Shapes with a face-specific estimate opt in here; the fallback preserves the two-argument wall hook.

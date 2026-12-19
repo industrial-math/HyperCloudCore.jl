@@ -113,21 +113,22 @@ end
         reselect = true
     end
     f, weights, sharp, offset, plane_scale = _feature_face(m, x, e, dx, feat, bary)
-    tied_interior_face = false
+    tied_face_projections = false
     if reselect
         priority_offset, priority_scale = inside ? (offset, max(plane_scale, closest_scale)) :
                                           max((offset, plane_scale), exterior_plane)
         candidate, _, _, _, _ = _closest_candidates(m, x, closest, scale, (best, priority_offset, priority_scale, inside))
-        _, selected, _, _, selected_weights, selected_sharp = candidate
+        _, selected, selected_dx, _, selected_weights, selected_sharp = candidate
         if !iszero(selected)
-            tied_interior_face = inside && selected != f && !sharp && !selected_sharp
+            tied_face_projections = selected != f && !sharp && !selected_sharp &&
+                                    sum(abs2, selected_dx - dx) > 16eps(T) * best
             f, weights, sharp = selected, selected_weights, selected_sharp
         end
     end
     d = sqrt(best)
     s = inside ? -one(T) : one(T)
     n = iszero(d) ? _unit(_pseudonormal(m, e, feat)) : s * dx / d
-    return s * d, n, f, weights, sharp, tied_interior_face
+    return s * d, n, f, weights, sharp, tied_face_projections
 end
 
 # The first pass finds the strict minimum. The locked pass ranks faces against
@@ -1126,10 +1127,10 @@ Base.show(io::IO, m::PolylineShape{T}) where {T} =
 
 _local_face_tolerance(::Union{TriangleSurface, PolylineShape}) = true
 
-# Interior face ties have separate, equally near projections. Use the same
-# reflection distance as Cuboid when its face priority chooses another wall.
-@inline _tied_interior_face(m::TriangleSurface, x) = _closest_query(m, x, _tri_closest)[6]
-@inline _tied_interior_face(m::PolylineShape, x) = _closest_query(m, x, _seg_closest)[6]
+# A face tie can have separate projections, inside an obstacle or outside
+# a re-entrant corner. Use the closest distance with the selected face.
+@inline _tied_face_projections(m::TriangleSurface, x) = _closest_query(m, x, _tri_closest)[6]
+@inline _tied_face_projections(m::PolylineShape, x) = _closest_query(m, x, _seg_closest)[6]
 
 # A renumbered mesh keeps its moments.
 _mass_moments(t::Tagged{D, T, <:Union{TriangleSurface, PolylineShape}}, samples::Int) where {D, T} = _mass_moments(t.shape, samples)

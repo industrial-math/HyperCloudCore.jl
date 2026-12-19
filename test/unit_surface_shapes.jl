@@ -676,6 +676,11 @@ end
         for x in (SVector(1 - e, 1 + 2e), SVector(T(0.25) + 3e, T(0.25)))
             @test boundary_probe(square, x) == boundary_probe(box2, x)
         end
+        lpoly = PolylineShape(SVector{2, T}.(_LPOLY), [(i, mod1(i + 1, 6)) for i in 1:6]; tags = 1:6)
+        x = SVector(1 + 2e, 1 + 5e)
+        d, n, tag, _, nf = boundary_probe(lpoly, x)
+        @test (d, n, tag, nf) == (2e, SVector{2, T}(1, 0), 3, SVector{2, T}(0, 1))
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(lpoly), x) == (nf, d)
 
         a = one(T) / (8e)
         lo, hi = (a, zero(T), zero(T)), (a + 1, one(T), one(T))
