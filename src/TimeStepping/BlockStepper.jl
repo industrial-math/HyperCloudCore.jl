@@ -1326,7 +1326,7 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
             # (the particles away from the walls with the plain flux, those next to them without the wall pairs, then the
             # layer's wall pairs: `_wall_flux_pass!`)
             lists = _wall_split_lists!(walls, pg)
-            plain = _replace_at(args, Val(10), PerSlot((_with_flux(interp, walls.inner), ts.grad_scratch), N))
+            plain = _replace_at(args, Val(10), PerSlot((_with_flux(interp, _PlainFaces(walls.inner)), ts.grad_scratch), N))
             near  = _replace_at(args, Val(10), PerSlot((_with_flux(interp, _BandFaces(walls)), ts.grad_scratch), N))
             _flux_listed!(backend, N, blocks, plain, off, lists.plain_interior, split)
             _flux_listed!(backend, N, blocks, near, off, lists.near, split)
