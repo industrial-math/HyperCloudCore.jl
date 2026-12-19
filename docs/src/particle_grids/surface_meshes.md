@@ -52,9 +52,11 @@ because neighbours can otherwise cross the wall.
   9.39e-4 / 1.48e-4 / 3.19e-5 using interpolated ones.
 - **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
   (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
-  Distance ties use local displacements. The lowest tag wins among closest candidates on the determined side.
-  At equal distances a CSG of two boxes can pick
-  a different tag because it gives the first piece priority.
+  Like a cuboid, the mesh breaks round-off ties by lowest tag. The tolerance accounts for the distances
+  and the query coordinates projected along the directions being compared. The sign still comes from the
+  closest feature and the local distance test. Use distinct face tags before applying `Tagged` if faces
+  need a deterministic priority and all share the same boundary condition. A CSG of two boxes gives
+  the first piece priority at a tie.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element. Smooth vertices,

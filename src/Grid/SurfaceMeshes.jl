@@ -86,38 +86,57 @@ end
 @inline _aabb_dist2(lo, hi, x::SVector{D, T}) where {D, T} = sum(abs2, max.(lo - x, x - hi, zero(T)))
 @inline _box_dist2(b::_BVH, node, x) = _aabb_dist2(b.lo[node], b.hi[node], x)
 
-# Compare squared distances formed from local displacements. The traversal allows
-# a wider margin than the tie test so rounding of the box distance cannot prune a tie.
+# The local squared-distance tie is deliberately narrow for the sign test.
 @inline _sq_tie(a::T, b::T) where {T} = a == b || (isfinite(a) && isfinite(b) && abs(a - b) <= 16eps(T) * min(a, b))
-@inline _tie_bound(best::T) where {T} = best * (1 + 32eps(T))
+
+# Use the coordinate components that contribute to each projection, as Cuboid
+# does for its axes. Coordinates absent from the projection do not widen its ties.
+@inline _projection_scale(x, n) = sum(abs, x .* n)
+@inline function _mesh_distance_tie(d2::T, dx, best::T, best_scale::T, x) where {T}
+    (iszero(d2) || iszero(best)) && return false
+    d, b = sqrt(d2), sqrt(best)
+    scale = max(_projection_scale(x, dx / d), best_scale)
+    return _distance_tie(d, b, scale)
+end
+@inline function _mesh_plane_tie(a, b, na, nb, x, d)
+    return _distance_tie(a, b, max(d, _projection_scale(x, na), _projection_scale(x, nb)))
+end
+
+# The BVH bound covers any projected coordinate scale, plus rounding of the
+# squared box distance. Candidates still have to pass the directional test.
+@inline function _tie_bound(best::T, scale::T) where {T}
+    d = sqrt(best)
+    return (d + 16eps(T) * max(d, scale))^2
+end
 
 @inline function _closest_query(m, x::SVector{D, T}, closest::F) where {D, T, F}
-    result, best, opposite, retry = _closest_candidates(m, x, closest, T(Inf), false)
+    scale = sum(abs, x)
+    result, best, best_scale, opposite, reselect = _closest_candidates(m, x, closest, T(Inf), zero(T), false, scale)
     inside = _negative_side(m, result[2], result[4], result[3])
     if _sq_tie(best, opposite)
         # Normals of round-off-equal candidates can report opposite sides of a
         # thin region. Ray parity decides the side independently of projection.
         inside = _ray_inside(m, x)
-        retry = true
+        reselect = true
     end
-    if retry
-        selected = first(_closest_candidates(m, x, closest, best, inside))
+    if reselect
+        selected = first(_closest_candidates(m, x, closest, best, best_scale, inside, scale))
         iszero(selected[2]) || (result = selected)
     end
-    return result..., inside
+    return result..., inside, best
 end
 
-# The selected candidate (distance², element, displacement, feature, barycentric
-# coordinates) stays intact when breaking ties by tag and element index.
-function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T, side::Bool) where {D, T, F}
+# Keep the closest distance and the selected element's displacement, feature and
+# barycentric coordinates independently. Only the locked pass uses wider ties.
+function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T, exact_scale::T, side::Bool, scale::T) where {D, T, F}
     locked = isfinite(exact_min)
-    best = exact_min
+    best, best_scale = exact_min, exact_scale
     negative, positive = T(Inf), T(Inf)
-    retry = false
+    reselect = false
     b = m.bvh
     chosen, be, bx, bfeat = T(Inf), Int32(0), zero(x), 0
     bbary = zero(SVector{D, T})
-    bound = _tie_bound(best)
+    bound = _tie_bound(best, scale)
     stack = MVector{96, Int32}(undef)
     sp = 1
     stack[1] = Int32(1)
@@ -133,7 +152,13 @@ function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T, side
                 d2 = sum(abs2, dx)
                 d2 > bound && continue
                 nearest = !locked && d2 < best
-                nearest || _sq_tie(d2, best) || continue
+                tight = _sq_tie(d2, best)
+                if locked
+                    tight || _mesh_distance_tie(d2, dx, best, best_scale, x) || continue
+                elseif !(nearest || tight)
+                    reselect = true
+                    continue
+                end
                 inside = _negative_side(m, e, feat, dx)
                 if inside
                     negative = min(negative, d2)
@@ -141,13 +166,19 @@ function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T, side
                     positive = min(positive, d2)
                 end
                 if nearest
-                    # An earlier candidate can become eligible if a former
-                    # winner leaves the interval while the intervals still overlap.
-                    retry |= _sq_tie(best, d2) && !_sq_tie(chosen, d2)
-                    best, bound = d2, _tie_bound(d2)
+                    bound = _tie_bound(d2, scale)
+                    # Revisit overlapping intervals once the minimum and its
+                    # projection scale are known, so near ties cannot chain.
+                    reselect |= best <= bound
+                    best, best_scale = d2, zero(T)
+                elseif !locked
+                    reselect |= d2 != best
+                end
+                if !locked && d2 == best && !iszero(best)
+                    best_scale = max(best_scale, _projection_scale(x, dx / sqrt(best)))
                 end
                 locked && inside != side && continue
-                if iszero(be) || !_sq_tie(chosen, best) || (m.tags[e], e) < (m.tags[be], be)
+                if iszero(be) || (!locked && !_sq_tie(chosen, best)) || (m.tags[e], e) < (m.tags[be], be)
                     chosen, be, bx, bfeat, bbary = d2, e, dx, feat, bary
                 end
             end
@@ -162,7 +193,7 @@ function _closest_candidates(m, x::SVector{D, T}, closest::F, exact_min::T, side
             end
         end
     end
-    return (chosen, be, bx, bfeat, bbary), best, max(negative, positive), retry
+    return (chosen, be, bx, bfeat, bbary), best, best_scale, max(negative, positive), reselect
 end
 
 # -------------------------------------------------------------------------
@@ -487,7 +518,8 @@ nesting orientation and assumes the surfaces do not intersect.
   `crease_angle` degrees. Behind a feature edge or vertex (and on the plane bisecting it) the triangle the point is
   farthest outside of among those meeting there (the largest `(x - p) ⋅ n` with `p` the closest point) names the tag
   and the face normal; ties go to the lowest tag, as for [`Cuboid`](@ref). Triangles at the same distance tie to the
-  lowest tag among candidates consistent with the chosen sign.
+  lowest tag among candidates consistent with the chosen sign. The tie tolerance includes the query coordinate
+  scale along the directions being compared.
 - **Curvature** ([`boundary_hessian`](@ref)): `curvatures`, one symmetric `3 × 3` matrix per vertex (the Hessian of the
   signed distance, `(I - n n') / r` on a sphere of radius `r` around a solid ball; from CAD principal curvatures
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`), interpolated over the triangle. Smooth vertices, including smooth tag seams,
@@ -773,7 +805,7 @@ end
 # (φ, n, tag, n_face, triangle, bary): the probe, and the triangle and barycentric coordinates the face normal and the
 # curvature are taken from
 function _surface_probe(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
-    d2, f, dx, feat, bary, inside = _closest_query(m, x, _tri_closest)
+    d2, f, dx, feat, bary, inside, best2 = _closest_query(m, x, _tri_closest)
     d = sqrt(d2)
     s = inside ? -one(T) : one(T)
     n = iszero(d) ? _unit(_pseudonormal(m, f, feat)) : s * dx / d
@@ -784,15 +816,19 @@ function _surface_probe(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
         if feat >= 4
             g = m.eadj[f][feat - 3]
             v, w = dot(dx, m.fnormal[g]), dot(dx, m.fnormal[f])
-            if _distance_tie(v, w, d) ? (m.tags[g], g) < (m.tags[f], f) : v > w
+            if _mesh_plane_tie(v, w, m.fnormal[g], m.fnormal[f], x, d) ? (m.tags[g], g) < (m.tags[f], f) : v > w
                 f = g
             end
         else
             vtx = m.triangles[f][feat]
             faces = @view m.vlist[m.vstart[vtx]:(m.vstart[vtx + 1] - 1)]
             best = maximum(g -> dot(dx, m.fnormal[g]), faces)
-            f = minimum(g -> _distance_tie(dot(dx, m.fnormal[g]), best, d) ? (m.tags[g], g) :
-                             (typemax(Int32), typemax(Int32)), faces)[2]
+            scale = maximum(g -> dot(dx, m.fnormal[g]) == best ? _projection_scale(x, m.fnormal[g]) : zero(T), faces)
+            _, f = minimum(faces) do g
+                ng = m.fnormal[g]
+                tied = _distance_tie(dot(dx, ng), best, max(d, scale, _projection_scale(x, ng)))
+                return tied ? (m.tags[g], g) : (typemax(Int32), typemax(Int32))
+            end
         end
         # Reindex the original feature weights when another incident triangle wins.
         # Its vertex or edge is the same geometric feature; the opposite vertex has weight zero.
@@ -806,7 +842,7 @@ function _surface_probe(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
     else
         nf = m.smooth_normals ? _interp_normal(m, f, bary) : m.fnormal[f]
     end
-    return s * d, n, Int(m.tags[f]), nf, f, bary
+    return s * sqrt(best2), n, Int(m.tags[f]), nf, f, bary
 end
 @inline function _interp_normal(m::TriangleSurface{T}, f, bary) where {T}
     c = m.cnormal[f]
@@ -864,7 +900,8 @@ nesting orientation, finite coordinates, distinct segments with squared lengths 
 `floatmin(T)`, positive tags and finite CAD data) and the same rules for distance and membership.
 Feature vertices separate segments of different tags
 or turning by more than `crease_angle` degrees, behind which the segment the point is farthest outside of names the tag
-and the face normal (lowest tag on ties); on smooth stretches the face normal interpolates the vertex normals
+and the face normal (lowest tag on round-off ties, scaled by the projected query coordinates);
+on smooth stretches the face normal interpolates the vertex normals
 (`normals`, one per vertex from the CAD, or the average of the two segment normals) and the curvature
 ([`boundary_hessian`](@ref), `κ t t'` with `κ > 0` where the region is convex: `1/r` on a polygonal disc) interpolates
 per-vertex curvatures. A CAD curvature sample (`curvatures`, one number per vertex) uses the same normal
@@ -998,7 +1035,7 @@ end
 @inline _pseudonormal(m::PolylineShape, s, feat) = feat == 0 ? m.snormal[s] : m.vpseudo[m.segments[s][feat]]
 
 function _surface_probe(m::PolylineShape{T}, x::SVector{2, T}) where {T}
-    d2, s, dx, feat, bary, inside = _closest_query(m, x, _seg_closest)
+    d2, s, dx, feat, bary, inside, best2 = _closest_query(m, x, _seg_closest)
     d = sqrt(d2)
     sg = inside ? -one(T) : one(T)
     n = iszero(d) ? _unit(_pseudonormal(m, s, feat)) : sg * dx / d
@@ -1007,14 +1044,14 @@ function _surface_probe(m::PolylineShape{T}, x::SVector{2, T}) where {T}
         # the segment x is farthest outside of (inside: nearest to) among the two at the vertex, lowest tag on ties
         a, b = m.vin[v], m.vout[v]
         va, vb = dot(dx, m.snormal[a]), dot(dx, m.snormal[b])
-        s = _distance_tie(va, vb, d) ? (m.tags[a] <= m.tags[b] ? a : b) : (va > vb ? a : b)
+        s = _mesh_plane_tie(va, vb, m.snormal[a], m.snormal[b], x, d) ? (m.tags[a] <= m.tags[b] ? a : b) : (va > vb ? a : b)
         bary = m.segments[s][1] == v ? SVector{2, T}(1, 0) : SVector{2, T}(0, 1)
         nf = m.snormal[s]
     else
         c = m.cnormal[s]
         nf = m.smooth_normals ? _unit(bary[1] * c[1] + bary[2] * c[2]) : m.snormal[s]
     end
-    return sg * d, n, Int(m.tags[s]), nf, s, bary
+    return sg * sqrt(best2), n, Int(m.tags[s]), nf, s, bary
 end
 
 signed_distance(m::PolylineShape{T}, x::SVector{2, T}) where {T} = _surface_probe(m, x)[1]

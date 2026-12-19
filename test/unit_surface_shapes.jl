@@ -646,6 +646,109 @@ end
     end
 end
 
+@testset "Mesh corner ties agree with Cuboid" begin
+    function check_ghosts(analytic, mesh, h::T, ::Val{D}; distances = true) where {T, D}
+        spacing = ntuple(_ -> h, Val(D))
+        wf = ExponentialWeightFunction(one(T), T(2.5) * h)
+        a = ParticleGrid(GeometricDomain(analytic), spacing, wf, 1)
+        m = ParticleGrid(GeometricDomain(mesh), spacing, wf, 1)
+        match = _match(a, m, h)
+        @test a.meta.N == m.meta.N
+        @test all(>(0), match)
+        @test a.core.is_boundary[match] == m.core.is_boundary[1:m.meta.N]
+        ghosts = findall(@view m.core.is_boundary[1:m.meta.N])
+        @test !isempty(ghosts)
+        @test a.core.tags[match[ghosts]] == m.core.tags[ghosts]
+        normal_error = maximum(j -> norm(a.core.normals[match[j]] - m.core.normals[j]), ghosts)
+        @test normal_error <= 32eps(T)
+        if distances
+            distance_error = maximum(j -> abs(a.core.wall_distances[match[j]] - m.core.wall_distances[j]), ghosts)
+            @test distance_error <= 32eps(T)
+        end
+        @test all(j -> iszero(a.core.wall_curvatures[match[j]]) && iszero(m.core.wall_curvatures[j]), ghosts)
+    end
+
+    for T in (Float32, Float64)
+        h = T(0.01)
+        a = T(0.1)
+        loop = [(1, 2), (2, 3), (3, 4), (4, 1)]
+        corners = SVector{2, T}[(-a, -a), (a, -a), (a, a), (-a, a)]
+        tags = [3, 2, 4, 1]
+        solid = Cuboid((-a, -a), (a, a))
+        poly = PolylineShape(corners, loop; tags)
+
+        @testset "Square obstacle on a symmetric lattice ($T)" begin
+            channel = Cuboid(T.((-1, -0.5)), T.((1, 0.5)))
+            check_ghosts(channel - Tagged(solid, t -> t + 4),
+                         channel - PolylineShape(corners, loop; tags = tags .+ 4), h, Val(2))
+        end
+
+        @testset "Forward-facing step ($T)" begin
+            duct = Cuboid(T.((0, 0)), T.((3, 1)))
+            lo, hi = T.((0.6, -1)), T.((4, 0.2))
+            block = PolylineShape(SVector{2, T}[(lo[1], lo[2]), (hi[1], lo[2]), (hi[1], hi[2]), (lo[1], hi[2])],
+                                  loop; tags = tags .+ 4)
+            fluid = PolylineShape(SVector{2, T}[(0, 0), (0.6, 0), (0.6, 0.2), (3, 0.2), (3, 1), (0, 1)],
+                                  [(i, mod1(i + 1, 6)) for i in 1:6]; tags = [3, 5, 8, 2, 4, 1])
+            ref = duct - Tagged(Cuboid(lo, hi), t -> t + 4)
+            check_ghosts(ref, duct - block, T(0.025), Val(2))
+            # Compare the selected faces. The CSG also approximates the distance
+            # around corners shared by the duct and the step block.
+            check_ghosts(ref, fluid, T(0.025), Val(2); distances = false)
+            q = SVector(lo[1] + h, nextfloat(hi[2] - h, 4))
+            @test boundary_tag(ref, q) == boundary_tag(duct - block, q) == boundary_tag(fluid, q) == 5
+        end
+
+        @testset "Rotated square ($T)" begin
+            θ = T(π / 6)
+            R = SMatrix{2, 2}(cos(θ), sin(θ), -sin(θ), cos(θ))
+            rotated = Rotated(solid, θ)
+            mesh = PolylineShape([R * p for p in corners], loop; tags)
+            # Sample a rotated lattice on both sides. Shift its x coordinate by
+            # a few ulps to exercise the incident-face tie at an exterior vertex.
+            for j in -12:12, i in -12:12
+                x = R * SVector(prevfloat(i * h, 4), j * h)
+                dr, _, tr, _, nr = boundary_probe(rotated, x)
+                dm, _, tm, _, nm = boundary_probe(mesh, x)
+                # Boundary membership at the rounding scale is tested separately.
+                h / 4 < abs(dr) < 3h || continue
+                @test tm == tr && norm(nm - nr) <= 16eps(T)
+                @test abs(dm - dr) <= 16eps(T)
+                @test iszero(boundary_hessian(mesh, x))
+            end
+        end
+
+        @testset "Triangulated cube edges and corners ($T)" begin
+            lo, hi = (-a, -a, -a), (a, a, a)
+            v, f, tags3 = _box_mesh(lo, hi)
+            mesh = TriangleSurface{T}(v, f; tags = tags3)
+            box = Cuboid(lo, hi)
+            outer = Cuboid(T.((-0.32, -0.16, -0.24)), T.((0.32, 0.16, 0.24)))
+            check_ghosts(outer - Tagged(box, t -> t + 6),
+                         outer - TriangleSurface{T}(v, f; tags = tags3 .+ 6), h, Val(3))
+
+            for y in (zero(T), a + h, a - h)
+                # Edge and vertex probes with unequal rounded plane distances.
+                q = SVector(prevfloat(a + h, 4), a + h, y)
+                dr, nr, tr, _, nfr = boundary_probe(box, q)
+                dm, nm, tm, _, nfm = boundary_probe(mesh, q)
+                @test tm == tr && nfm ≈ nfr && nm ≈ nr && dm ≈ dr
+                @test iszero(boundary_hessian(mesh, q))
+            end
+        end
+
+        @testset "Analytic rims ($T)" begin
+            cyl = Cylinder(T.((0, 0, 0)), T.((0, 0, 0.1)), a)
+            ext = Extruded(Ball(T.((0, 0)), a), 3, zero(T), a; cap_tags = (2, 3))
+            for r in (prevfloat(a + h), prevfloat(a - h)), shape in (cyl, ext)
+                q = SVector(r, zero(T), r > a ? a + h : a - h)
+                @test boundary_tag(shape, q) == 1
+                @test boundary_face_normal(shape, q) == SVector{3, T}(1, 0, 0)
+            end
+        end
+    end
+end
+
 @testset "WallPoint face selection at scaled mesh corners" begin
     v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
     p = SVector{2, Float32}[(0, 0), (1, 0), (1, 1), (0, 1)]

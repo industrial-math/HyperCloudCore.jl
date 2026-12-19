@@ -10,6 +10,12 @@ changelog.
 
 ## [Unreleased]
 
+### Fixed
+
+- `PolylineShape` and `TriangleSurface` use the lowest face tag at round-off corner ties,
+  including when coordinate rounding makes two closest projections differ by several ulps of
+  their distances. The closest distance and sign remain independent of face priority.
+
 ## 0.12.0 (2026-12-18)
 
 ### Added
