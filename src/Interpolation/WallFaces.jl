@@ -655,8 +655,8 @@ Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w))
 @inline _wall_zero(b::_BandFaces, eq) = _wall_resid_zero(b.w, eq)
 @inline _wall_states(::_BandFaces, eq, pg, U, i, j, wt, fij, fji, c, dir) = (fij, fji, nothing)
 @inline _wall_skips(b::_BandFaces, pg, j) = _closing_tag(b.w, pg, j) != 0
-# The residual of an interior pair (`pair`: the slot's full-order weight, its distance, whether the pair is below the full
-# order, and the sorted interface fluxes, see `_flux_loop`). The pair's two slots carry S_ij ⋅ F*_ij and S_ji ⋅ F*_ji; the
+# The residual of an interior pair (`pair`: the cached full-order slot weights `dweights`, the slot's distance, whether
+# the pair is below the full order, and the sorted interface fluxes, see `_flux_loop`). The pair's two slots carry S_ij ⋅ F*_ij and S_ji ⋅ F*_ji; the
 # band particles count
 #     S_ij ⋅ F*_ij + (σ S̄_ji − (1 − σ) S̄_ij) ⋅ F_ref      (S̄ the full-order face vectors).
 # For two accounted slots (σ = ½), F_ref is sorted by the untied displacement in both slots. Even if AlignedRusanov
@@ -671,7 +671,8 @@ Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w))
         rv = w.rev[k]                                               # (σ, 2 V_j c̄_ji): geometry, see `_wall_rev_body!`
         σ = rv[1]
         if σ > zero(T)
-            cf, dist_k, below, F_L, F_R = pair
+            dw, dist_k, below, F_L, F_R = pair
+            cf = dw[k]                                              # (populated with the faces: `_prepare_wall_faces!`)
             Vi = pg.core.volumes[i]
             Sj = Space{D, T}(ntuple(@inline(d -> rv[d + 1]), Val(D)))
             same, F_ref, g_L, g_R = _reference_flux(w.inner, feq, Sj, σ, dist_k, below, dir, F_num, f_L, f_R, F_L, F_R)

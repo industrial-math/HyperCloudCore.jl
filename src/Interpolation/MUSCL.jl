@@ -632,10 +632,11 @@ end
 
         f_L, f_R, F_L, F_R = sort_flux(fij, fji, F_ij, F_ji, dir)
         F_num   = muscl.flux(f_L, f_R, F_L, F_R, eq)
-        # (what the wall faces' residual needs of the pair besides: the slot's full-order weight, its distance, whether it is
-        # below the full order and the sorted fluxes; nothing reads them for another flux)
+        # (what the wall faces' residual needs of the pair besides: the cached full-order slot weights, the distance, whether
+        # it is below the full order and the sorted fluxes; nothing reads them for another flux. The weights go in as the
+        # buffer, read at the slot only by the faces: without the divergence cache `dw` is empty)
         wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, wall_k, w_k, dir, F_num, f_L, f_R,
-                                    (dw[global_idx], dist_k, below, F_L, F_R))
+                                    (dw, dist_k, below, F_L, F_R))
 
         dwv = _frame_dw(eq, f_i, fij, fji)                                   # w_ij − w_i (zero outside the Lagrangian frame)
         # the volume term (w_ij − w_i) ⊗ U_i of the point-value form; a frame that tracks the volume rate carries the
