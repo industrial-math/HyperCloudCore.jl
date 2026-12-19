@@ -572,6 +572,7 @@ function _snap_near_wall!(inner, ghosts, near, geom::GeometricDomain{GEO, D, T},
             push!(ghosts, pos)                         # farther than the lower bound suggested
             continue
         end
+        n = _grid_projection_normal(geom.shape, pos, n)
         s = wrap(pos - φ * n)
         geom.is_interior(s) || (s = wrap(pos - (φ + 64 * eps(T) * max(one(T), maximum(abs, pos))) * n))   # rounding
         k = key(s)
@@ -602,7 +603,7 @@ function _corner_ghost(geom::GeometricDomain{GEO, D, T}, posed, p, h_snap::T, wr
     for q in posed
         sq = signed_distance(q, p)
         abs(sq) < h_snap || continue
-        n = boundary_normal(q, p)
+        n = _grid_projection_normal(q, p, boundary_normal(q, p))
         s = _is_interior(geom, wrap(p + h_snap * n), zero(T)) ? -one(T) : one(T)   # the direction out of the region
         return wrap(p + s * (abs(sq) + h_snap) * n)
     end
@@ -616,6 +617,7 @@ function _push_out(geom::GeometricDomain{GEO, D, T}, pos, h_snap::T, wrap) where
     for _ in 1:4
         φ, n, _, _ = boundary_probe(geom.shape, p)
         φ >= h_snap * (1 - T(1e-6)) && break
+        n = _grid_projection_normal(geom.shape, p, n)
         p = wrap(p + (h_snap - φ) * n)
     end
     return p
@@ -627,8 +629,16 @@ function _reflect_inside(geom::GeometricDomain, pos, lattice, wrap)
     geom.shape === nothing && return lattice
     n, φ = wall_geometry(geom, pos)
     isfinite(φ) || return lattice
+    n = _grid_projection_normal(geom.shape, pos, n)
     p = wrap(pos - 2φ * n)
     return geom.is_interior(p) ? p : lattice
+end
+
+# A grid point projected onto one of two equally near faces follows its face
+# tag, just as a reflected ghost does. The distance query still follows its
+# closest displacement.
+@inline function _grid_projection_normal(shape, x, n)
+    return _local_face_tolerance(shape) && _tied_face_projections(shape, x) ? boundary_probe(shape, x)[5] : n
 end
 
 """

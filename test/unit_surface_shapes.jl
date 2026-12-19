@@ -727,6 +727,7 @@ end
             @test distance_error <= 32eps(T)
         end
         @test all(j -> iszero(a.core.wall_curvatures[match[j]]) && iszero(m.core.wall_curvatures[j]), ghosts)
+        return a, m, match
     end
 
     for T in (Float32, Float64)
@@ -740,8 +741,9 @@ end
 
         @testset "Square obstacle on a symmetric lattice ($T)" begin
             channel = Cuboid(T.((-1, -0.5)), T.((1, 0.5)))
-            check_ghosts(channel - Tagged(solid, t -> t + 4),
-                         channel - PolylineShape(corners, loop; tags = tags .+ 4), h, Val(2))
+            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4),
+                                                           channel - PolylineShape(corners, loop; tags = tags .+ 4), h, Val(2))
+            @test analytic_grid.core.positions[match] == mesh_grid.core.positions[1:mesh_grid.meta.N]
         end
 
         @testset "Forward-facing step ($T)" begin

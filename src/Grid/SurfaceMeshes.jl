@@ -1068,11 +1068,9 @@ end
     d = b - a
     t = clamp(dot(x - a, d) / dot(d, d), zero(T), one(T))
     feat = t <= zero(T) ? 1 : t >= one(T) ? 2 : 0
-    # Keep the displacement in segment-local coordinates and use the closer
-    # endpoint, especially near a vertex of an oblique segment.
-    dx = x - (t <= T(0.5) ? a : b)
+    # Keep the displacement in segment-local coordinates.
     n = m.snormal[s]
-    feat == 0 && (dx = dot(dx, n) * n)
+    dx = feat == 1 ? x - a : feat == 2 ? x - b : dot(x - a, n) * n
     return dx, feat, SVector{2, T}(1 - t, t)
 end
 
