@@ -665,8 +665,7 @@ end
         @test tag == boundary_tag(box, x) == 2 && nf == SVector{3, T}(1, 0, 0)
         @test n == SVector{3, T}(0, 0, 1)
         chamber = Cuboid(T.((-1, -1, -1)), T.((2, 2, 2)))
-        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) ==
-              HyperCloudCore._ghost_geometry(GeometricDomain(chamber - box), x) == (-nf, 5e)
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) == (-nf, 5e)
         x = SVector(30e, 26e, 1 - 26e)
         @test boundary_tag(mesh, x) == boundary_tag(box, x) == 1
 
@@ -753,6 +752,54 @@ end
     end
 end
 
+@testset "Hidden cutter wall and exact rim projections" begin
+    hc = HyperCloudCore
+    v, f, tags = _l_prism()
+    square, faces, cube_tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
+    edges = [(1, 2), (2, 3), (3, 4), (4, 1)]
+    for T in (Float32, Float64)
+        e = eps(T)
+        a = Cuboid(T.((-1, -1)), T.((2, 2)))
+        b = Cuboid(T.((0, 0)), (1 + e, one(T)))
+        c = Cuboid(T.((-2, -2)), T.((3, 0.9375)))
+        poly = PolylineShape{T}([(0, 0), (1 + e, 0), (1 + e, 1), (0, 1)], edges; tags = [3, 2, 4, 1])
+        h = T(0.375)
+        x = SVector{2, T}(0.875, 0.875)
+        for cutter in (b, poly)
+            geom = GeometricDomain(setdiff(a, Tagged(cutter, t -> 4 + t), Tagged(c, t -> 8 + t)))
+            grid = ParticleGrid(geom, (h, h), ExponentialWeightFunction(one(T), T(2.5) * h), 1)
+            nearby = findall(p -> norm(p - x) < T(0.24), grid.core.positions[1:grid.meta.N])
+            @test length(nearby) == 1 && !grid.core.is_boundary[only(nearby)]
+        end
+
+        x = SVector{3, T}(1.125, 1.125, 1.0625)
+        function rim_geometry(p)
+            geom = GeometricDomain(TriangleSurface{T}(v, f[p]; tags = tags[p]))
+            return (boundary_tag(geom.shape, x), hc._ghost_geometry(geom, x),
+                    hc._reflect_inside(geom, x, zero(x), identity))
+        end
+        rim = rim_geometry(eachindex(f))
+        @test isequal(rim, rim_geometry(reverse(eachindex(f))))
+        @test rim == (3, (SVector{3, T}(0, 1, 0), T(0.125)), zero(x))
+
+        chamber = Cuboid(T.((-1, -1, -1)), T.((2, 2, 2)))
+        cube = Cuboid(T.((0, 0, 0)), T.((1, 1, 1)))
+        mesh = TriangleSurface{T}(square, faces; tags = cube_tags)
+        poly = PolylineShape{T}([(0, 0), (1, 0), (1, 1), (0, 1)], edges; tags = [3, 2, 4, 1])
+        ext = Extruded(poly, 3, 0, 1; cap_tags = (5, 6))
+        x = SVector(1 - 5e, T(0.5), 1 - 2e)
+        n = SVector{3, T}(-1, 0, 0)
+        for cutter in (cube, mesh, ext)
+            geom = GeometricDomain(chamber - cutter)
+            @test boundary_tag(geom.shape, x) == 2
+            offset = cutter === cube ? 2e : 5e
+            @test hc._ghost_geometry(geom, x) == (n, offset)
+            expected = cutter === cube ? zero(x) : SVector(1 + 5e, x[2], x[3])
+            @test hc._reflect_inside(geom, x, zero(x), identity) == expected
+        end
+    end
+end
+
 @testset "Mesh face weights agree across BVH orders" begin
     hc = HyperCloudCore
     v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))
@@ -812,9 +859,17 @@ end
 
         @testset "Square obstacle on a symmetric lattice ($T)" begin
             channel = Cuboid(T.((-1, -0.5)), T.((1, 0.5)))
-            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4),
-                                                           channel - PolylineShape(corners, loop; tags = tags .+ 4), h, Val(2))
-            @test analytic_grid.core.positions[match] == mesh_grid.core.positions[1:mesh_grid.meta.N]
+            obstacle = channel - PolylineShape(corners, loop; tags = tags .+ 4)
+            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4), obstacle, h, Val(2))
+            @test all(1:mesh_grid.meta.N) do j
+                p = analytic_grid.core.positions[match[j]]
+                q = mesh_grid.core.positions[j]
+                p == q && return true
+                # The mesh can snap exactly to its selected face while the
+                # cuboid nudges the projected point inside by round-off.
+                return !mesh_grid.core.is_boundary[j] && iszero(signed_distance(obstacle, q)) &&
+                       maximum(abs, p - q) <= 64eps(T) * max(one(T), maximum(abs, q))
+            end
         end
 
         @testset "Forward-facing step ($T)" begin

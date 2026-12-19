@@ -832,17 +832,6 @@ struct _FaceGeometry{D, T}
     separate::Bool
 end
 _face_geometry(::AbstractShape, x) = nothing
-@inline function _face_geometry(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
-    # On a rounded interior tie the selected plane can be farther away
-    # than the minimum used for the signed distance.
-    distance = signed_distance(b, x)
-    distance < zero(T) || return nothing
-    tag, axis, sign = _box_face(b, x)
-    offset = sign > zero(T) ? x[axis] - b.maxs[axis] : b.mins[axis] - x[axis]
-    offset < distance || return nothing
-    n = Space{D, T}(ntuple(d -> d == axis ? sign : zero(T), Val(D)))
-    return _FaceGeometry(distance, n, tag, n, offset, offset * n, true)
-end
 @inline function _face_geometry(s::Tagged, x)
     w = _face_geometry(s.shape, x)
     w === nothing && return nothing
@@ -861,8 +850,19 @@ end
 @inline _face_geometry(s::Rotated, x) = _rotate_face_geometry(s.R, _face_geometry(s.shape, _local(s, x)))
 @inline _face_geometry(s::Posed, x) = _rotate_face_geometry(s.motion.R, _face_geometry(s.shape, world_to_body(s.motion, x)))
 @inline _face_geometry(s::Moving{D, T}, x) where {D, T} = _face_geometry(Posed(s, zero(T)), x)
-@inline _face_geometry(s::UnionShape, x) = _select_piece(_face_geometry, s.shapes, x, min)
-@inline _face_geometry(s::IntersectionShape, x) = _select_piece(_face_geometry, s.shapes, x, max)
+@inline _face_geometry(s::UnionShape, x) = _composite_face_geometry(s, x, min)
+@inline _face_geometry(s::IntersectionShape, x) = _composite_face_geometry(s, x, max)
+@inline function _composite_face_geometry(s, x::Space{D, T}, pick) where {D, T}
+    w = _select_piece(_face_geometry, s.shapes, x, pick)
+    if w !== nothing && w.separate
+        # Another piece can hide the chosen mesh wall. Let the ordinary
+        # wall query refine the projection in that case.
+        p = x - w.displacement
+        tol = 64eps(T) * max(one(T), maximum(abs, p))
+        abs(signed_distance(s, p)) <= tol || return nothing
+    end
+    return w
+end
 
 # Query x selects the face. The point p on its reflection plane can lie beyond that face's edges.
 # Shapes with a face-specific estimate opt in here; the fallback preserves the two-argument wall hook.

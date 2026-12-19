@@ -111,7 +111,7 @@ end
 @inline function _closest_query(m, x::SVector{D, T}, closest::F) where {D, T, F}
     # The L1 norm bounds any normal coordinate for BVH pruning.
     scale = sum(abs, x)
-    exact, opposite, reselect, _ = _closest_candidates(m, x, closest, scale, nothing)
+    exact, opposite, reselect, _, _ = _closest_candidates(m, x, closest, scale, nothing)
     best, e, dx, feat, bary = exact
     inside = _negative_side(m, e, feat, dx)
     if _sq_tie(best, opposite)
@@ -121,15 +121,16 @@ end
     d = sqrt(best)
     f, weights, sharp, offset, plane_scale = _feature_face(m, x, e, dx, feat, bary)
     selected = (f, weights, sharp, dx)
+    separate = false
     if reselect
         priority = (offset, plane_scale)
         reference = (exact, m.component[e], inside, priority, selected)
-        candidate, _, _, complete = _closest_candidates(m, x, closest, scale, reference)
+        candidate, _, _, complete, separate = _closest_candidates(m, x, closest, scale, reference)
         if complete != priority
             # A coplanar seam can hide an incident plane. Lock the complete
             # priority before comparing faces when another element supplied it.
             reference = (exact, m.component[e], inside, complete, selected)
-            candidate, _, _, _ = _closest_candidates(m, x, closest, scale, reference)
+            candidate, _, _, _, separate = _closest_candidates(m, x, closest, scale, reference)
         end
         if candidate[1] != f || !_same_projection(dx, candidate[4], d)
             selected = candidate
@@ -138,7 +139,6 @@ end
     s = inside ? -one(T) : one(T)
     n = iszero(d) ? _unit(_pseudonormal(m, e, feat)) : s * dx / d
     f, weights, sharp, selected_dx = selected
-    separate = !_same_projection(dx, selected_dx, d)
     return s * d, n, f, weights, sharp, selected_dx, separate
 end
 
@@ -147,6 +147,7 @@ function _closest_candidates(m, x::SVector{D, T}, closest::F, scale::T, referenc
     best = locked ? reference[1][1] : T(Inf)
     negative, positive = T(Inf), T(Inf)
     reselect = false
+    separate = false
     b = m.bvh
     exact = (best, Int32(0), zero(x), 0, zero(x))
     geometry_key = (best, typemax(Int32), true, typemax(Int32))
@@ -197,6 +198,9 @@ function _closest_candidates(m, x::SVector{D, T}, closest::F, scale::T, referenc
                     if !side && ref_offset > zero(T)
                         _distance_tie(dot(dx, nf), ref_offset, coord) || continue
                     end
+                    # Preserve a separate wall projection even when the
+                    # distance winner already supplies the selected wall.
+                    separate |= !_same_projection(dx, anchor[3], sqrt(best))
                     key = (m.tags[f], d2, feat != 0, f, e)
                     if key < face_key
                         face_key = key
@@ -232,7 +236,7 @@ function _closest_candidates(m, x::SVector{D, T}, closest::F, scale::T, referenc
             end
         end
     end
-    return locked ? selected : exact, max(negative, positive), reselect, priority
+    return locked ? selected : exact, max(negative, positive), reselect, priority, separate
 end
 
 # -------------------------------------------------------------------------

@@ -178,12 +178,11 @@ end
     i, j = _ext_axes(e)
     return Space{3, T}(ntuple(d -> d == i ? v[1] : d == j ? v[2] : w, Val(3)))
 end
-@inline function _extrusion_side(s, y)
-    wall = _face_geometry(s, y)
-    wall === nothing || return wall.distance, wall.normal, wall.tag, wall.face_normal, wall
+@inline function _extrusion_side(s, y, ::Nothing)
     qs, n, tag, _, nf = boundary_probe(s, y)
-    return qs, n, tag, nf, nothing
+    return qs, n, tag, nf
 end
+@inline _extrusion_side(s, y, w::_FaceGeometry) = (w.distance, w.normal, w.tag, w.face_normal)
 @inline _ext_caps(e::Extruded{T}, z::T) where {T} = isinf(e.lo) ? (T(-Inf), T(-Inf)) : (e.lo - z, z - e.hi)
 
 function signed_distance(e::Extruded{T}, x::Space{3, T}) where {T}
@@ -195,9 +194,8 @@ function _inside(e::Extruded{T}, x::Space{3, T}) where {T}
     y, z = _ext_split(e, x)
     return _inside(e.shape, y) && z >= e.lo && z <= e.hi
 end
-function _extruded_probe(e::Extruded{T}, x::Space{3, T}) where {T}
-    y, z = _ext_split(e, x)
-    qs, n2, t2, nf2, side = _extrusion_side(e.shape, y)
+function _extruded_probe(e::Extruded{T}, x::Space{3, T}, y, z, side) where {T}
+    qs, n2, t2, nf2 = _extrusion_side(e.shape, y, side)
     ql, qh = _ext_caps(e, z)
     qz = max(ql, qh)
     # Compare planes at a rim. The selected side can have a different
@@ -205,7 +203,8 @@ function _extruded_probe(e::Extruded{T}, x::Space{3, T}) where {T}
     side_plane = side === nothing ? qs * sum(n2 .* nf2) : side.face_distance
     # Inside, the finite side can be farther away than the extension of its plane.
     side_priority = qs > zero(T) ? side_plane : qs
-    tag, which = _prism_face(side_priority, ql, qh, t2, e.cap_tags, maximum(abs, x))
+    scale = maximum(abs, x)
+    tag, which = _prism_face(side_priority, ql, qh, t2, e.cap_tags, scale)
     ez = _ext_lift(e, zero(Space{2, T}), one(T))
     nf = which == 0 ? _ext_lift(e, nf2, zero(T)) : which == 1 ? -ez : ez
     dz = qz > zero(T) ? (ql > qh ? -qz : qz) : zero(T)
@@ -216,16 +215,33 @@ function _extruded_probe(e::Extruded{T}, x::Space{3, T}) where {T}
     end
     distance = _prism_distance(qs, qz)
     probe = (distance, n, tag, nothing, nf)
-    separate = which == 0 && side !== nothing && side.separate
-    displ = separate ? _ext_lift(e, side.displacement, dz) : distance * n
+    side === nothing && return probe, which, nothing
+    # Inside a capped extrusion, the nearest side and cap projections
+    # lie on different walls even if the cross-section has a unique side.
+    side_cap_tie = qs < zero(T) && qz < zero(T) && _distance_tie(qs, qz, scale)
+    separate = side_cap_tie || (which == 0 && side.separate)
     plane = which == 0 ? side_plane : which == 1 ? ql : qh
+    displ = if separate
+        which == 0 ? _ext_lift(e, side.displacement, dz) : plane * nf
+    else
+        distance * n
+    end
     return probe, which, _FaceGeometry(distance, n, tag, nf, plane, displ, separate)
+end
+@inline function _extruded_probe(e::Extruded, x)
+    y, z = _ext_split(e, x)
+    return _extruded_probe(e, x, y, z, _face_geometry(e.shape, y))
 end
 boundary_probe(e::Extruded{T}, x::Space{3, T}) where {T} = _extruded_probe(e, x)[1]
 boundary_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[2]
 boundary_tag(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[3]
 boundary_face_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[5]
-@inline _face_geometry(e::Extruded, x) = _extruded_probe(e, x)[3]
+@inline function _face_geometry(e::Extruded, x)
+    y, z = _ext_split(e, x)
+    side = _face_geometry(e.shape, y)
+    side === nothing && return nothing
+    return _extruded_probe(e, x, y, z, side)[3]
+end
 boundary_hessian(e::Extruded{T}, x::Space{3, T}) where {T} = _extruded_hessian(e, x, x, (s, _, p) -> boundary_hessian(s, p))
 _face_hessian(e::Extruded, x, p) = _extruded_hessian(e, x, p, _ghost_hessian)
 
