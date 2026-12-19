@@ -226,6 +226,17 @@ differently in its two slots:
 - A lid that slides along itself as a moving piece and a piston change the content by the flux of their motion
   ($5\cdot10^{-3}$ and $1\cdot10^{-3}$ to $t = 0.5$ on the box); these are not budgets of a closed vessel.
 
+For the discrete-transport regression, the table gives the relative mass change after ten SSPRK3 steps on
+MLS volumes. The MUSCL3 runs use `MOODu1` with `EPD1`. Mass sums use Float64 in both precisions.
+
+| run | Float64 before → now | Float32 before → now |
+|:--|:--|:--|
+| 12² disc, aligned flux | `-5.71e-3 → +6.7e-16` | `-5.39e-3 → -8.1e-9` |
+| 32² disc, aligned flux, plain order drops | `+4.878e-4 → +4.871e-4` | `+4.906e-4 → +4.871e-4` |
+| 32² disc, Rusanov, plain order drops | `-9.24e-4 → -7.08e-4` | `-9.24e-4 → -7.08e-4` |
+| 16² periodic channel, Rusanov, plain order drops | `+4.49e-4 → -2.49e-4` | `+3.47e-4 → -2.49e-4` |
+| 12² disc, first-order Rusanov with moment correction | `+7.46e-4 → 0` | `+7.46e-4 → +4.9e-9` |
+
 The closure of a moving wall's pair in the frame of the wall replaced, in 0.9, a closure in the physics package with the
 velocities split at 0 and the flux of the wall's motion subtracted. The two differ only for velocity nodes between 0 and
 $w_d$. None lie there in the pistons above, which give the same runs; at 0.5 on the same grid of 16 velocities the mass

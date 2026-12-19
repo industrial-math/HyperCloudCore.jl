@@ -5,9 +5,9 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_
 # =========================================================================
 #
 # The scheme's budget of a conserved quantity with the content Σ_i V_i U_i (face vectors S_ij = 2 V_i c_ij, zero-sum
-# weights, no volume for a ghost) is exact:
+# weights, no volume for a ghost) takes the two directed fluxes of each interior pair:
 #
-#     d/dt Σ V U = −Σ_i Σ_{ghost g} S_ig ⋅ F*_ig  −  Σ_{pairs of interior particles} (S_ij + S_ji) ⋅ F*_ij .
+#     d/dt Σ V U = −Σ_i Σ_{ghost g} S_ig ⋅ F*_ig  −  Σ_{pairs of interior particles} (S_ij ⋅ F*_ij + S_ji ⋅ F*_ji).
 #
 # A wall that holds the gas has to make both sums vanish for the mass, and a ghost particle cannot: it carries one
 # state (the mirror image across its face, with an emission balanced along its normal at its wall point), while the

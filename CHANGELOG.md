@@ -12,21 +12,26 @@ changelog.
 
 ### Fixed
 
-- Conservative walls (`WallFaces`) keep the content of a closed vessel with curved or oblique walls to round-off.
+- Conservative walls (`WallFaces`) keep the species mass of a closed lattice vessel with curved or oblique walls to round-off
+  when the wall budget covers the pair defects and there are no MOOD order drops on plain interior particles.
   Two parts of the interior's pair budget were not handed back: the defects of the face vectors reach a third ring of
   particles next to a curved wall (the band now holds the layer, the band and an outer ring, whose residual is handed to
   the band particles of its stencil), and a pair along a tied axis (a zero component of its distance) was upwinded with
   the partner's state on the left in both slots, so its two slots carried different fluxes. In a run with wall faces a
-  zero component of the distance now takes the sign of the first nonzero one (antisymmetric, so both slots sort
-  alike; for every particle of the run), and a particle that MOOD lowered counts the pair with its own and its
-  partner's actual face vectors. A closed 2-D vessel (a disc in a lattice of 18² particles, 10² velocities, block BGK,
+  zero component of the distance now takes the sign of the first nonzero one, so displacement-based sorting agrees
+  across both slots. Accounted slots contribute their actual flux and cancel their cached shares
+  with a shared ordering, including when aligned fluxes change direction after a MOOD drop. First-order moment
+  dissipation of accounted pairs enters the same residual. A closed 2-D vessel (a disc in a lattice of 18² particles, 10² velocities, block BGK,
   MUSCL2, to `t = 0.5`) changed its content by `-1.1e-5` and now by `-1.6e-13`; the octagon, 16-gon and 128-gon by
   `2.8e-5`, `-1.9e-5`, `-1.2e-5` and now below `2e-13`; MOODk with MUSCL3 by `4.6e-5`, now `2.8e-13`. Aligned boxes stay
-  conserved (`1.7e-13`). The densities of such runs change: by `1.2e-4` on average and `8e-4` at most on the disc,
+  conserved (`1.7e-13`). With MOOD drops on plain interior particles, the relative drift fell from `-9.24e-4` to
+  `-7.08e-4` in a 32² Rusanov disc and from `+4.49e-4` to `-2.49e-4` in a 16² periodic channel in Float64.
+  The densities vary by `1.2e-4` on average and `8e-4` at most on the BGK disc,
   up to `5e-4` on the aligned box (the sorting of the tied axes). Runs without conservative walls are bit for bit
   unchanged (52 of the 57 comparison configurations; the five with conservative walls are 1-D and change by
   `1e-15` to `1e-14`, the one with a free body by `5.5e-4`). Cost: no new buffers (the outer ring reuses the
-  role byte), two small launches more per stage; a step of the disc at 36² took 1 to 4 % longer with Polyester and
+  role and tag buffers), one extra pass per closure (including MOOD recomputations), one per geometry rebuild,
+  and one tag pass per rebuild for local wall faces. A step of the disc at 36² took 1 to 4 % longer with Polyester and
   the same within the noise (±3 %) with the KernelAbstractions CPU backend (4 threads, medians of 5 runs, two rounds).
   On sm_70 the flux kernel of the band takes 48 instead of 40 bytes of stack, its rare branch 376 instead of 352; the
   plain flux kernel 252 instead of 250 registers, without local memory.
