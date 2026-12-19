@@ -198,9 +198,12 @@ function _closest_candidates(m, x::SVector{D, T}, closest::F, scale::T, referenc
                     if !side && ref_offset > zero(T)
                         _distance_tie(dot(dx, nf), ref_offset, coord) || continue
                     end
-                    # Preserve a separate wall projection even when the
-                    # distance winner already supplies the selected wall.
-                    separate |= !_same_projection(dx, anchor[3], sqrt(best))
+                    # A clamped point at a planar subdivision is redundant.
+                    if !separate && !_same_projection(dx, anchor[3], sqrt(best))
+                        na = _face_normal(m, ref_face[1])
+                        plane_tol = 8eps(T) * max(coord, sqrt(best))
+                        separate = !(_same_projection(nf, na, one(T)) && abs(dot(dx - anchor[3], na)) <= plane_tol)
+                    end
                     key = (m.tags[f], d2, feat != 0, f, e)
                     if key < face_key
                         face_key = key

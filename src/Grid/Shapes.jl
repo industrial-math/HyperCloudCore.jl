@@ -852,15 +852,16 @@ end
 @inline _face_geometry(s::Moving{D, T}, x) where {D, T} = _face_geometry(Posed(s, zero(T)), x)
 @inline _face_geometry(s::UnionShape, x) = _composite_face_geometry(s, x, min)
 @inline _face_geometry(s::IntersectionShape, x) = _composite_face_geometry(s, x, max)
-@inline function _composite_face_geometry(s, x::Space{D, T}, pick) where {D, T}
+@inline function _composite_face_geometry(s, x, pick)
     w = _select_piece(_face_geometry, s.shapes, x, pick)
-    if w !== nothing && w.separate
-        # Another piece can hide the chosen mesh wall. Let the ordinary
-        # wall query refine the projection in that case.
-        p = x - w.displacement
-        tol = 64eps(T) * max(one(T), maximum(abs, p))
-        abs(signed_distance(s, p)) <= tol || return nothing
-    end
+    return _exposed_face_geometry(s, x, w)
+end
+@inline function _exposed_face_geometry(s, x::Space{D, T}, w) where {D, T}
+    (w === nothing || !w.separate) && return w
+    # A composite can hide the selected projection. Fall back to wall refinement.
+    p = x - w.displacement
+    tol = 64eps(T) * max(one(T), maximum(abs, p))
+    abs(signed_distance(s, p)) <= tol || return nothing
     return w
 end
 

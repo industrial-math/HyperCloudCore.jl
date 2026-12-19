@@ -800,6 +800,39 @@ end
     end
 end
 
+@testset "Extruded unions skip hidden side projections" begin
+    for T in (Float32, Float64), cap in (one(T), one(T) - eps(T))
+        a = PolylineShape{T}([(0, 0), (1, 0), (1, 1), (0, 1)],
+                             [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [3, 2, 4, 1])
+        b = Cuboid(T.((0.8125, 0)), T.((1.5, 1)))
+        shape = complement(Extruded(union(a, b), 3, 0, cap))
+        geom = GeometricDomain(shape; is_periodic = true, mins = (-1, -1, -1), maxs = (2, 2, 2), volume = T(25.5))
+        x = SVector{3, T}(0.875, 0.5, 0.875)
+        p = SVector(x[1], x[2], cap)
+        h = T(0.375)
+        grid = ParticleGrid(geom, (h, h, h), ExponentialWeightFunction(one(T), T(2.5) * h), 1)
+        nearby = findall(q -> norm(q - x) < T(0.24), grid.core.positions[1:grid.meta.N])
+        @test length(nearby) == 1
+        if length(nearby) == 1
+            i = only(nearby)
+            @test (grid.core.positions[i], grid.core.is_boundary[i], grid.core.tags[i]) == (p, false, 0)
+        end
+        @test HyperCloudCore._ghost_geometry(geom, x) == (SVector{3, T}(0, 0, -1), cap - x[3])
+        @test HyperCloudCore._reflect_inside(geom, x, zero(x), identity) == 2p - x
+    end
+end
+
+@testset "Flat face subdivisions preserve reflection" begin
+    for T in (Float32, Float64), refine in 0:1
+        v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.); refine)
+        geom = GeometricDomain(TriangleSurface{T}(v, f; tags))
+        z = T(0.5) - sqrt(eps(T)) / 4
+        x = SVector(T(1.125), T(1.0625), z)
+        lattice = SVector(one(T), one(T), z)
+        @test HyperCloudCore._reflect_inside(geom, x, lattice, identity) == SVector(T(0.875), T(0.9375), z)
+    end
+end
+
 @testset "Mesh face weights agree across BVH orders" begin
     hc = HyperCloudCore
     v, f, tags = _box_mesh((0., 0., 0.), (1., 1., 1.))

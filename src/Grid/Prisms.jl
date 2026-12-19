@@ -240,7 +240,7 @@ boundary_face_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(
     y, z = _ext_split(e, x)
     side = _face_geometry(e.shape, y)
     side === nothing && return nothing
-    return _extruded_probe(e, x, y, z, side)[3]
+    return _exposed_face_geometry(e, x, _extruded_probe(e, x, y, z, side)[3])
 end
 boundary_hessian(e::Extruded{T}, x::Space{3, T}) where {T} = _extruded_hessian(e, x, x, (s, _, p) -> boundary_hessian(s, p))
 _face_hessian(e::Extruded, x, p) = _extruded_hessian(e, x, p, _ghost_hessian)
