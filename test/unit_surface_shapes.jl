@@ -1132,8 +1132,14 @@ end
     stored = copy(mi.corner_curvatures)
     foreach(k -> fill!(k, 7.0), Kin)
     @test [boundary_hessian(mi, x) for x in pts] == serial && mi.corner_curvatures == stored
+    # An already typed input vector is copied too: replacing its entries afterwards changes nothing
+    Kt = copy(K)
+    @test Kt isa Vector{SMatrix{3, 3, Float64, 9}}
+    mt = TriangleSurface(v, f; tags, corner_curvatures = Kt)
+    fill!(Kt, SMatrix{3, 3}(7.0I))
+    @test mt.corner_curvatures !== Kt && mt.corner_curvatures == K && [boundary_hessian(mt, x) for x in pts] == serial
     # Wall points of a cloud: zero curvature on the flats, about 1/r across the half cylinders (the stored curvature is
-    # that of the parallel surface through the particle)
+    # the selected wall Hessian projected into the tangent basis of the stored normal)
     pg = ParticleGrid(GeometricDomain(m), (0.1, 0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
     c = pg.core
     motion = hc.GhostMotion(Val(3), Float64)
@@ -1159,6 +1165,15 @@ end
     @test p32.corner_curvatures isa Vector{Float32} && boundary_hessian(p32, SVector{2, Float32}(arc2[1])) isa SMatrix{2, 2, Float32, 4}
     @test _probe_alloc(p2, arc2[1]) == _probe_alloc(pv2, arc2[1])
     Base.JLOptions().check_bounds == 1 || @test _probe_alloc(p2, arc2[1]) == 0 && _probe_alloc(p32, SVector{2, Float32}(arc2[1])) == 0
+    # Distinct ends: the start of a segment at 2s - 1, its end at 2s. On the unit square (segment 1 from (0, 0) to
+    # (1, 0) with 1 and 2) the Hessian at x = 0.25 is 1.25 (1.75 with the pair swapped); the shared vertex (1, 0) ends
+    # segment 1 (tag 1, value 2) and starts segment 2 (tag 2, value 3), and each side interpolates its own value
+    q = SVector{2, Float64}[(0, 0), (1, 0), (1, 1), (0, 1)]
+    sq = PolylineShape(q, [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [1, 2, 3, 4], corner_curvatures = collect(1.0:8.0))
+    for (x, tag, h) in ((SVector(0.25, -0.5), 1, 1.25), (SVector(0.75, -0.5), 1, 1.75), (SVector(0.95, 0.02), 1, 1.95),
+                        (SVector(1.02, 0.05), 2, 3.05), (SVector(1.5, 0.25), 2, 3.25), (SVector(0.25, 1.5), 3, 5.75))
+        @test boundary_tag(sq, x) == tag && tr(boundary_hessian(sq, x)) ≈ h
+    end
 
     # Load checks: one of the two keywords, one finite (symmetric) value per corner
     @test occursin("give one of them, not both", msg(() -> TriangleSurface(v, f; tags, curvatures = Hv, corner_curvatures = K)))
