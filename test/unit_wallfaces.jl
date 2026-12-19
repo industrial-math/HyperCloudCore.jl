@@ -406,14 +406,16 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         nbr(i) = (pg.neighbor.indices[k] for k in pg.neighbor.ranges[i])
         @test count(==(0x03), role) > 0 && all(i -> (role[i] == 0x00) == pg.core.is_boundary[i], 1:pg.meta.N)
         @test all(i -> (role[i] == 0x03) == (!pg.core.is_boundary[i] && role[i] ∉ (0x01, 0x02) && any(j -> role[j] == 0x01, nbr(i))), 1:pg.meta.N)
-        # the lattice has tied pairs whose face vectors are not along the pair (the transverse weight of a stencil cut by the wall)
-        dist, rev = HyperCloudCore.get_distances(pg), Array(w.rev)
+        # Check the slots of the three rings, where the reverse weights are populated. A stencil cut by the wall
+        # gives some tied pairs a transverse face-vector component.
+        dist, rev = HyperCloudCore.get_distances(pg), w.rev
+        near_slots = (k for i in findall(!iszero, role) for k in pg.neighbor.ranges[i])
         @test any(rev[k][1] > 0 && any(iszero, dist[k]) && abs(rev[k][2 + (iszero(dist[k][1]) ? 0 : 1)]) > 1e-8
-                  for i in 1:pg.meta.N if !iszero(role[i]) for k in pg.neighbor.ranges[i])
+                  for k in near_slots)
         # the box
         _, _, _, cb = vessel_run(closed(Tagged(Cuboid((0.1, 0.1), (0.9, 0.9)), 1)))
         @test abs(cb) < 1e-13
-        # Adaptive divergence at order 2 fits degree 1, so a drop can change both a slot weight and its aligned ordering.
+        # With adaptive divergence the order-3 to order-2 drop uses a degree-1 fit and can flip an aligned slot's ordering.
         mood = MOOD(EPD1(), MOODu1(1e-3))
         _, _, ts3, c3 = vessel_run(disc; order = 3, mood)
         @test any(mood_flags(ts3)) && abs(c3) < 1e-13
@@ -436,12 +438,19 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         HyperCloudCore.compute_explicit_rhs!(ta, eq2, pa, K, ta.K_X_stages[1], ta.K_V_stages[1], ta.V_stages[1], pa.rhos, 0.0, true)
         @test abs(sum(pa.core.volumes[i] * sum(K[i]) for i in 1:pa.meta.N if !pa.core.is_boundary[i])) < 1e-12
 
-        # Larger clouds have plain particles that can drop order. The closure corrects the near residual and leaves
-        # the plain drops outside the three-ring budget. Bound the observed drift in both geometries.
+        # Plain drops leave a residual outside the three-ring budget. These are drift bounds for the measured runs.
         _, _, _, cd, pd = vessel_run(disc; n = 32, order = 3, mood)
         @test pd && abs(cd) < 8e-4
+        # The aligned 32² bound also accepts main's drift of +4.878e-4.
         _, _, _, cad, pad = vessel_run(disc; n = 32, order = 3, mood, inner = AlignedRusanovFlux())
         @test pad && abs(cad) < 5e-4
+        @testset "40² aligned disc: bounded mass drift with plain MOOD drops" begin
+            # Main drifts by +1.97e-4 and the new closure by +3.26e-4. Correcting the near-wall defects can remove
+            # cancellation with the residual from plain particles that drop order.
+            _, _, _, drift, plain_drop = vessel_run(disc; n = 40, order = 3, mood, inner = AlignedRusanovFlux())
+            @test plain_drop
+            @test abs(drift) < 1e-3
+        end
         channel = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0);
                             bc_map = Dict{Int, AbstractBoundaryCondition}(3 => wall, 4 => wall), is_periodic = (true, false))
         _, _, _, cc = vessel_run(channel; n = 16)
