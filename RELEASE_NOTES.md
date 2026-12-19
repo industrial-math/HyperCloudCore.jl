@@ -5,6 +5,13 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
+## Unreleased
+
+- Conservative walls (`WallFaces`) now hold the content of a closed vessel with curved, oblique or polygonal walls to
+  round-off (a disc: `-1.1e-5` before, `-1.6e-13` now, to `t = 0.5`). Runs with such walls change slightly (densities
+  by up to `8e-4` in that vessel, also on boxes, through the sorting of pairs along a tied axis); runs without them are
+  bit for bit unchanged. A step of such a run costs a few percent more.
+
 ## 0.12.0 (2026-12-18)
 
 - Cylinder wall queries handle points on oblique axes and include the full mantle in their bounds.

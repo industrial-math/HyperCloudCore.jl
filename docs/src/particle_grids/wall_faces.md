@@ -13,7 +13,8 @@ With the face vectors $S_{ij} = 2 V_i c_{ij}$ of the divergence weights (they su
 exactly. A wall holds the mass when both sums vanish for it.
 
 - **The pairs with the ghosts.** A ghost carries one state: the mirror image across its face, and for a kinetic wall an emission that is balanced along the normal of that face at its wall point. The flux through a pair has the pair's own direction and weight. The two do not match anywhere exactly, and next to a corner they have nothing to do with each other: a ghost is also the neighbour of particles on the other face's side, and through such a pair gas is exchanged between the two sides of the corner through the solid. On the orifice of the mixture study (a vessel whose separating wall has an opening) 86 % of the scheme's mass rate went through the 4 % of the ghost pairs whose connecting line crosses another face than the one the ghost mirrors.
-- **The pair defects of the interior.** $S_{ij} + S_{ji}$ vanishes on a lattice with uniform volumes and lives where the volumes vary, which is next to the walls (the volumes of a quadrature are smaller there: half a cell for a particle on the wall).
+- **The pair defects of the interior.** $S_{ij} + S_{ji}$ vanishes on a lattice with uniform volumes and lives where the volumes vary, which is next to the walls (the volumes of a quadrature are smaller there: half a cell for a particle on the wall). The MLS volumes vary over about a stencil's depth from the wall, the weights of a stencil cut by the wall are not antisymmetric either, so the defects reach two rings of particles beyond the ones that see a ghost.
+- **Pairs whose two slots carry different fluxes.** The budget above takes $F^*_{ji} = F^*_{ij}$. The flux pass sorts the two interface states of a slot per axis by the sign of the pair's distance, and along an axis where the distance is zero (a tied axis: the pairs along the other axis of a lattice) `sort_flux` takes the partner's state as the left one in both slots: the two slots upwind differently there, and a pair carries $S_{ij}\cdot F^*_{ij} + S_{ji}\cdot F^*_{ji}$. It matters where the face vectors have a component along the tied axis, which is next to a wall that cuts the stencils.
 
 ## What `WallFaces` does
 
@@ -26,7 +27,7 @@ exactly. A wall holds the mass when both sums vanish for it.
    ```
 
    $a$ what the particle sends, $b$ what the wall sends, and for a flux that is linear in the states the mass flux $a + \lambda b$ of the pair is zero by construction, whatever the direction of the pair and wherever the ghost sits. A pair with $a \le 0$ or $b \ge 0$ cannot be closed (the weights of a one-sided stencil can point that way) and keeps $U_i$ on both sides. Both numbers are sums over the axes of the half mass fluxes $\mathrm{mass}[F^*_d(U, 0)]$ and $\mathrm{mass}[F^*_d(0, U)]$ of the two states (per conserved quantity), which a pass before the flux pass evaluates once per layer particle; the pass of the wall pairs gets $\lambda$ of a pair from $2D$ numbers per side and quantity. The ghost's state enters the fluxes no more; it still enters the gradients of its neighbours and the stencils of the limiter and of MOOD.
-2. **The pair defects next to the wall are handed back through the wall's emission.** With the residual of a band particle $q$ (an interior particle with a layer particle in its stencil; a layer particle has a ghost of a closing wall in its stencil) and what a layer particle $p$ receives from the wall,
+2. **The pair defects next to the wall are handed back through the wall's emission.** The band holds three rings: the layer (the interior particles with a ghost of a closing wall in the stencil), the band particles with a layer particle in their stencil, and the outer ring with a band particle in its stencil. With the residual of such a particle $q$ and what a layer particle $p$ receives from the wall,
 
    ```math
    r_q = \mathrm{mass}\Big[\sum_j \sigma_{qj}\,(S_{qj} + S_{jq})\cdot F^*_{qj}\Big], \qquad e_p = 2 V_p \sum_g a_{pg},
@@ -38,7 +39,9 @@ exactly. A wall holds the mass when both sums vanish for it.
    \mu_p = \sum_{q \in \{p\}\cup\,\text{stencil}(p),\ \text{layer}} \frac{\tilde r_q}{Z_q}, \qquad Z_q = \sum_{p' \in \{q\}\cup\,\text{stencil}(q),\ \text{layer}} e_{p'},
    ```
 
-   where $\tilde r$ are the residuals after the band particles outside the layer have handed theirs to the layer particles of their stencil. So $\sum_p \mu_p e_p = \sum_q r_q$: the layer gets back what the band lost. The pieces of the budget do not vanish particle by particle for a consistent solution (they cancel over the depth of the layer), which is why the factor is spread over the stencil; $\mu$ is kept in $[-1, \text{cap}]$ (a wall emits no less than nothing).
+   where $\tilde r$ are the residuals after the outer ring has handed its residuals to the band particles of its stencil (in equal parts), and the band particles outside the layer theirs to the layer particles of their stencil (in proportion to $e$). So $\sum_p \mu_p e_p = \sum_q r_q$: the layer gets back what the band lost.
+
+   In a run with wall faces both slots of a pair sort its states alike: a tied axis takes the sign of the first nonzero component of the pair's distance, which is antisymmetric in the pair (for every particle, the plain ones too). The residual is each pair's own budget: a particle counts $(S_{qj} - (1 - \sigma)\bar S_{qj})\cdot F^*_{qj} + \sigma\,\bar S_{jq}\cdot F^*_{jq}$, with $\bar S$ the face vectors of the full-order fit. At full order that is the defect above; a particle MOOD lowered to another divergence fit puts its own face vector in place of the full-order one, so that the two particles of a pair inside the band add up to the pair's actual budget. (The aligned flux below the full order sorts each slot by the signs of its own weights; where the partner's slot sorts differently its flux is evaluated from the same interface states.) The pieces of the budget do not vanish particle by particle for a consistent solution (they cancel over the depth of the layer), which is why the factor is spread over the stencil; $\mu$ is kept in $[-1, \text{cap}]$ (a wall emits no less than nothing).
 
 The scaled emission is the scheme's own divergence of the emitted parts: it is contracted with the slot weights the flux pass took (the cached fit, or the dynamic fit of a particle MOOD lowered). MOOD's partial passes recompute the fluxes of some particles of a stage: the residuals of those are recomputed, the factors of all, and the others get the difference to the factor their right-hand side holds.
 
@@ -48,9 +51,9 @@ The scaled emission is the scheme's own divergence of the emitted parts: it is c
 |:-----|:-----|:-----|
 | half fluxes (and local faces) | the layer | the half mass fluxes of the particle's state (block pipeline: summed over its blocks); next to a wall with local faces its local face and the half fluxes in the wall's frame (a launch of its own) |
 | flux pass, away from the walls | role 0 | the flux the faces wrap, as without walls |
-| flux pass, next to the walls | band and layer | the same flux; the slots of the ghosts of closing walls are skipped, and the residual of the interior pairs is accumulated |
+| flux pass, next to the walls | outer ring, band and layer | the same flux; the slots of the ghosts of closing walls are skipped, and the residual of the interior pairs is accumulated |
 | wall pairs | the layer (whose fluxes are computed) | per slot of a ghost of a closing wall: the density of the emission from the half fluxes, the pair's flux difference $c \cdot (F^*(U_i, \lambda E + \chi U_i) - F(U_i))$ added to the right-hand side, what the particle sends, and what a pair that cannot be closed carries into the residual |
-| factors | band and layer | $Z$, the handing over and $\mu$ (three passes) |
+| factors | outer ring, band and layer | $Z$, the handing over (outer ring to band, band to layer) and $\mu$ (four passes) |
 | emission | the layer | $c \cdot F^*(0, \mu \lambda E)$ per slot of a ghost of a closing wall, subtracted from the right-hand side |
 
 The wall pairs and the emission loop over the particle's slots directly (no reconstruction, no MOOD order, no scheme dispatch); on a device they run, like the flux pass, once for the particles with the cached fit and once for the others (whose dynamic fit they factorise themselves).
@@ -73,7 +76,7 @@ What stays first order is the bookkeeping of the region: the sweep's volumes fol
 
 ## Results
 
-With the wall faces the vessel of the orifice keeps its content to about $10^{-4}$ ($10^{-3}$ without a limiter) where the mirrored ghosts lose or gain percents, the mass error of a hot-wall tube becomes second order instead of first, and the content no longer depends on where the cloud puts its particles relative to the walls. The tables (a hot-wall tube, the orifice vessel of the mixture study, a piston, a free body in a lid-driven cavity) are on the [Verification](@ref "Wall faces: mass budgets") page, the cost on the [Benchmarks](@ref "Cost of the wall faces") page.
+With the wall faces the vessel of the orifice keeps its content to about $10^{-4}$ ($10^{-3}$ without a limiter) where the mirrored ghosts lose or gain percents, the mass error of a hot-wall tube becomes second order instead of first, a closed 2-D vessel on a lattice (a disc, polygons, boxes) keeps $\sum V U$ to round-off, and the content no longer depends on where the cloud puts its particles relative to the walls. The tables (a hot-wall tube, the orifice vessel of the mixture study, a piston, a free body in a lid-driven cavity) are on the [Verification](@ref "Wall faces: mass budgets") page, the cost on the [Benchmarks](@ref "Cost of the wall faces") page.
 
 ## Scope
 
@@ -83,6 +86,14 @@ Two assumptions of the closure, met by the kinetic models it was written for:
 
 - **A flux linear in the states.** The closure evaluates the scheme's numerical flux with one side set to zero, `F*(U_i, 0)` and `F*(0, E)`, and the emission pass `F*(0, μ λ E)` on top of the right-hand side of the flux pass. That splits a pair's flux exactly only for a flux that is linear in the states (the upwind transport of a discrete-velocity model). For a nonlinear equation (Euler, Burgers) the split is wrong, and `F*(0, ·)` may not be defined (the wave speed of a zero density); use the ordinary ghost conditions there. [`wall_faces`](@ref) checks the flux on the emission of every wall at rest (and on the emission of a zero state's local face) and refuses a flux that is not linear there.
 - **Symmetric neighbour lists.** The residual of an interior particle is handed to the layer particles in its stencil, and each layer particle collects what is handed to it over its own stencil. The sums agree only if every particle in a stencil also has the other in its own: the case for one interaction radius for all particles, not for per-particle radii.
+
+**What is conserved, and where it is not.** For walls at rest $\sum_i V_i U_i$ of the interior is conserved to round-off, per conserved quantity of [`wall_species`](@ref), when
+
+- the pairs behind the outer ring are conservative ($S_{ij} + S_{ji} = 0$, as on a lattice and wherever the volumes and the stencils are those of the bulk; the scheme's own defects of a jittered cloud are not the walls' and are not handed back);
+- no factor is clamped ($\mu_p \ge -1$: a layer cannot give back more than its wall emits; with ordinary densities the factors stay far from it);
+- the particles of a pair inside the band use the same fit, or the reduced fit of one is the one MOOD gave it at the stage; a particle outside the outer ring is counted at the full order.
+
+A moving wall changes the content by the flux of its motion, which is wanted, and the residual handed back is the one relative to the wall (see "Moving walls"). In Float32 the round-off is that of the run, a few $10^{-8}$ of the content to $t = 0.5$ in the collisionless vessels of the [Verification](@ref "Wall faces: mass budgets") page; what a source term loses in its own arithmetic is not the walls'.
 
 ## For a physics package
 
