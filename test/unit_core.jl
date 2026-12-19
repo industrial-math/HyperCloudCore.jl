@@ -1435,7 +1435,14 @@ end
         ref = apply(pg)
         try
             set_backend!(ThreadsBackend())
-            @test apply(pg) == ref
+            # Same kernel body, but compiled anew for each backend's loop: where LLVM fuses the `muladd`s of the fit
+            # (moment matrix, Cholesky, solves) into FMAs can differ, and the degree-2 one-sided fits at the
+            # ExtrapolationBC wall are ill-conditioned (moment-matrix condition numbers up to ~1e5, weights summing in
+            # absolute value to ~35x the result), so a 1-ulp change moves a ghost by a few hundred ulps (3.5e-13 on
+            # data of size 6 on a CI runner; KA differs by up to ~1000 ulps). No race: the fit reads only interior
+            # states and writes only ghosts, and each backend is bitwise reproducible. cond * eps ≈ 3e-11 bounds it.
+            thr = apply(pg)
+            @test isapprox(first.(thr), first.(ref); rtol = 1e-10)
             set_backend!(KABackend(HyperCloudCore.KA.CPU(); workgroupsize = 32))
             dev = apply(pg)
             @test all(isapprox(dev[i][1], ref[i][1]; atol = 1e-12) for i in 1:pg.meta.N)
