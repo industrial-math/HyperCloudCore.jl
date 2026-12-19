@@ -646,6 +646,62 @@ end
     end
 end
 
+@testset "Mesh face priority and closest displacement" begin
+    for T in (Float32, Float64)
+        e = eps(T)
+        lo, hi = T.((0, 0, 0)), T.((1, 1, 1))
+        v, f, tags = _box_mesh(lo, hi)
+        mesh, box = TriangleSurface{T}(v, f; tags), Cuboid(lo, hi)
+        for x in (SVector(one(T), 1 - 12e, 1 + 11e),
+                  SVector(1 - 12e, 1 - 11e, 1 - 2e),
+                  SVector(1 - 12e, T(0.5), 1 - 2e),
+                  SVector{3, T}(1.01, 0.25, 0.2501),
+                  SVector(-T(0.125) + 8e, -T(0.125) + 7e, T(0.5)))
+            @test boundary_probe(mesh, x) == boundary_probe(box, x)
+        end
+        x = SVector(1 - 5e, T(0.6), 1 - 2e)
+        d, n, tag, _, nf = boundary_probe(mesh, x)
+        @test d == signed_distance(box, x)
+        @test tag == boundary_tag(box, x) == 2 && nf == SVector{3, T}(1, 0, 0)
+        @test n == SVector{3, T}(0, 0, 1)
+        chamber = Cuboid(T.((-1, -1, -1)), T.((2, 2, 2)))
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) == (-nf, -d)
+        x = SVector(30e, 26e, 1 - 26e)
+        @test boundary_tag(mesh, x) == boundary_tag(box, x) == 1
+
+        lo2, hi2 = T.((0, 0)), T.((1, 1))
+        square = PolylineShape(SVector{2, T}[(0, 0), (1, 0), (1, 1), (0, 1)],
+                               [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [3, 2, 4, 1])
+        box2 = Cuboid(lo2, hi2)
+        for x in (SVector(1 - e, 1 + 2e), SVector(T(0.25) + 3e, T(0.25)))
+            @test boundary_probe(square, x) == boundary_probe(box2, x)
+        end
+
+        a = one(T) / (8e)
+        lo, hi = (a, zero(T), zero(T)), (a + 1, one(T), one(T))
+        v, f, tags = _box_mesh(lo, hi)
+        x = SVector(a + T(1.125), T(0.25), T(0.75))
+        for perm in (eachindex(f), reverse(eachindex(f)))
+            mesh = TriangleSurface{T}(v, f[perm]; tags = tags[perm])
+            @test boundary_probe(mesh, x) == boundary_probe(Cuboid(lo, hi), x)
+            @test HyperCloudCore._ghost_geometry(GeometricDomain(mesh), x) == (SVector{3, T}(1, 0, 0), T(0.125))
+        end
+
+        lo, hi = T.((0, 0, -16)), T.((1, 1, 16))
+        v, f, tags = _box_mesh(lo, hi)
+        box = Cuboid(lo, hi)
+        mesh = TriangleSurface{T}(v, f; tags)
+        for x in (SVector(-e / 4, 1 + 20e, 16 - 16e),
+                  SVector(-17e, 1 + 32e, prevfloat(T(16))))
+            @test boundary_probe(mesh, x) == boundary_probe(box, x)
+        end
+        rotated = Rotated(box, (0, 1, 0), T(π / 4))
+        mesh = TriangleSurface{T}([rotated.R * SVector{3, T}(p) for p in v], f; tags)
+        x = rotated.R * SVector(T(0.25) + 32e, T(0.25), T(8))
+        @test boundary_probe(mesh, x) == boundary_probe(rotated, x)
+    end
+end
+
 @testset "Mesh corner ties agree with Cuboid" begin
     function check_ghosts(analytic, mesh, h::T, ::Val{D}; distances = true) where {T, D}
         spacing = ntuple(_ -> h, Val(D))

@@ -707,6 +707,7 @@ function _ghost_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = z
     nf = boundary_probe(shape, x)[5]
     c  = sum(n .* nf)
     c >= 1 - T(1e-10) && return (n, φ)         # outside one face: the nearest point lies on it
+    _tied_interior_face(shape, x) && return (nf, φ) # the selected face has its own equally near projection
     φf = φ * c                                 # (x - p) ⋅ n_face: the distance to the face's plane through p
     φf > tol || return (n, φ)                  # (the face's plane does not separate x from p: keep the nearest point)
     return (nf, φf)

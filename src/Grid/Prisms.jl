@@ -211,6 +211,10 @@ end
 boundary_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[2]
 boundary_tag(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[3]
 boundary_face_normal(e::Extruded{T}, x::Space{3, T}) where {T} = boundary_probe(e, x)[5]
+@inline function _tied_interior_face(e::Extruded, x)
+    y, _ = _ext_split(e, x)
+    return _tied_interior_face(e.shape, y) && iszero(boundary_face_normal(e, x)[e.axis])
+end
 boundary_hessian(e::Extruded{T}, x::Space{3, T}) where {T} = _extruded_hessian(e, x, x, (s, _, p) -> boundary_hessian(s, p))
 _face_hessian(e::Extruded, x, p) = _extruded_hessian(e, x, p, _ghost_hessian)
 
