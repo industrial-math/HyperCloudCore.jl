@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+## 0.12.1 (2026-12-19)
+
 - Conservative walls (`WallFaces`) now hold the species mass of closed lattice vessels with stationary curved, oblique
   or polygonal walls to round-off when the wall budget covers the pair defects, receiving sums are positive, emission
   factors are unclipped, and plain interior particles keep their cached weights without MOOD order drops.

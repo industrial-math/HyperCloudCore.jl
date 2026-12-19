@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## 0.12.1 (2026-12-19)
+
 ### Fixed
 
 - Conservative walls (`WallFaces`) keep the species mass of a closed lattice vessel with stationary curved or oblique
