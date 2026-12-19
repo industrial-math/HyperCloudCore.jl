@@ -12,8 +12,9 @@ changelog.
 
 ### Fixed
 
-- Conservative walls (`WallFaces`) keep the species mass of a closed lattice vessel with curved or oblique walls to round-off
-  when the wall budget covers the pair defects and there are no MOOD order drops on plain interior particles.
+- Conservative walls (`WallFaces`) keep the species mass of a closed lattice vessel with stationary curved or oblique
+  walls to round-off when the wall budget covers the pair defects, receiving sums are positive, emission factors are
+  unclipped, and plain interior particles keep their cached divergence weights without MOOD order drops.
   Two parts of the interior's pair budget were not handed back: the defects of the face vectors reach a third ring of
   particles next to a curved wall (the band now holds the layer, the band and an outer ring, whose residual is handed to
   the band particles of its stencil), and a pair along a tied axis (a zero component of its distance) was upwinded with
@@ -24,8 +25,12 @@ changelog.
   dissipation of accounted pairs enters the same residual. A closed 2-D vessel (a disc in a lattice of 18² particles, 10² velocities, block BGK,
   MUSCL2, to `t = 0.5`) changed its content by `-1.1e-5` and now by `-1.6e-13`; the octagon, 16-gon and 128-gon by
   `2.8e-5`, `-1.9e-5`, `-1.2e-5` and now below `2e-13`; MOODk with MUSCL3 by `4.6e-5`, now `2.8e-13`. Aligned boxes stay
-  conserved (`1.7e-13`). With MOOD drops on plain interior particles, the relative drift fell from `-9.24e-4` to
-  `-7.08e-4` in a 32² Rusanov disc and from `+4.49e-4` to `-2.49e-4` in a 16² periodic channel in Float64.
+  conserved (`1.7e-13`). With MOOD drops on plain interior particles, the wall budget leaves a residual that can
+  increase or decrease the drift relative to `main`, depending on the resolution. After ten steps in Float64, the
+  drift magnitude fell in the measured 32² Rusanov disc (`-9.24e-4` → `-7.08e-4`) and 16² periodic channel
+  (`+4.49e-4` → `-2.49e-4`). The final drift grew in the aligned discs at 28² (`+6.62e-5` → `+2.32e-4`),
+  36² (`+7.54e-4` → `+7.93e-4`), 38² (`+3.60e-4` → `+4.85e-4`) and 40² (`+1.97e-4` → `+3.26e-4`).
+  Float32 shows the same increases to this precision. At 28² the peak drift fell in both precisions.
   The densities vary by `1.2e-4` on average and `8e-4` at most on the BGK disc,
   up to `5e-4` on the aligned box (the sorting of the tied axes). Runs without conservative walls are bit for bit
   unchanged (52 of the 57 comparison configurations; the five with conservative walls are 1-D and change by
@@ -33,8 +38,12 @@ changelog.
   role and tag buffers), one extra pass per closure (including MOOD recomputations), one per geometry rebuild,
   and one tag pass per rebuild for local wall faces. A step of the disc at 36² took 1 to 4 % longer with Polyester and
   the same within the noise (±3 %) with the KernelAbstractions CPU backend (4 threads, medians of 5 runs, two rounds).
-  On sm_70 the flux kernel of the band takes 48 instead of 40 bytes of stack, its rare branch 376 instead of 352; the
-  plain flux kernel 252 instead of 250 registers, without local memory.
+  In the initial offline sm_70 probe with `RusanovFlux`, the band flux stack grew from 40 to 48 B in the common
+  path and 352 to 376 B in the rare path. The wall-enabled plain-particle flux went from 250 to 252 registers
+  with zero stack.
+  In the follow-up probe, the common and rare band flux kernels used 255 registers with both `RusanovFlux` and
+  `AlignedRusanovFlux`. The aligned common-path stack grew from 440 to 504 B per thread and the rare path stayed
+  at 4584 B. Stack size alone cannot establish spill traffic or execution time, and both remain unmeasured on device.
 
 ## 0.12.0 (2026-12-18)
 

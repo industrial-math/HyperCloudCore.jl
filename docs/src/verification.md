@@ -228,12 +228,22 @@ differently in its two slots:
 
 For the discrete-transport regression, the table gives the relative mass change after ten SSPRK3 steps on
 MLS volumes. The MUSCL3 runs use `MOODu1` with `EPD1`. Mass sums use Float64 in both precisions.
+The round-off conservation conditions are stationary closing walls, conservative pairs beyond the outer ring,
+positive receiving sums, unclipped factors and no MOOD order drops on plain interior particles. When plain
+particles drop order, correcting the near-wall defects can remove cancellation with the remaining residual.
+The measured 32² discs and 16² periodic channel improved. At other resolutions the aligned disc finished
+with greater drift than on `main` in both precisions. At 28² the peak magnitude still fell from `2.68e-4` to
+`2.34e-4` in both precisions (rounded). At 40² both the final and peak magnitudes grew by about 66%.
 
 | run | Float64 before → now | Float32 before → now |
 |:--|:--|:--|
 | 12² disc, aligned flux | `-5.71e-3 → +6.7e-16` | `-5.39e-3 → -8.1e-9` |
+| 28² disc, aligned flux, plain order drops | `+6.61654e-5 → +2.32109e-4` | `+6.61368e-5 → +2.32108e-4` |
 | 32² disc, aligned flux, plain order drops | `+4.878e-4 → +4.871e-4` | `+4.906e-4 → +4.871e-4` |
 | 32² disc, Rusanov, plain order drops | `-9.24e-4 → -7.08e-4` | `-9.24e-4 → -7.08e-4` |
+| 36² disc, aligned flux, plain order drops | `+7.53843e-4 → +7.92739e-4` | `+7.53861e-4 → +7.92739e-4` |
+| 38² disc, aligned flux, plain order drops | `+3.60163e-4 → +4.84772e-4` | `+3.60140e-4 → +4.84764e-4` |
+| 40² disc, aligned flux, plain order drops | `+1.968873e-4 → +3.260851e-4` | `+1.968672e-4 → +3.260824e-4` |
 | 16² periodic channel, Rusanov, plain order drops | `+4.49e-4 → -2.49e-4` | `+3.47e-4 → -2.49e-4` |
 | 12² disc, first-order Rusanov with moment correction | `+7.46e-4 → 0` | `+7.46e-4 → +4.9e-9` |
 

@@ -33,11 +33,15 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_
 #    band (layer: the interior particles with a ghost of a closing wall in the stencil; band: those with a layer particle
 #    in the stencil; outer ring: those with a band particle in the stencil) is handed back by scaling what the wall emits
 #    into a layer particle by 1 + μ:
-#        r_q = mass[ Σ_j σ (S_qj + S_jq) ⋅ F*_qj ]   (σ = ½ inside the band, 1 at its edge),      e_p = 2 V_p Σ_g a_pg,
+#        r_q = mass[ Σ_j (S_qj ⋅ F*_qj + (σ S̄_jq − (1 − σ) S̄_qj) ⋅ F_ref) ],     e_p = 2 V_p Σ_g a_pg,
 #        μ_p = Σ_{layer q in the stencil of p, and p} r̃_q / Z_q,      Z_q = Σ_{layer p' in the stencil of q, and q} e_p',
-#    where a_pg is what p sends through its pair with g and r̃ the residuals after the outer ring has handed its residuals
+#    where S̄ is the cached face vector and σ = ½ between accounted particles, 1 at the outer edge. The two slots of an
+#    accounted pair use a common reference ordering, so the cached terms cancel and both actual fluxes enter the budget.
+#    At the outer edge the reference ordering and cached weight are those of the plain partner.
+#    Here a_pg is what p sends through its pair with g and r̃ the residuals after the outer ring has handed its residuals
 #    to the band particles of its stencil (in equal parts), and the band particles outside the layer theirs to the layer
-#    particles of their stencil (in proportion to e). So Σ_p μ_p e_p = Σ_q r_q: the layer gets back what the band lost.
+#    particles of their stencil (in proportion to e). With positive receiving sums and unclipped factors,
+#    Σ_p μ_p e_p = Σ_q r_q: the layer gets back what the band lost.
 #    The pieces do not vanish particle by particle for a consistent solution (they cancel over the depth of the layer),
 #    hence the spreading over the stencil. The residual accounts for both directed fluxes of a pair in the three rings
 #    (`_band_residual`). At the outer edge a plain partner is counted at its cached weight. Pairs behind the outer ring
@@ -945,7 +949,7 @@ end
 # The factor of a layer particle; `mu` gets what the emission pass has to apply now (the factor minus what the
 # right-hand side holds already: all of it after a full pass and for a particle whose fluxes were recomputed).
 # A partial pass (MOOD lowered orders) changes the residuals next to the particles it recomputes, and through the factors
-# the emission into layer particles up to two stencils away, beyond the dirty mask of the orders' reach: a particle whose
+# the emission into layer particles up to three stencils away, beyond the dirty mask of the orders' reach: a particle whose
 # factor changed joins the mask (`dirty`), so that MOOD checks its candidate again (it read only its own entry here).
 @inline function _wall_mu_body!(p, mu, applied, r2, zz, role, indices, ranges, cap, dirty, full)
     @inbounds begin

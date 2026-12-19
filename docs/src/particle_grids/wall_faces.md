@@ -27,36 +27,30 @@ The wall budget applies [`wall_mass`](@ref) to these terms for each species.
    ```
 
    $a$ what the particle sends, $b$ what the wall sends, and for a flux that is linear in the states the mass flux $a + \lambda b$ of the pair is zero by construction, whatever the direction of the pair and wherever the ghost sits. A pair with $a \le 0$ or $b \ge 0$ cannot be closed (the weights of a one-sided stencil can point that way) and keeps $U_i$ on both sides. Both numbers are sums over the axes of the half mass fluxes $\mathrm{mass}[F^*_d(U, 0)]$ and $\mathrm{mass}[F^*_d(0, U)]$ of the two states (per conserved quantity), which a pass before the flux pass evaluates once per layer particle; the pass of the wall pairs gets $\lambda$ of a pair from $2D$ numbers per side and quantity. The ghost's state enters the fluxes no more; it still enters the gradients of its neighbours and the stencils of the limiter and of MOOD.
-2. **The pair defects next to the wall are handed back through the wall's emission.** The band holds three rings: the layer (the interior particles with a ghost of a closing wall in the stencil), the band particles with a layer particle in their stencil, and the outer ring with a band particle in its stencil. With the residual of such a particle $q$ and what a layer particle $p$ receives from the wall,
+2. **The pair defects next to the wall are handed back through the wall's emission.** The band holds three rings: the layer (the interior particles with a ghost of a closing wall in the stencil), the band particles with a layer particle in their stencil, and the outer ring with a band particle in its stencil. At a stationary wall, the contribution of the accounted interior slots to the residual of particle $q$ is
 
    ```math
-   r_q = \mathrm{mass}\Big[\sum_j \sigma_{qj}\,(S_{qj} + S_{jq})\cdot F^*_{qj}\Big], \qquad e_p = 2 V_p \sum_g a_{pg},
+   r_q = \mathrm{mass}\Big[\sum_j \big(S_{qj}\cdot F^*_{qj} + (\sigma_{qj}\bar S_{jq} - (1 - \sigma_{qj})\bar S_{qj})\cdot F_{\mathrm{ref}}\big)\Big].
    ```
 
-   ($\sigma = \tfrac12$ inside the band, 1 at its edge; $a_{pg}$ what $p$ sends through its pair with $g$), the emission into $p$ is scaled by $1 + \mu_p$,
+   Here $\sigma = \tfrac12$ between accounted particles and 1 at the outer edge, $\bar S$ comes from the cached fit, and $F^*_{qj}$ uses the slot's actual weights and ordering. Two accounted slots use a common reference ordering based on displacement, so their cached terms cancel even when the aligned flux sorts their actual states differently. Displacement ordering takes the sign of the first nonzero displacement component on a tied axis, including on plain interior particles. At the outer edge the residual counts the plain partner using its cached weights and its flux ordering.
+
+   The emission into layer particle $p$ is scaled by $1 + \mu_p$. With $a_{pg}$ the mass rate $p$ sends through its pair with ghost $g$, set $e_p = 2 V_p \sum_g a_{pg}$ and use
 
    ```math
    \mu_p = \sum_{q \in \{p\}\cup\,\text{stencil}(p),\ \text{layer}} \frac{\tilde r_q}{Z_q}, \qquad Z_q = \sum_{p' \in \{q\}\cup\,\text{stencil}(q),\ \text{layer}} e_{p'},
    ```
 
-   where $\tilde r$ are the residuals after the outer ring has handed its residuals to the band particles of its stencil (in equal parts), and the band particles outside the layer theirs to the layer particles of their stencil (in proportion to $e$). So $\sum_p \mu_p e_p = \sum_q r_q$: the layer gets back what the band lost.
+   where $\tilde r$ are the residuals after the outer ring has handed its residuals to the band particles of its stencil (in equal parts), and the band particles outside the layer theirs to the layer particles of their stencil (in proportion to $e$). With positive receiving sums and unclipped factors, $\sum_p \mu_p e_p = \sum_q r_q$. Spreading the factor over the stencil returns the residual over the depth of the wall region. The clamp keeps $\mu$ in $[-1, \text{cap}]$.
 
-   When sorting by displacement, a tied axis takes the sign of the first nonzero component. This gives both slots the same state ordering, including on plain interior particles. For an accounted slot the residual is
-
-   ```math
-   S_{qj}\cdot F^*_{qj} + \big(\sigma\bar S_{jq} - (1 - \sigma)\bar S_{qj}\big)\cdot F_{\mathrm{ref}},
-   ```
-
-   where $\bar S$ comes from the cached fit and $F^*_{qj}$ uses the slot's actual weights and ordering. Two accounted slots use the same reference flux, sorted by displacement, so their cached terms cancel even when the aligned flux sorts their actual states differently. At the outer edge the reference flux uses the plain partner's cached weights and its flux ordering. The pieces of the budget cancel over the depth of the layer, which is why the factor is spread over the stencil. The clamp keeps $\mu$ in $[-1, \text{cap}]$.
-
-The scaled emission uses the same slot weights as the flux pass. For first-order moment correction, the mass of the additional dissipation on accounted interior and closing ghost slots enters the residual. The numerical flux of the scaled emission returns that residual using the original half-flux normalization. MOOD's partial passes recompute the residual of each updated particle and the emission factors of all layer particles. A layer particle whose right-hand side was kept receives the difference between the new and previous emission factors.
+The scaled emission uses the same slot weights as the flux pass. Closing ghost slots keep the original displacement tie rule and use the untied rule with first-order moment correction. With that correction, the mass of the additional dissipation on accounted interior and closing ghost slots enters the residual. The numerical flux of the scaled emission returns that residual using the original half-flux normalization. MOOD's partial passes recompute the residual of each updated particle and the emission factors of all layer particles. A layer particle whose right-hand side was kept receives the difference between the new and previous emission factors.
 
 **The passes.** On a device every hook of the walls compiled into MUSCL's flux kernel costs registers and local memory in each of its work-items, so the flux kernel carries no wall state of the pairs with the ghosts:
 
 | pass | over | does |
 |:-----|:-----|:-----|
 | half fluxes (and local faces) | the layer | the half mass fluxes of the particle's state (block pipeline: summed over its blocks); next to a wall with local faces its local face and the half fluxes in the wall's frame (a launch of its own) |
-| flux pass, away from the walls | role 0 | the flux the faces wrap, as without walls |
+| flux pass, away from the walls | role 0 | the flux the faces wrap, using the untied displacement ordering |
 | flux pass, next to the walls | outer ring, band and layer | the same flux; the slots of the ghosts of closing walls are skipped, and the residual of the interior pairs is accumulated |
 | wall pairs | the layer (whose fluxes are computed) | per slot of a ghost of a closing wall: the density of the emission from the half fluxes, the pair's flux difference $c \cdot (F^*(U_i, \lambda E + \chi U_i) - F(U_i))$ added to the right-hand side, what the particle sends, and what a pair that cannot be closed carries into the residual |
 | factors | outer ring, band and layer | $Z$, the handing over (outer ring to band, band to layer) and $\mu$ (four passes) |
@@ -96,10 +90,10 @@ Two assumptions of the closure, met by the kinetic models it was written for:
 **Conservation conditions.** For a closed vessel with walls at rest, the interior mass computed with [`wall_mass`](@ref) and the grid volumes is conserved to round-off per species when
 
 - All walls close their pairs, and pairs behind the outer ring are conservative, as in the bulk of a regular lattice with flat volumes and opposing face vectors. With first-order moment correction this condition includes the additional dissipation.
-- The receiving sums are positive and the factors stay within the clamp limits.
+- The receiving sums are positive and the factors are unclipped.
 - Plain interior particles keep their cached divergence weights, with no MOOD order drops there.
 
-With MOOD order drops on plain interior particles, the ten-step Float64 mass drift fell from $-9.24\cdot10^{-4}$ to $-7.08\cdot10^{-4}$ on a 32² Rusanov disc and from $+4.49\cdot10^{-4}$ to $-2.49\cdot10^{-4}$ in a 16² periodic channel with its other two sides closed.
+When MOOD drops order on plain interior particles, the wall budget still uses cached reverse weights at the outer edge and omits the residual of pairs between plain particles. Correcting the near-wall defects can remove cancellation with that residual, so drift can increase or decrease relative to `main`. In ten-step Float64 runs its magnitude fell from $9.24\cdot10^{-4}$ to $7.08\cdot10^{-4}$ on a 32² Rusanov disc and from $4.49\cdot10^{-4}$ to $2.49\cdot10^{-4}$ in a 16² periodic channel with its other two sides closed. It rose from $1.97\cdot10^{-4}$ to $3.26\cdot10^{-4}$ on a 40² aligned disc in both precisions (rounded). The [verification table](@ref "Wall faces: mass budgets") also gives the increases in final drift at 28², 36² and 38².
 
 A moving wall changes the content by the flux of its motion, which is wanted, and the residual handed back is the one relative to the wall (see "Moving walls"). In Float32 the round-off is that of the run, a few $10^{-8}$ of the content to $t = 0.5$ in the collisionless vessels of the [Verification](@ref "Wall faces: mass budgets") page; what a source term loses in its own arithmetic is not the walls'.
 

@@ -263,6 +263,11 @@ the blocks of one particle along the warp (`foreach_block(…; slots_fastest)`);
 the particles along the warp. How these were found and what they gained is on the
 [Benchmarks](@ref "The pre-pass and flux kernels") page.
 
+An offline sm_70 probe of the wall-face band flux used 255 registers per thread in both the common and rare
+paths with `RusanovFlux` and `AlignedRusanovFlux`. The aligned common-path stack grew from 440 to 504 B per
+thread during the wall-budget changes, and the aligned rare path stayed at 4584 B. These are compiler figures.
+Actual spill traffic and launch times remain unmeasured on device. Stack size alone cannot establish either.
+
 ## What runs as a kernel today
 
 | pass | kernel body | file |
