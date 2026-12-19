@@ -81,9 +81,10 @@ walls), or a state split across devices are refused.
 
 In a coarse jittered Couette test, the shared closure reduced the slip of the pairwise closure and
 gave a higher fitted lid speed than ghost walls.
-The shared closure inherits the limits of the wall budget above, including the unaccounted
-plain-interior pair defects. Local return can perturb a matching state on jittered clouds. At a corner
-each diagonal slot uses the single face tag stored on its ghost.
+The shared closure inherits the limits of the wall budget above. Jitter can leave plain interior
+pair defects even at full order, and MOOD order drops can change the defects both on plain pairs
+and where the plain interior meets the outer ring. Local return can perturb a matching state on
+jittered clouds. At a corner each diagonal slot uses the single face tag stored on its ghost.
 
 ## Moving walls
 
