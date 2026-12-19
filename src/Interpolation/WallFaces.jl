@@ -702,19 +702,18 @@ end
 @inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, wt, wall_k, c, dir, F_num, f_L, f_R, pair) =
     _band_residual(b.w, r, eq, eq.eq, pg, i, j, k, wt, c, dir, F_num, f_L, f_R, pair)
 @inline _wall_store!(b::_BandFaces, eq::ALEFrame, i, r) = _wall_store!(b, eq.eq, i, r)
-@inline _wall_moment(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, s, diss, jump, weights) =
-    _wall_moment(b, r, eq.eq, pg, i, j, k, s, diss, jump, weights)
 # The two directed moment terms enter the budget separately. At a plain edge only the near slot is accounted for,
 # so also take the partner's correction. The per-axis maximum speeds are invariant under exchanging the states.
 @inline function _wall_moment(b::_BandFaces, r, eq, pg, i, j, k, s::Space{D, T}, diss, jump, weights) where {D, T}
     @inbounds begin
         isb = pg.core.is_boundary
         isb[j] && return r
+        mass_eq = eq isa ALEFrame ? eq.eq : eq
         v = pg.core.volumes
-        r -= (T(2) * v[i]) * _wmass(b.w, eq, diss)
+        r -= (T(2) * v[i]) * _wmass(b.w, mass_eq, diss)
         if isone(b.w.rev[k][1])
             kji = _reverse_slot(pg.neighbor.indices, pg.neighbor.ranges, j, i)
-            r += v[j] * sum(s .* weights[kji]) * _wmass(b.w, eq, jump)
+            r += v[j] * sum(s .* weights[kji]) * _wmass(b.w, mass_eq, jump)
         end
     end
     return r
