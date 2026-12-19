@@ -14,14 +14,10 @@ changelog.
 
 - Mesh probes retain the closest displacement for signed distance and its gradient. Face priority
   uses the lowest eligible tag within a connected boundary and scales tolerance along the relevant
-  face normals. Disconnected components at equal squared distance follow input order. Snapping
-  uses the selected wall's projection at a tie with separate projections, and reflection and
-  extruded cap selection use the selected wall's plane offset. Cuboid walls also use the selected
-  plane when an interior tie gives the distance and the face to different walls.
-  In the Euler validation, the Mach 3 step's mesh-to-CSG density L1 difference dropped from
-  0.44 to below `8e-16` for both mesh variants. The L-channel and square obstacle match bit for bit.
-  A rotating rectangular plate also matches bit for bit when the mesh uses the cuboid's individual
-  face tags before mapping them to a common wall tag with `Tagged`.
+  face normals. Disconnected components at equal squared distance follow input order. At ties
+  with separate mesh wall projections, snapping and reflection use the selected wall when the
+  projection lies on the exposed boundary. Extruded polylines use the selected projection at
+  side and cap ties inside the prism. Baked rotations and translations can shift the tie threshold.
 
 ## 0.12.0 (2026-12-18)
 

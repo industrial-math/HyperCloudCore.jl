@@ -7,10 +7,9 @@ break.
 
 ## Unreleased
 
-- Mesh corner ties use the selected wall's projection for snapping and its plane for reflection.
-  Extruded polylines compare that side plane with the caps. Equal-distance ties across disconnected
-  components follow input order. Cuboid ghosts use the selected plane at interior ties too.
-  Baked rotations can shift ties at the rounding scale.
+- Mesh wall queries carry the selected projection through snapping and reflection at exposed ties.
+  Equal-distance ties across disconnected components follow input order. Baked rotations and
+  translations can shift ties at the rounding scale.
 
 ## 0.12.0 (2026-12-18)
 

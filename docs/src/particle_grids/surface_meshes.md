@@ -61,16 +61,20 @@ because neighbours can otherwise cross the wall.
   boundaries, the component whose first element appears earliest in the input wins, like the first piece in
   a CSG union. Renumbering tags leaves the component choice unchanged.
 
-  The distance and its normal use the closest displacement. Grid points snap to the selected wall's projection
-  when tied walls have separate projections, and ghosts use that wall's plane offset for reflection.
-  A cuboid also uses the selected plane at an interior tie, such as a ghost inside a cuboid obstacle.
-  For an extruded polyline, the selected side's offset determines its priority against the caps.
+  The distance and its normal use a closest displacement. When tied mesh walls have separate projections,
+  snapping and reflection can use the selected wall's projection and plane offset. For a CSG shape this
+  requires the selected projection to lie on the exposed composite boundary to round-off. A reflection
+  that lands outside the fluid falls back to the original lattice point. Extruded polylines also consider
+  separate side and cap projections at an interior rim tie. An analytic cuboid can give the same tag
+  but a different ghost offset at these ties, since it uses its minimum signed distance.
 
   A cuboid uses its local axes to scale the tolerance, and a rotated cuboid evaluates the query in those axes.
   Baking a rotation into the vertices rounds the recovered planes, which can move a query across a boundary or
   a tie threshold. For a nonzero rotation center, a wrapped cuboid still uses the original coordinate origin in
-  its local frame. A baked mesh projects world coordinates. Use distinct face tags before applying `Tagged` if
-  faces need a priority and share the same boundary condition.
+  its local frame. A baked mesh projects world coordinates. Baking a translation likewise changes the coordinate
+  scale used in the tie test, even when the translated vertices are exact. A `Translated` wrapper keeps that
+  test in the original coordinates. Use distinct face tags before applying `Tagged` if faces need a priority
+  and share the same boundary condition.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element. Smooth vertices,
