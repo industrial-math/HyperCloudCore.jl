@@ -8,6 +8,7 @@ break.
 ## Unreleased
 
 - Mesh wall queries carry the selected projection through snapping and reflection at exposed ties.
+  Mesh extrusions check exposure after lifting the projection, and coplanar subdivisions share one wall.
   Equal-distance ties across disconnected components follow input order. Baked rotations and
   translations can shift ties at the rounding scale.
 

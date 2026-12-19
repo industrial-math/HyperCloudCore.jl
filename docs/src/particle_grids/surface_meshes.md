@@ -62,11 +62,13 @@ because neighbours can otherwise cross the wall.
   a CSG union. Renumbering tags leaves the component choice unchanged.
 
   The distance and its normal use a closest displacement. When tied mesh walls have separate projections,
-  snapping and reflection can use the selected wall's projection and plane offset. For a CSG shape this
-  requires the selected projection to lie on the exposed composite boundary to round-off. A reflection
-  that lands outside the fluid falls back to the original lattice point. Extruded polylines also consider
-  separate side and cap projections at an interior rim tie. An analytic cuboid can give the same tag
-  but a different ghost offset at these ties, since it uses its minimum signed distance.
+  snapping and reflection can use the selected wall's projection and plane offset. Clamped projections
+  on the same oriented plane within round-off share one wall. CSG shapes and mesh extrusions use the
+  selected projection only on their exposed boundary to round-off, and refine the wall projection
+  otherwise. A reflection that lands outside the fluid falls back to the original lattice point.
+  Extruded polylines also consider separate side and cap projections at an interior rim tie.
+  At such ties an analytic cuboid computes the ghost offset from its minimum signed distance,
+  so matching tags can accompany different offsets.
 
   A cuboid uses its local axes to scale the tolerance, and a rotated cuboid evaluates the query in those axes.
   Baking a rotation into the vertices rounds the recovered planes, which can move a query across a boundary or

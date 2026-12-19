@@ -16,8 +16,9 @@ changelog.
   uses the lowest eligible tag within a connected boundary and scales tolerance along the relevant
   face normals. Disconnected components at equal squared distance follow input order. At ties
   with separate mesh wall projections, snapping and reflection use the selected wall when the
-  projection lies on the exposed boundary. Extruded polylines use the selected projection at
-  side and cap ties inside the prism. Baked rotations and translations can shift the tie threshold.
+  projection lies on the exposed boundary, including the lifted projection at extrusion side and
+  cap ties. Redundant projections on the same oriented plane keep the closest-point reflection.
+  Baked rotations and translations can shift the tie threshold.
 
 ## 0.12.0 (2026-12-18)
 
