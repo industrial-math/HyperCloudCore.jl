@@ -7,9 +7,10 @@ break.
 
 ## Unreleased
 
-- Mesh corner ghosts use the lowest tag when face distances tie to round-off. The signed distance and
-  its normal follow the closest mesh projection. Rounding the vertices of a rotated mesh can shift the tie
-  threshold relative to an analytic rotated cuboid.
+- Mesh corner ties use the selected wall's projection for snapping and its plane for reflection.
+  Extruded polylines compare that side plane with the caps. Equal-distance ties across disconnected
+  components follow input order. Cuboid ghosts use the selected plane at interior ties too.
+  Baked rotations can shift ties at the rounding scale.
 
 ## 0.12.0 (2026-12-18)
 

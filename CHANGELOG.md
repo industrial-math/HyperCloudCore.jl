@@ -12,15 +12,16 @@ changelog.
 
 ### Fixed
 
-- `PolylineShape` and `TriangleSurface` use the lowest face tag at round-off corner ties,
-  including when coordinate rounding makes two closest projections differ by several ulps of
-  their distances. The tolerance uses the coordinate along the face normal and is shared by coplanar
-  triangles on the same face. The closest displacement determines both the signed distance and its
-  gradient away from the surface, independently of face priority.
+- Mesh probes retain the closest displacement for signed distance and its gradient. Face priority
+  uses the lowest eligible tag within a connected boundary and scales tolerance along the relevant
+  face normals. Disconnected components at equal squared distance follow input order. Snapping
+  uses the selected wall's projection at a tie with separate projections, and reflection and
+  extruded cap selection use the selected wall's plane offset. Cuboid walls also use the selected
+  plane when an interior tie gives the distance and the face to different walls.
   In the Euler validation, the Mach 3 step's mesh-to-CSG density L1 difference dropped from
-  0.44 to below `7e-16` for both mesh variants. The L-channel and the square obstacle now match
-  bit for bit. A rotating rectangular plate also matches bit for bit when the mesh uses the
-  cuboid's individual face tags before mapping them to a common wall tag with `Tagged`.
+  0.44 to below `8e-16` for both mesh variants. The L-channel and square obstacle match bit for bit.
+  A rotating rectangular plate also matches bit for bit when the mesh uses the cuboid's individual
+  face tags before mapping them to a common wall tag with `Tagged`.
 
 ## 0.12.0 (2026-12-18)
 

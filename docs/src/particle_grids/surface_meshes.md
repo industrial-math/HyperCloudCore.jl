@@ -54,19 +54,23 @@ because neighbours can otherwise cross the wall.
   9.39e-4 / 1.48e-4 / 3.19e-5 using interpolated ones.
 - **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
   (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
-  Faces at round-off-equal distances use the lowest tag. The comparison uses the nearest projection for a
-  planar face and scales its tolerance with the signed coordinate along each face normal. Internal diagonals
-  share the face's tolerance. A `Cuboid` uses its local axes for the same tolerance scale, and
-  `Rotated(Cuboid(...), ...)` evaluates the query in those axes. A rotation baked into rounded mesh vertices
-  also rounds the planes recovered from those vertices. At the rounding scale it can change which side a point
-  lies on or move a comparison across the tie threshold. With a nonzero rotation center, the wrapped cuboid
-  uses the original coordinate origin in its local frame, while the mesh projects world coordinates.
-  Inside a cuboid, the lowest-tag face can also determine its distance normal when two distances tie to
-  round-off. The mesh uses its closest displacement for that normal. When separate face projections tie,
-  such as inside a solid obstacle or outside a re-entrant corner, grid points snap and ghosts reflect along
-  the selected face normal using the closest distance. Use distinct face tags before applying
-  `Tagged` if faces need a deterministic priority and all share the same boundary condition.
-  A CSG of two boxes gives the first piece priority at a tie.
+  Incident planes with round-off-equal offsets use the lowest tag. On one connected boundary, equally near
+  walls with comparable plane offsets can also tie at a re-entrant corner or inside a solid. The comparison
+  uses the nearest projection for a planar face and scales its tolerance with the query coordinate along
+  each face normal. Internal diagonals share the face's tolerance. At equal squared distances on disconnected
+  boundaries, the component whose first element appears earliest in the input wins, like the first piece in
+  a CSG union. Renumbering tags leaves the component choice unchanged.
+
+  The distance and its normal use the closest displacement. Grid points snap to the selected wall's projection
+  when tied walls have separate projections, and ghosts use that wall's plane offset for reflection.
+  A cuboid also uses the selected plane at an interior tie, such as a ghost inside a cuboid obstacle.
+  For an extruded polyline, the selected side's offset determines its priority against the caps.
+
+  A cuboid uses its local axes to scale the tolerance, and a rotated cuboid evaluates the query in those axes.
+  Baking a rotation into the vertices rounds the recovered planes, which can move a query across a boundary or
+  a tie threshold. For a nonzero rotation center, a wrapped cuboid still uses the original coordinate origin in
+  its local frame. A baked mesh projects world coordinates. Use distinct face tags before applying `Tagged` if
+  faces need a priority and share the same boundary condition.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element. Smooth vertices,
