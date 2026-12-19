@@ -5,6 +5,13 @@ full list with measurements and the reasoning; the physics package
 [HyperCloud.jl](https://github.com/industrial-math/HyperCloud.jl) has its own notes. Before 1.0 a minor release may
 break.
 
+## Unreleased
+
+- Mesh wall queries carry the selected projection through snapping and reflection at exposed ties.
+  Mesh extrusions check exposure after lifting the projection, and coplanar subdivisions share one wall.
+  Equal-distance ties across disconnected components follow input order. Baked rotations and
+  translations can shift ties at the rounding scale.
+
 ## 0.12.0 (2026-12-18)
 
 - Cylinder wall queries handle points on oblique axes and include the full mantle in their bounds.

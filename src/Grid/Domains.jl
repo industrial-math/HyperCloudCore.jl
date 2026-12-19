@@ -567,13 +567,16 @@ function _snap_near_wall!(inner, ghosts, near, geom::GeometricDomain{GEO, D, T},
         signed_distance(geom.shape, p) > -h_snap && push!(get!(taken, wrapkey(key(p)), Space{D, T}[]), p)
     end
     for pos in near
-        n, φ = wall_geometry(geom, pos)
+        n, φ, displacement, plane = _grid_wall_geometry(geom.shape, pos)
         if !(isfinite(φ) && φ < h_snap)
             push!(ghosts, pos)                         # farther than the lower bound suggested
             continue
         end
-        s = wrap(pos - φ * n)
-        geom.is_interior(s) || (s = wrap(pos - (φ + 64 * eps(T) * max(one(T), maximum(abs, pos))) * n))   # rounding
+        s = wrap(pos - (displacement === nothing ? φ * n : displacement))
+        if !geom.is_interior(s)                          # rounding
+            δ = 64 * eps(T) * max(one(T), maximum(abs, pos))
+            s = wrap(pos - (displacement === nothing ? (φ + δ) * n : displacement + δ * n))
+        end
         k = key(s)
         clash = any(Iterators.product(ntuple(_ -> -1:1, Val(D))...)) do off
             any(q -> mindist2(q, s) < cell^2, get(taken, wrapkey(ntuple(d -> k[d] + off[d], Val(D))), ()))
@@ -588,7 +591,7 @@ function _snap_near_wall!(inner, ghosts, near, geom::GeometricDomain{GEO, D, T},
             push!(inner, s)
             push!(get!(taken, wrapkey(k), Space{D, T}[]), s)
         else
-            push!(ghosts, wrap(pos + (h_snap - φ) * n))
+            push!(ghosts, wrap(pos + (h_snap - plane) * n))
         end
     end
     return nothing
@@ -602,7 +605,8 @@ function _corner_ghost(geom::GeometricDomain{GEO, D, T}, posed, p, h_snap::T, wr
     for q in posed
         sq = signed_distance(q, p)
         abs(sq) < h_snap || continue
-        n = boundary_normal(q, p)
+        w = _face_geometry(q, p)
+        n = w === nothing ? boundary_normal(q, p) : w.separate ? w.face_normal : w.normal
         s = _is_interior(geom, wrap(p + h_snap * n), zero(T)) ? -one(T) : one(T)   # the direction out of the region
         return wrap(p + s * (abs(sq) + h_snap) * n)
     end
@@ -614,9 +618,9 @@ end
 function _push_out(geom::GeometricDomain{GEO, D, T}, pos, h_snap::T, wrap) where {GEO, D, T}
     p = pos
     for _ in 1:4
-        φ, n, _, _ = boundary_probe(geom.shape, p)
+        n, φ, _, plane = _grid_wall_geometry(geom.shape, p; project = false)
         φ >= h_snap * (1 - T(1e-6)) && break
-        p = wrap(p + (h_snap - φ) * n)
+        p = wrap(p + (h_snap - plane) * n)
     end
     return p
 end
@@ -625,11 +629,23 @@ end
 # if there is no shape or the mirror image is not interior (a corner)
 function _reflect_inside(geom::GeometricDomain, pos, lattice, wrap)
     geom.shape === nothing && return lattice
-    n, φ = wall_geometry(geom, pos)
+    n, φ, _, plane = _grid_wall_geometry(geom.shape, pos)
     isfinite(φ) || return lattice
-    p = wrap(pos - 2φ * n)
+    p = wrap(pos - 2plane * n)
     return geom.is_interior(p) ? p : lattice
 end
+
+@inline function _grid_wall_geometry(shape, x; project = true)
+    w = _face_geometry(shape, x)
+    if w !== nothing && w.separate
+        return w.face_normal, w.distance, w.displacement, w.face_distance
+    end
+    n, φ = project ? _wall_geometry(shape, x, w) : _probe_geometry(shape, x, w)
+    return n, φ, nothing, φ
+end
+
+@inline _probe_geometry(shape, x, ::Nothing) = (p = boundary_probe(shape, x); (p[2], p[1]))
+@inline _probe_geometry(shape, x, w::_FaceGeometry) = (w.normal, w.distance)
 
 """
     wall_geometry(geom::GeometricDomain, x) -> (normal, distance)
@@ -656,8 +672,8 @@ wall_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}) where {GEO, D, T
     geom.shape === nothing ? (Space{D, T}(ntuple(_ -> T(NaN), Val(D))), T(NaN)) : _wall_geometry(geom.shape, x)
 wall_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t) where {GEO, D, T} =
     geom.shape === nothing ? (Space{D, T}(ntuple(_ -> T(NaN), Val(D))), T(NaN)) : _wall_geometry(at_time(geom.shape, t), x)
-function _wall_geometry(shape::AbstractShape{D, T}, x::Space{D, T}) where {D, T}
-    φ0, n0, _ = boundary_probe(shape, x)
+function _wall_geometry(shape::AbstractShape{D, T}, x::Space{D, T}, w = nothing) where {D, T}
+    n0, φ0 = _probe_geometry(shape, x, w)
     tol = 64 * eps(T) * max(one(T), maximum(abs, x))
     (abs(φ0) <= tol || !isfinite(φ0)) && return (n0, φ0)     # on the boundary, or no boundary at all (all axes open)
     p = x - φ0 * n0
@@ -700,11 +716,16 @@ end
 function _ghost_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = zero(T)) where {GEO, D, T}
     geom.shape === nothing && return (Space{D, T}(ntuple(_ -> T(NaN), Val(D))), T(NaN))
     shape = at_time(geom.shape, t)
-    n, φ = _wall_geometry(shape, x)
-    scale = _local_face_tolerance(shape) ? abs(φ) : max(one(T), maximum(abs, x))
+    w = _face_geometry(shape, x)
+    n, φ = _wall_geometry(shape, x, w)
+    selected_plane = w !== nothing && w.separate
+    scale = (_local_face_tolerance(shape) || selected_plane) ? abs(φ) : max(one(T), maximum(abs, x))
     tol = 64 * eps(T) * scale
     (isfinite(φ) && φ > tol) || return (n, φ)
-    nf = boundary_probe(shape, x)[5]
+    if selected_plane && w.face_distance > tol
+        return (w.face_normal, w.face_distance)
+    end
+    nf = w === nothing ? boundary_probe(shape, x)[5] : w.face_normal
     c  = sum(n .* nf)
     c >= 1 - T(1e-10) && return (n, φ)         # outside one face: the nearest point lies on it
     φf = φ * c                                 # (x - p) ⋅ n_face: the distance to the face's plane through p

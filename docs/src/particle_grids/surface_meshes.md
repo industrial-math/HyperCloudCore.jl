@@ -43,8 +43,10 @@ because neighbours can otherwise cross the wall.
   usually follows the closest feature's angle-weighted pseudonormal (Bærentzen and Aanæs). When round-off
   ties disagree on the sign, the tree supports an independent ray parity test with exact predicates for
   ambiguous crossings. Membership near zero is sensitive to rounding in the mesh and query coordinates.
-- **Normals.** [`boundary_normal`](@ref) is the signed-distance gradient where it is defined. The normal a ghost is
-  reflected in ([`boundary_face_normal`](@ref)) interpolates the corner normals on smooth patches. A connected
+- **Normals.** Away from the surface, [`boundary_normal`](@ref) follows the displacement to the closest point
+  used for the signed distance. At a point with multiple closest projections it uses one of those projections.
+  At zero distance it uses the feature pseudonormal. The normal a ghost is reflected in
+  ([`boundary_face_normal`](@ref)) interpolates the corner normals on smooth patches. A connected
   fan of facets at a vertex shares one angle-weighted corner normal. A supplied CAD normal takes precedence when it
   agrees with every facet in the fan within the crease angle. In HyperCloud's Euler run past a polygonal disc
   (Mach 0.34, radius 0.15, 12 620 particles, `t = 0.6`), the largest density differences from the [`Ball`](@ref)
@@ -52,9 +54,29 @@ because neighbours can otherwise cross the wall.
   9.39e-4 / 1.48e-4 / 3.19e-5 using interpolated ones.
 - **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
   (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
-  Distance ties use local displacements. The lowest tag wins among closest candidates on the determined side.
-  At equal distances a CSG of two boxes can pick
-  a different tag because it gives the first piece priority.
+  Incident planes with round-off-equal offsets use the lowest tag. On one connected boundary, equally near
+  walls with comparable plane offsets can also tie at a re-entrant corner or inside a solid. The comparison
+  uses the nearest projection for a planar face and scales its tolerance with the query coordinate along
+  each face normal. Internal diagonals share the face's tolerance. At equal squared distances on disconnected
+  boundaries, the component whose first element appears earliest in the input wins, like the first piece in
+  a CSG union. Renumbering tags leaves the component choice unchanged.
+
+  The distance and its normal use a closest displacement. When tied mesh walls have separate projections,
+  snapping and reflection can use the selected wall's projection and plane offset. Clamped projections
+  on the same oriented plane within round-off share one wall. CSG shapes and mesh extrusions use the
+  selected projection only on their exposed boundary to round-off, and refine the wall projection
+  otherwise. A reflection that lands outside the fluid falls back to the original lattice point.
+  Extruded polylines also consider separate side and cap projections at an interior rim tie.
+  At such ties an analytic cuboid computes the ghost offset from its minimum signed distance,
+  so matching tags can accompany different offsets.
+
+  A cuboid uses its local axes to scale the tolerance, and a rotated cuboid evaluates the query in those axes.
+  Baking a rotation into the vertices rounds the recovered planes, which can move a query across a boundary or
+  a tie threshold. For a nonzero rotation center, a wrapped cuboid still uses the original coordinate origin in
+  its local frame. A baked mesh projects world coordinates. Baking a translation likewise changes the coordinate
+  scale used in the tie test, even when the translated vertices are exact. A `Translated` wrapper keeps that
+  test in the original coordinates. Use distinct face tags before applying `Tagged` if faces need a priority
+  and share the same boundary condition.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element. Smooth vertices,
