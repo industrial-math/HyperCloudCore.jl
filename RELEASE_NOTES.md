@@ -7,6 +7,14 @@ break.
 
 ## Unreleased
 
+- Conservative walls (`WallFaces`) now hold the species mass of closed lattice vessels with stationary curved, oblique
+  or polygonal walls to round-off when the wall budget covers the pair defects, receiving sums are positive, emission
+  factors are unclipped, and plain interior particles keep their cached weights without MOOD order drops.
+  A BGK disc went from `-1.1e-5` to `-1.6e-13` by `t = 0.5`. With plain MOOD drops, drift can grow or shrink
+  relative to `main`. It shrank in the measured 32² Rusanov disc and 16² periodic channel, and grew in the 40²
+  aligned disc (`+1.97e-4` → `+3.26e-4` in both precisions, rounded). Runs with such walls change slightly (densities
+  by up to `8e-4` in that vessel, also on boxes, through the sorting of pairs along a tied axis); runs without them are
+  bit for bit unchanged. A step of the measured BGK disc took a few percent longer.
 - Mesh wall queries carry the selected projection through snapping and reflection at exposed ties.
   Mesh extrusions check exposure after lifting the projection, and coplanar subdivisions share one wall.
   Equal-distance ties across disconnected components follow input order. Baked rotations and

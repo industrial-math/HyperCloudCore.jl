@@ -191,3 +191,10 @@ $R = 2.5\Delta x$, $N = 2\cdot 10^5$, 8 threads: 16.0 → 12.1 ms per step, plus
 particles are layer particles (the wall's Maxwellian is evaluated for every pair with a ghost and block, and the emission
 pass is a second flux pass over the layer). The share of the layer falls with the resolution. The free body in the
 lid-driven cavity takes a third longer (37 % to $t = 2$, 34 % to $t = 5$).
+
+The outer ring adds one launch per closure, including a partial pass of MOOD, one per geometry rebuild, and an extra
+tag pass per rebuild when the wall faces are local. It reuses the role and tag buffers. A step of a closed disc
+(36² particles, 10² velocities, block BGK, MUSCL2, 4 threads, medians of 5 runs in
+two rounds) took 13.1 and 13.5 ms before and 13.6 and 13.7 ms after with Polyester, 20.6 and 20.0 ms before and 20.3
+and 20.6 ms after with the KernelAbstractions CPU backend; the same run without wall faces varied by ±3 % between the
+two builds.

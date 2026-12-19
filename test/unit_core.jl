@@ -707,6 +707,9 @@ end
     ts_b = GeneralRKTimeStepper(eq, m_b, MOOD(EPD1(), MOODu1(1e-6)), RK3_SSP_Tableau(Float64))
     for k in 0:3; ts_a(eq, pg_a, k * dt, dt); ts_b(eq, pg_b, k * dt, dt); end
     @test HyperCloudCore.is_current(m_a.grad_weights, pg_a) && !HyperCloudCore.is_current(m_b.inner.grad_weights, pg_b)
+    # (without the cache the per-slot weights stay empty: the flux pass must not index them for a plain flux, which
+    # `--check-bounds=yes`, the default of `Pkg.test`, turns into an error here)
+    @test isempty(m_b.inner.dweights)
     @test all(i -> isapprox(pg_a.rhos[i][1], pg_b.rhos[i][1]; atol = 1e-11), 1:pg_a.meta.N)
 end
 

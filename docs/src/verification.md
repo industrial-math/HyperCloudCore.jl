@@ -195,6 +195,58 @@ The rest is first order and bounded: it appears while the wall starts to move an
 - **A loss of about 0.15 % per unit time is left once the body travels** (it crosses a third of the cavity between $t = 2$ and 5): a seventh of the rate of the gain before, and not zero. A fifth of it is the scheme's pair defects in the bulk of the jittered cloud (the cavity without the body loses 0.03 % per unit time, and nothing on a lattice). The rest is not attributed; the candidate is the sweep, which drops the state of a particle the body covers and gives its remaining volume to neighbours a little less dense.
 - The body's path changes with the walls: it is slower. At $t = 2$ its centre is at (0.406, 0.483) with −0.14 rad, against (0.378, 0.491) and −0.17 rad with the mirrored ghosts; at $t = 5$ at (0.193, 0.728) with −0.53 rad, against (0.208, 0.828) and −0.86 rad: the same path about half a time unit later. The gas below the lid is slower as well (0.53 against 0.56 at $t = 2$).
 
+**A closed 2-D vessel** (a Riemann problem of densities 1 and 0.5 in a disc of radius 0.4 and in polygons and boxes of the
+same size, diffuse walls at rest; 10² velocities, block pipeline, MUSCL2 with the Venkatakrishnan limiter, ARS222, CFL
+0.3, exponential weights of range 2.5, a lattice of 18² particles over $[0.05, 0.95]^2$, MLS volumes; the relative
+change of $\sum V U$ to $t = 0.5$). Before this release the band held two rings and a pair along a tied axis was upwinded
+differently in its two slots:
+
+| run | before | now |
+|:--|:--|:--|
+| disc, 12² / 18² / 26² / 36² particles | $-5.7\cdot10^{-5}$ / $-1.1\cdot10^{-5}$ / $+7.5\cdot10^{-5}$ / $-8.5\cdot10^{-6}$ | all below $3\cdot10^{-13}$ |
+| disc off the lattice's centre | $-6.7\cdot10^{-5}$ | $-8\cdot10^{-14}$ |
+| octagon / 16-gon / 128-gon (`PolylineShape`) | $+2.8\cdot10^{-5}$ / $-1.9\cdot10^{-5}$ / $-1.2\cdot10^{-5}$ | below $2\cdot10^{-13}$ |
+| box aligned with the lattice / rotated by 45° | $1.7\cdot10^{-13}$ / $-1.4\cdot10^{-13}$ | the same |
+| box of the disc's area, not on the lattice's faces | $+6.7\cdot10^{-7}$ | $-5\cdot10^{-14}$ |
+| disc, `MOODk` with `EPD1` / MUSCL3 with `MOODk` | $-1.2\cdot10^{-5}$ / $+4.6\cdot10^{-5}$ | $-1.6\cdot10^{-13}$ / $+2.8\cdot10^{-13}$ |
+| disc, cubic fits / first order / range 3.5 | $+3.0\cdot10^{-5}$ / $-2.1\cdot10^{-5}$ / $+1.5\cdot10^{-5}$ | below $3\cdot10^{-13}$ |
+| disc, wall at 1.2 / nearly collisionless | $+2.6\cdot10^{-6}$ / $+8.3\cdot10^{-7}$ | $-1.6\cdot10^{-13}$ / $2\cdot10^{-16}$ |
+| disc, Float32, nearly collisionless | $+1.7\cdot10^{-5}$ | $-3.9\cdot10^{-8}$ |
+| box with walls at the gas temperature / with a lid at 0.3 (`velocity`) | $1.7\cdot10^{-13}$ | the same |
+| disc, mirrored ghosts (no wall faces) | $+6.2\cdot10^{-3}$ | bit for bit the same |
+
+- The defects of the face vectors next to a curved wall reach three rings (a ring further than the box's): on the disc of
+  18² particles the largest $|S_{ij} + S_{ji}|$ is $4.6\cdot10^{-3}$, $1.4\cdot10^{-3}$ and $5.3\cdot10^{-5}$ on the first
+  three rings and $2\cdot10^{-17}$ on the fourth. The third ring alone left $10^{-6}$ to $10^{-5}$; the tied axes the rest.
+- The density moves with the change: by $1.2\cdot10^{-4}$ on average and at most $8\cdot10^{-4}$ at $t = 0.5$ on the disc
+  (the relative change of the energy content is $-0.230089$ before and $-0.230095$ now). On the aligned box, which was conserved before, the sorting
+  of the tied axes changes the density by up to $5\cdot10^{-4}$.
+- Float32 runs with collisions lose $8\cdot10^{-5}$ before and now, on the box as on the disc: that is HyperCloud's BGK
+  source in single precision, not the walls.
+- A lid that slides along itself as a moving piece and a piston change the content by the flux of their motion
+  ($5\cdot10^{-3}$ and $1\cdot10^{-3}$ to $t = 0.5$ on the box); these are not budgets of a closed vessel.
+
+For the discrete-transport regression, the table gives the relative mass change after ten SSPRK3 steps on
+MLS volumes. The MUSCL3 runs use `MOODu1` with `EPD1`. Mass sums use Float64 in both precisions.
+The round-off conservation conditions are stationary closing walls, conservative pairs beyond the outer ring,
+positive receiving sums, unclipped factors and no MOOD order drops on plain interior particles. When plain
+particles drop order, correcting the near-wall defects can remove cancellation with the remaining residual.
+The measured 32² discs and 16² periodic channel improved. At other resolutions the aligned disc finished
+with greater drift than on `main` in both precisions. At 28² the peak magnitude still fell from `2.68e-4` to
+`2.34e-4` in both precisions (rounded). At 40² both the final and peak magnitudes grew by about 66%.
+
+| run | Float64 before → now | Float32 before → now |
+|:--|:--|:--|
+| 12² disc, aligned flux | `-5.71e-3 → +6.7e-16` | `-5.39e-3 → -8.1e-9` |
+| 28² disc, aligned flux, plain order drops | `+6.61654e-5 → +2.32109e-4` | `+6.61368e-5 → +2.32108e-4` |
+| 32² disc, aligned flux, plain order drops | `+4.878e-4 → +4.871e-4` | `+4.906e-4 → +4.871e-4` |
+| 32² disc, Rusanov, plain order drops | `-9.24e-4 → -7.08e-4` | `-9.24e-4 → -7.08e-4` |
+| 36² disc, aligned flux, plain order drops | `+7.53843e-4 → +7.92739e-4` | `+7.53861e-4 → +7.92739e-4` |
+| 38² disc, aligned flux, plain order drops | `+3.60163e-4 → +4.84772e-4` | `+3.60140e-4 → +4.84764e-4` |
+| 40² disc, aligned flux, plain order drops | `+1.968873e-4 → +3.260851e-4` | `+1.968672e-4 → +3.260824e-4` |
+| 16² periodic channel, Rusanov, plain order drops | `+4.49e-4 → -2.49e-4` | `+3.47e-4 → -2.49e-4` |
+| 12² disc, first-order Rusanov with moment correction | `+7.46e-4 → 0` | `+7.46e-4 → +4.9e-9` |
+
 The closure of a moving wall's pair in the frame of the wall replaced, in 0.9, a closure in the physics package with the
 velocities split at 0 and the flux of the wall's motion subtracted. The two differ only for velocity nodes between 0 and
 $w_d$. None lie there in the pistons above, which give the same runs; at 0.5 on the same grid of 16 velocities the mass

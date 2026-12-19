@@ -5,9 +5,9 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_
 # =========================================================================
 #
 # The scheme's budget of a conserved quantity with the content Σ_i V_i U_i (face vectors S_ij = 2 V_i c_ij, zero-sum
-# weights, no volume for a ghost) is exact:
+# weights, no volume for a ghost) takes the two directed fluxes of each interior pair:
 #
-#     d/dt Σ V U = −Σ_i Σ_{ghost g} S_ig ⋅ F*_ig  −  Σ_{pairs of interior particles} (S_ij + S_ji) ⋅ F*_ij .
+#     d/dt Σ V U = −Σ_i Σ_{ghost g} S_ig ⋅ F*_ig  −  Σ_{pairs of interior particles} (S_ij ⋅ F*_ij + S_ji ⋅ F*_ji).
 #
 # A wall that holds the gas has to make both sums vanish for the mass, and a ghost particle cannot: it carries one
 # state (the mirror image across its face, with an emission balanced along its normal at its wall point), while the
@@ -30,14 +30,22 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_
 #    fluxes no more (it still enters the
 #    gradients and the stencils of the limiter and of MOOD).
 # 2. The pair defects of the interior pairs live where the volumes vary, which is next to the walls. Their sum over the
-#    band (the interior particles with a layer particle in the stencil; layer: with a ghost of a closing wall in the
-#    stencil) is handed back by scaling what the wall emits into a layer particle by 1 + μ:
-#        r_q = mass[ Σ_j σ (S_qj + S_jq) ⋅ F*_qj ]   (σ = ½ inside the band, 1 at its edge),      e_p = 2 V_p Σ_g a_pg,
+#    band (layer: the interior particles with a ghost of a closing wall in the stencil; band: those with a layer particle
+#    in the stencil; outer ring: those with a band particle in the stencil) is handed back by scaling what the wall emits
+#    into a layer particle by 1 + μ:
+#        r_q = mass[ Σ_j (S_qj ⋅ F*_qj + (σ S̄_jq − (1 − σ) S̄_qj) ⋅ F_ref) ],     e_p = 2 V_p Σ_g a_pg,
 #        μ_p = Σ_{layer q in the stencil of p, and p} r̃_q / Z_q,      Z_q = Σ_{layer p' in the stencil of q, and q} e_p',
-#    where a_pg is what p sends through its pair with g and r̃ the residuals after the band particles outside the layer
-#    have handed theirs to the layer particles of their stencil (in proportion to e). So Σ_p μ_p e_p = Σ_q r_q: the layer
-#    gets back what the band lost. The pieces do not vanish particle by particle for a consistent solution (they cancel
-#    over the depth of the layer), hence the spreading over the stencil.
+#    where S̄ is the cached face vector and σ = ½ between accounted particles, 1 at the outer edge. The two slots of an
+#    accounted pair use a common reference ordering, so the cached terms cancel and both actual fluxes enter the budget.
+#    At the outer edge the reference ordering and cached weight are those of the plain partner.
+#    Here a_pg is what p sends through its pair with g and r̃ the residuals after the outer ring has handed its residuals
+#    to the band particles of its stencil (in equal parts), and the band particles outside the layer theirs to the layer
+#    particles of their stencil (in proportion to e). With positive receiving sums and unclipped factors,
+#    Σ_p μ_p e_p = Σ_q r_q: the layer gets back what the band lost.
+#    The pieces do not vanish particle by particle for a consistent solution (they cancel over the depth of the layer),
+#    hence the spreading over the stencil. The residual accounts for both directed fluxes of a pair in the three rings
+#    (`_band_residual`). At the outer edge a plain partner is counted at its cached weight. Pairs behind the outer ring
+#    are assumed conservative (S_ij + S_ji = 0 on flat volumes with antisymmetric weights).
 #
 # A wall that moves is closed in its own frame: a and b are the half mass fluxes of the flux of `ALEFrame(eq, w)`, w the
 # velocity of the wall's piece next to the particle, which makes the relative flux of the pair vanish. For a
@@ -177,7 +185,7 @@ struct WallFaces{F <: NumericalFluxFunction, EMIT, LOC, P, L, T, VB <: AbstractV
     ehalf::VE            # per boundary tag: the half mass fluxes of the tag's emission (a tag without local faces)
     motion::VM           # per boundary tag: the rigid motion of the tag's piece at the time of the pass, (v, Ω, c) (zero: at rest)
     wtag::VW             # per band particle: the tag of the wall with local faces next to it (0: none), in whose frame its residual is taken
-    role::VU             # per particle: 0, 1 (band), 2 (layer)
+    role::VU             # per particle: 0, 1 (band), 2 (layer), 3 (the outer ring behind the band)
     rev::VD              # per neighbour slot of a band particle: σ and the partner's face vector 2 V_j c_ji (σ = 0: the slot does not count)
     half::VH             # per layer particle: the half mass fluxes of its state (`_wall_halves`, before the flux pass)
     lhalf::VQ            # per layer particle next to a wall with local faces: those of its state and of its emission in the wall's frame
@@ -220,7 +228,7 @@ Adapt.adapt_structure(to, w::WallFaces{F, EMIT, LOC}) where {F, EMIT, LOC} =
 # The flux itself is the wrapped one
 @inline (w::WallFaces)(f_L, f_R, F_L, F_R, eq) = w.inner(f_L, f_R, F_L, F_R, eq)
 @inline _aligned_dissipation(w::WallFaces) = _aligned_dissipation(w.inner)
-@inline _dissipation_direction(w::WallFaces, w_k, dist_k, below::Bool) = _dissipation_direction(w.inner, w_k, dist_k, below)
+@inline _dissipation_direction(w::WallFaces, w_k, dist_k, below::Bool) = _dissipation_direction(w.inner, w_k, _untied(dist_k), below)
 # Whether the flux pass needs the weight of every slot (also where the divergence is a fit over buffered flux differences)
 @inline _per_slot_weights(f::NumericalFluxFunction) = _aligned_dissipation(f)
 @inline _per_slot_weights(::WallFaces) = true
@@ -539,7 +547,7 @@ end
         d_k   = dist[k]
         c     = _slot_weight(how, muscl, k, d_k, pg)
         below = MO == 1 || eff < MO || ord[j] < MO
-        dir   = _dissipation_direction(w.inner, c, d_k, below)
+        dir   = _moment_active(muscl) ? _dissipation_direction(w, c, d_k, below) : _dissipation_direction(w.inner, c, d_k, below)
         λ, χ, a = _pair_closure(w, p, tag, c, dir)
         g = all(iszero, λ) ? Ui : _scale(w, eq, _wall_emitted(w, eq, p, tag), λ) + _scale(w, eq, Ui, χ)
         f_L, f_R, F_L, F_R = sort_flux(Ui, g, F_i, flux(eq, g), dir)
@@ -552,7 +560,9 @@ end
                            Val(length(c)))                      # S_ig ⋅ F*_ig relative to the wall
         end
         if _moment_active(muscl)          # (the moment correction of a first-order scheme, as in `_flux_loop`)
-            acc -= (T(0.5) * sum(max_eigenvalues(eq, f_L, f_R) .* muscl.mweights[k])) * (g - Ui)
+            diss = (T(0.5) * sum(max_eigenvalues(eq, f_L, f_R) .* muscl.mweights[k])) * (g - Ui)
+            acc -= diss
+            r -= V2 * _wmass(w, eq, diss)
         end
     end
     return acc, r, out
@@ -601,9 +611,32 @@ end
 @inline _wall_particle(::NumericalFluxFunction, eq, pg, U, i) = nothing
 @inline _wall_states(::NumericalFluxFunction, eq, pg, U, i, j, wall_i, fij, fji, c, dir) = (fij, fji, nothing)
 @inline _wall_zero(::NumericalFluxFunction, eq) = nothing
-@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, k, wall_i, wall_k, c, dir, F_num, f_L, f_R) = acc
+@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, k, wall_i, wall_k, c, dir, F_num, f_L, f_R, pair) = acc
+@inline _wall_moment(::NumericalFluxFunction, r, eq, pg, i, j, k, s, diss, jump, weights) = r
 @inline _wall_skips(::NumericalFluxFunction, pg, j) = false
 @inline _wall_store!(::NumericalFluxFunction, eq, i, acc) = nothing
+
+# The sorting direction of a pair in a run with wall faces: the pair's distance, an axis along which it is zero (a tied
+# axis: the pairs along the other axes of a lattice) sorted by the sign of the distance's first nonzero component.
+# `sort_flux` takes the second state as the left one where the direction is not positive, so on a tied axis both slots of
+# a pair took the partner's state as the left one, and the two slots upwinded differently there: the pair carried
+# S_ij ⋅ F*_ij + S_ji ⋅ F*_ji with F*_ji ≠ F*_ij, which no pair defect accounts for (T51: 2e-8 of a vessel's mass; on the
+# 8-velocity test vessel 2e-5). The direction is antisymmetric in the pair, so the two slots agree on every axis.
+@inline _untied(dist::Space{D, T}) where {D, T} =
+    Space{D, T}(ntuple(@inline(d -> iszero(dist[d]) ? _first_nonzero(dist) : dist[d]), Val(D)))
+@inline _first_nonzero(x::Space{D, T}) where {D, T} = foldr(@inline((a, r) -> iszero(a) ? r : a), Tuple(x); init = zero(T))
+
+# The flux of the particles away from the walls in a run with wall faces: the wrapped flux, with the pairs sorted as the
+# band sorts them (`_untied`)
+struct _PlainFaces{F <: NumericalFluxFunction} <: NumericalFluxFunction
+    inner::F
+end
+Adapt.adapt_structure(to, p::_PlainFaces) = _PlainFaces(adapt(to, p.inner))
+@inline (p::_PlainFaces)(f_L, f_R, F_L, F_R, eq) = p.inner(f_L, f_R, F_L, F_R, eq)
+@inline _aligned_dissipation(p::_PlainFaces) = _aligned_dissipation(p.inner)
+@inline _dissipation_direction(p::_PlainFaces, w_k, dist_k, below::Bool) = _dissipation_direction(p.inner, w_k, _untied(dist_k), below)
+@inline _per_slot_weights(p::_PlainFaces) = _per_slot_weights(p.inner)
+@inline _upwind_kind(p::_PlainFaces) = _upwind_kind(p.inner)
 
 # The faces as the flux pass of the particles next to the walls sees them (the band and the layer, `_wall_flux_pass!`):
 # the wrapped flux for every interior pair, the slots of the ghosts of closing walls skipped (their pairs are the layer's
@@ -616,32 +649,80 @@ Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w))
 @inline _slot_view(b::_BandFaces, off::Int, len::Int) = _BandFaces(_slot_view(b.w, off, len))
 @inline (b::_BandFaces)(f_L, f_R, F_L, F_R, eq) = b.w.inner(f_L, f_R, F_L, F_R, eq)
 @inline _aligned_dissipation(b::_BandFaces) = _aligned_dissipation(b.w.inner)
-@inline _dissipation_direction(b::_BandFaces, w_k, dist_k, below::Bool) = _dissipation_direction(b.w.inner, w_k, dist_k, below)
+@inline _dissipation_direction(b::_BandFaces, w_k, dist_k, below::Bool) = _dissipation_direction(b.w.inner, w_k, _untied(dist_k), below)
 @inline _per_slot_weights(::_BandFaces) = true
 @inline _wall_particle(b::_BandFaces, eq, pg, U, i) = _wall_tag(b.w, i)           # (the tag of the nearest moving wall)
 @inline _wall_zero(b::_BandFaces, eq) = _wall_resid_zero(b.w, eq)
 @inline _wall_states(::_BandFaces, eq, pg, U, i, j, wt, fij, fji, c, dir) = (fij, fji, nothing)
 @inline _wall_skips(b::_BandFaces, pg, j) = _closing_tag(b.w, pg, j) != 0
-@inline function _wall_accumulate(b::_BandFaces, r, eq, pg, i, j, k, wt, wall_k, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T}
-    w = b.w
+# The residual of an interior pair (`pair`: the cached full-order slot weights `dweights`, the slot's distance, whether
+# the pair is below the full order, and the sorted interface fluxes, see `_flux_loop`). The pair's two slots carry S_ij ⋅ F*_ij and S_ji ⋅ F*_ji; the
+# band particles count
+#     S_ij ⋅ F*_ij + (σ S̄_ji − (1 − σ) S̄_ij) ⋅ F_ref      (S̄ the full-order face vectors).
+# For two accounted slots (σ = ½), F_ref is sorted by the untied displacement in both slots. Even if AlignedRusanov
+# sorts the actual flux differently after an order drop, the reference terms cancel. At the edge (σ = 1), F_ref uses
+# the ordering of the plain partner at its cached weight. Wherever F_ref and F*_ij agree, combine their coefficients
+# first to retain the arithmetic of the full-order pair defect.
+@inline _wall_accumulate(b::_BandFaces, r, eq, pg, i, j, k, wt, wall_k, c, dir, F_num, f_L, f_R, pair) =
+    _band_residual(b.w, r, eq, eq, pg, i, j, k, wt, c, dir, F_num, f_L, f_R, pair)
+# (`feq` the equation of the flux pass, `eq` that of the conserved quantities)
+@inline function _band_residual(w::WallFaces, r, feq, eq, pg, i, j, k, wt, c::Space{D, T}, dir, F_num, f_L, f_R, pair) where {D, T}
     @inbounds if !pg.core.is_boundary[j]
-        rv = w.rev[k]                                               # (σ, 2 V_j c_ji): geometry, see `_wall_rev_body!`
+        rv = w.rev[k]                                               # (σ, 2 V_j c̄_ji): geometry, see `_wall_rev_body!`
         σ = rv[1]
         if σ > zero(T)
+            dw, dist_k, below, F_L, F_R = pair
+            cf = dw[k]                                              # (populated with the faces: `_prepare_wall_faces!`)
             Vi = pg.core.volumes[i]
-            r = _axes_fold(@inline(d -> (σ * (T(2) * Vi * c[d] + rv[d + 1])) * _relative_mass(w, eq, pg, i, j, wt, d, F_num[d], f_L, f_R)),
-                           r, Val(D))                           # the pair's defect S_ij + S_ji
+            Sj = Space{D, T}(ntuple(@inline(d -> rv[d + 1]), Val(D)))
+            same, F_ref, g_L, g_R = _reference_flux(w.inner, feq, Sj, σ, dist_k, below, dir, F_num, f_L, f_R, F_L, F_R)
+            r = _axes_fold(@inline(d -> begin
+                    Si = T(2) * Vi * c[d]
+                    ref_i = (one(T) - σ) * (T(2) * Vi * cf[d])
+                    ref_j = σ * Sj[d]
+                    mi = _relative_mass(w, eq, pg, i, j, wt, d, F_num[d], f_L, f_R)
+                    same[d] ? ((Si - ref_i) + ref_j) * mi :
+                        Si * mi + (ref_j - ref_i) * _relative_mass(w, eq, pg, i, j, wt, d, F_ref[d], g_L, g_R)
+                end), r, Val(D))
         end
     end
     return r
+end
+# The axes on which the actual flux can also serve as the reference flux. Ordinary fluxes already use the untied
+# displacement. At an aligned plain edge `dj` is the direction as seen from the partner, so its sign is reversed.
+@inline _reference_flux(inner, feq, Sj, σ, dist_k, below, dir::Space{D}, F_num, f_L, f_R, F_L, F_R) where {D} =
+    (ntuple(@inline(_ -> true), Val(D)), F_num, f_L, f_R)
+@inline function _reference_flux(inner::AlignedRusanovFlux, feq, Sj, σ, dist_k, below, dir::Space{D, T}, F_num, f_L, f_R, F_L, F_R) where {D, T}
+    dj   = _dissipation_direction(inner, Sj, _untied(-dist_k), below && isone(σ))
+    same = ntuple(@inline(d -> (dir[d] > zero(T)) != (dj[d] > zero(T))), Val(D))
+    all(same) && return same, F_num, f_L, f_R
+    @inline sw(a, b) = typeof(a)(ntuple(@inline(d -> same[d] ? a[d] : b[d]), Val(D)))
+    g_L, g_R = sw(f_L, f_R), sw(f_R, f_L)
+    return same, inner(g_L, g_R, sw(F_L, F_R), sw(F_R, F_L), feq), g_L, g_R
 end
 @inline _wall_store!(b::_BandFaces, eq, i, r) = (@inbounds b.w.resid[i] = r; nothing)   # (the wall pairs add theirs after the pass)
 # (with moving walls the stepper takes the moving-grid path with the frame velocity zero, `ALEFrame(eq, 0)`: the pairs
 # are those of the equation itself)
 @inline _wall_zero(b::_BandFaces, eq::ALEFrame) = _wall_zero(b, eq.eq)
-@inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, wt, wall_k, c::Space{D, T}, dir, F_num, f_L, f_R) where {D, T} =
-    _wall_accumulate(b, r, eq.eq, pg, i, j, k, wt, wall_k, c, dir, F_num, f_L, f_R)
+@inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, wt, wall_k, c, dir, F_num, f_L, f_R, pair) =
+    _band_residual(b.w, r, eq, eq.eq, pg, i, j, k, wt, c, dir, F_num, f_L, f_R, pair)
 @inline _wall_store!(b::_BandFaces, eq::ALEFrame, i, r) = _wall_store!(b, eq.eq, i, r)
+# The two directed moment terms enter the budget separately. At a plain edge only the near slot is accounted for,
+# so also take the partner's correction. The per-axis maximum speeds are invariant under exchanging the states.
+@inline function _wall_moment(b::_BandFaces, r, eq, pg, i, j, k, s::Space{D, T}, diss, jump, weights) where {D, T}
+    @inbounds begin
+        isb = pg.core.is_boundary
+        isb[j] && return r
+        mass_eq = eq isa ALEFrame ? eq.eq : eq
+        v = pg.core.volumes
+        r -= (T(2) * v[i]) * _wmass(b.w, mass_eq, diss)
+        if isone(b.w.rev[k][1])
+            kji = _reverse_slot(pg.neighbor.indices, pg.neighbor.ranges, j, i)
+            r += v[j] * sum(s .* weights[kji]) * _wmass(b.w, mass_eq, jump)
+        end
+    end
+    return r
+end
 
 # -------------------------------------------------------------------------
 # The roles of the particles (once per geometry)
@@ -693,7 +774,10 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
     backend = get_backend()
     args = (w.role, w.closing, pg.core.is_boundary, pg.core.tags, pg.neighbor.indices, pg.neighbor.ranges)
     foreach_particle(_wall_layer_body!, backend, N, args)
-    foreach_particle(_wall_band_body!, backend, N, args)
+    # Use the tag buffer as scratch before local tags are written. Each pass reads the previous roles from a separate buffer.
+    rings = (pg.core.is_boundary, pg.neighbor.indices, pg.neighbor.ranges)
+    foreach_particle(_wall_ring_body!, backend, N, (w.wtag, w.role, rings..., 0x02, 0x01))
+    foreach_particle(_wall_ring_body!, backend, N, (w.role, w.wtag, rings..., 0x01, 0x03))
     _wall_tags!(w, pg, backend, N)
     foreach_particle(_wall_rev_body!, backend, N, (w.rev, w.role, pg.core.is_boundary, pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
     fill!(view(parent(w.resid), 1:N), zero(eltype(w.resid))); fill!(view(parent(w.out), 1:N), zero(eltype(w.out)))
@@ -718,26 +802,29 @@ function _refresh_wall_motion!(w::WallFaces, pg::ParticleGrid{D, M, T}) where {D
     return nothing
 end
 # The tag of the wall with local faces (a moving piece; at rest its motion is zero) next to every band particle: for a
-# layer particle that of the nearest ghost of such a wall
-# in its stencil, for a band particle outside the layer that of the nearest layer particle that has one
+# layer particle that of the nearest ghost of such a wall in its stencil, for a band particle outside the layer that of
+# the nearest layer particle that has one, for a particle of the outer ring that of the nearest band particle that has one
 _wall_tags!(w::WallFaces{F, EMIT, false}, pg, backend, N) where {F, EMIT} = nothing
 function _wall_tags!(w::WallFaces{F, EMIT, true}, pg, backend, N) where {F, EMIT}
     foreach_particle(_wall_tag_layer_body!, backend, N, (w, pg))
-    foreach_particle(_wall_tag_band_body!, backend, N, (w.wtag, w.role, pg.core.positions, pg.neighbor.indices, pg.neighbor.ranges))
+    args = (w.wtag, w.role, pg.core.positions, pg.neighbor.indices, pg.neighbor.ranges)
+    foreach_particle(_wall_tag_band_body!, backend, N, (args..., 0x01, 0x02))      # the band from the layer
+    foreach_particle(_wall_tag_band_body!, backend, N, (args..., 0x03, 0x01))      # the outer ring from the band
     return nothing
 end
 @inline function _wall_tag_layer_body!(p, w, pg)
     @inbounds w.wtag[p] = w.role[p] == 0x02 ? Int32(_local_wall_point(w, pg, p)[1]) : Int32(0)
     return nothing
 end
-# (reads the tags of the layer particles, which the pass before wrote, and writes those of the others)
-@inline function _wall_tag_band_body!(p, wtag, role, pos, indices, ranges)
+# (the particles of role `own` take the tag of the nearest particle of role `from` that has one: reads the tags that the pass
+# before wrote, and writes those of the others)
+@inline function _wall_tag_band_body!(p, wtag, role, pos, indices, ranges, own, from)
     @inbounds begin
-        role[p] == 0x01 || return nothing
+        role[p] == own || return nothing
         best = typemax(eltype(eltype(pos))); tag = Int32(0)
         for k in ranges[p]
             j = indices[k]
-            (role[j] == 0x02 && wtag[j] != 0) || continue
+            (role[j] == from && wtag[j] != 0) || continue
             d2 = sum(abs2, pos[j] - pos[p])
             if d2 < best
                 best = d2; tag = wtag[j]
@@ -747,9 +834,8 @@ end
     end
     return nothing
 end
-# (σ, 2 V_j c_ji) of every interior slot of a band particle: σ = ½ for the pair of two band particles, which both of them
-# count, 1 at the band's edge, 0 where the slot does not count (a ghost, a one-sided pair). The partner's weight is its
-# cached full-order one (a partner at a reduced order leaves the pair slightly off, as in the Lagrangian frame).
+# (σ, 2 V_j c̄_ji) of every slot of the three rings: σ = ½ where both particles contribute their own residual,
+# 1 at the outer edge against a plain particle, 0 for a ghost or a one-sided pair. The table uses cached slot weights.
 @inline function _wall_rev_body!(p, rev::AbstractVector{SVector{N1, T}}, role, is_boundary, V, indices, ranges, dw) where {N1, T}
     @inbounds begin
         role[p] == 0x00 && return nothing
@@ -779,13 +865,19 @@ end
     end
     return nothing
 end
-# (reads the neighbours' roles while the pass turns zeros into ones: only the twos, written before, are asked for)
-@inline function _wall_band_body!(p, role, closing, is_boundary, tags, indices, ranges)
+# The outer ring (role 3): the interior particles next to the band. The pair defects do not end with the band: the MLS
+# volumes vary over a stencil's depth from the wall (T51: on a circular vessel the pairs of the band's edge with the
+# particles behind it carried 1.95e-3 of |S_ij + S_ji|, and the vessel lost 1e-5 of its mass by t = 0.5), so the ring
+# behind the band counts its pairs too, and hands its residual to the band (`_wall_outer_handover_body!`).
+@inline function _wall_ring_body!(p, dest, source, is_boundary, indices, ranges, from, to)
     @inbounds begin
-        (is_boundary[p] || role[p] == 0x02) && return nothing
-        for k in ranges[p]
-            role[indices[k]] == 0x02 && (role[p] = 0x01; break)
+        r = UInt8(source[p])
+        if !is_boundary[p] && iszero(r)
+            for k in ranges[p]
+                source[indices[k]] == from && (r = to; break)
+            end
         end
+        dest[p] = r
     end
     return nothing
 end
@@ -799,21 +891,41 @@ end
 # the far ghost of a fit of degree 3 has a weight against its offset, and the outermost layer particle sees no other
 # ghost). The band particle then hands its residual to them in equal parts, marked by the negative count; they pass it
 # on with their own. Dropped, it was the whole defect of the closed tube at divergence degree 3 (1e-4 of the content).
+# A particle of the outer ring hands its residual to the band particles of its stencil in equal parts: its sum is minus
+# their number.
 @inline function _wall_zz_body!(q, zz::AbstractVector{SVector{L, T}}, out, role, V, indices, ranges) where {L, T}
     @inbounds begin
         rq = role[q]
         rq == 0x00 && return nothing
         z = rq == 0x02 ? (2 * V[q]) * out[q] : zero(eltype(zz))
         n = 0
+        m = 0
         for k in ranges[q]
             p = indices[k]
             role[p] == 0x02 && (z += (2 * V[p]) * out[p]; n += 1)
+            role[p] == 0x01 && (m += 1)
         end
-        zz[q] = rq == 0x01 ? _mark_unclosed(z, -T(n)) : z
+        zz[q] = rq == 0x01 ? _mark_unclosed(z, -T(n)) : rq == 0x03 ? _mark_unclosed(z, -T(m)) : z
+    end
+    return nothing
+end
+# The band particles first take the residuals of the outer ring: `r2` of a band particle is its residual and its share of
+# those of the outer ring in its stencil
+@inline function _wall_outer_handover_body!(p, r2, resid, zz, role, indices, ranges)
+    @inbounds begin
+        role[p] == 0x01 || return nothing
+        r = resid[p]
+        for k in ranges[p]
+            q = indices[k]
+            role[q] == 0x03 || continue
+            r += _hand_over.(resid[q], zz[q], zero(eltype(zz[q])))
+        end
+        r2[p] = r
     end
     return nothing
 end
 # r̃ of a layer particle: its own residual and its share of those of the band particles outside the layer in its stencil
+# (theirs with the outer ring's, `r2`, from the pass before)
 @inline function _wall_handover_body!(p, r2, resid, out, zz, role, V, indices, ranges)
     @inbounds begin
         role[p] == 0x02 || return nothing
@@ -822,7 +934,7 @@ end
         for k in ranges[p]
             q = indices[k]
             role[q] == 0x01 || continue
-            r += _hand_over.(resid[q], zz[q], e)
+            r += _hand_over.(r2[q], zz[q], e)
         end
         r2[p] = r
     end
@@ -838,7 +950,7 @@ end
 # The factor of a layer particle; `mu` gets what the emission pass has to apply now (the factor minus what the
 # right-hand side holds already: all of it after a full pass and for a particle whose fluxes were recomputed).
 # A partial pass (MOOD lowered orders) changes the residuals next to the particles it recomputes, and through the factors
-# the emission into layer particles up to two stencils away, beyond the dirty mask of the orders' reach: a particle whose
+# the emission into layer particles up to three stencils away, beyond the dirty mask of the orders' reach: a particle whose
 # factor changed joins the mask (`dirty`), so that MOOD checks its candidate again (it read only its own entry here).
 @inline function _wall_mu_body!(p, mu, applied, r2, zz, role, indices, ranges, cap, dirty, full)
     @inbounds begin
@@ -893,7 +1005,7 @@ end
         d_k   = dist[k]
         c     = _slot_weight(how, muscl, k, d_k, pg)
         below = MO == 1 || eff < MO || ord[j] < MO
-        dir   = _dissipation_direction(w.inner, c, d_k, below)
+        dir   = _moment_active(muscl) ? _dissipation_direction(w, c, d_k, below) : _dissipation_direction(w.inner, c, d_k, below)
         λ, _, _ = _pair_closure(w, p, tag, c, dir)
         s = λ .* μ
         all(iszero, s) && continue
@@ -901,9 +1013,8 @@ end
         f_L, f_R, F_L, F_R = sort_flux(z, E, Fz, flux(eq, E), dir)
         F_num = w.inner(f_L, f_R, F_L, F_R, eq)
         acc += _contract(c, F_num - Fz)
-        if _moment_active(muscl)          # (the moment correction of a first-order scheme, as in `_flux_loop`)
-            acc -= (T(0.5) * sum(max_eigenvalues(eq, f_L, f_R) .* muscl.mweights[k])) * E
-        end
+        # Return the booked residual through the numerical flux alone: out normalizes this emission, and the moment
+        # correction of the base wall pairs was already charged in _wall_pair_slots.
     end
     return acc
 end
@@ -937,6 +1048,7 @@ function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::
     backend = get_backend()
     idx = pg.neighbor.indices; ranges = pg.neighbor.ranges; V = pg.core.volumes
     foreach_particle(_wall_zz_body!, backend, N, (w.zz, w.out, w.role, V, idx, ranges))
+    foreach_particle(_wall_outer_handover_body!, backend, N, (w.r2, w.resid, w.zz, w.role, idx, ranges))
     foreach_particle(_wall_handover_body!, backend, N, (w.r2, w.resid, w.out, w.zz, w.role, V, idx, ranges))
     applied = _wall_applied!(w, key, N)
     foreach_particle(_wall_mu_body!, backend, N, (w.mu, applied, w.r2, w.zz, w.role, idx, ranges, w.cap, dirty, full))
@@ -980,7 +1092,7 @@ function _wall_layer_list!(w::WallFaces, pg::ParticleGrid)
     return (g, length(idx))
 end
 # The flux pass in two launches and the wall pairs: the particles away from the closing walls (role 0) with the flux the
-# faces wrap, those next to them (the band and the layer) with `_BandFaces`, which skips the slots of the ghosts of
+# faces wrap, those next to them (the outer ring, band and layer) with `_BandFaces`, which skips the slots of the ghosts of
 # closing walls, and then the layer's pairs with those ghosts in a pass of their own (`_wall_pair_body!`). The stencils of
 # the particles away from the walls hold no ghost of a closing wall, so the wrapped flux gives them the same pairs; their
 # divergence takes the scheme's own path (the cached fit, or the dynamic one) instead of the per-slot weights: the same
@@ -1011,7 +1123,7 @@ function _wall_flux_pass!(body::F, backend, w::WallFaces, pg, args::Tuple, ::Val
     _wall_prepare_layer!(w, eq, pg, Y)
     lists = _wall_split_lists!(w, pg)
     interp = args[K]
-    _listed_paths(body, backend, lists.plain..., _replace_at(args, Val(K), _with_flux(interp, w.inner)), Val(K), split)
+    _listed_paths(body, backend, lists.plain..., _replace_at(args, Val(K), _with_flux(interp, _PlainFaces(w.inner))), Val(K), split)
     _listed_paths(body, backend, lists.near..., _replace_at(args, Val(K), _with_flux(interp, _BandFaces(w))), Val(K), split)
     _wall_listed_paths(_wall_pair_body!, backend, interp, lists.layer, (eq, Y, K_E, w, interp, pg, dirty, full, Val(:all), zero_state), Val(9))
     return nothing
