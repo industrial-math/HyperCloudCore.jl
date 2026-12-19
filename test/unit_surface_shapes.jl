@@ -665,7 +665,8 @@ end
         @test tag == boundary_tag(box, x) == 2 && nf == SVector{3, T}(1, 0, 0)
         @test n == SVector{3, T}(0, 0, 1)
         chamber = Cuboid(T.((-1, -1, -1)), T.((2, 2, 2)))
-        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) == (-nf, 5e)
+        @test HyperCloudCore._ghost_geometry(GeometricDomain(chamber - mesh), x) ==
+              HyperCloudCore._ghost_geometry(GeometricDomain(chamber - box), x) == (-nf, 5e)
         x = SVector(30e, 26e, 1 - 26e)
         @test boundary_tag(mesh, x) == boundary_tag(box, x) == 1
 
@@ -811,17 +812,9 @@ end
 
         @testset "Square obstacle on a symmetric lattice ($T)" begin
             channel = Cuboid(T.((-1, -0.5)), T.((1, 0.5)))
-            obstacle = channel - PolylineShape(corners, loop; tags = tags .+ 4)
-            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4), obstacle, h, Val(2))
-            @test all(1:mesh_grid.meta.N) do j
-                p = analytic_grid.core.positions[match[j]]
-                q = mesh_grid.core.positions[j]
-                p == q && return true
-                # A tied mesh face snaps exactly onto its own plane. The
-                # analytic box can instead nudge the point inside after projection.
-                return !mesh_grid.core.is_boundary[j] && iszero(signed_distance(obstacle, q)) &&
-                       maximum(abs, p - q) <= 64eps(T) * max(one(T), maximum(abs, q))
-            end
+            analytic_grid, mesh_grid, match = check_ghosts(channel - Tagged(solid, t -> t + 4),
+                                                           channel - PolylineShape(corners, loop; tags = tags .+ 4), h, Val(2))
+            @test analytic_grid.core.positions[match] == mesh_grid.core.positions[1:mesh_grid.meta.N]
         end
 
         @testset "Forward-facing step ($T)" begin

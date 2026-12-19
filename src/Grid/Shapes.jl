@@ -832,6 +832,17 @@ struct _FaceGeometry{D, T}
     separate::Bool
 end
 _face_geometry(::AbstractShape, x) = nothing
+@inline function _face_geometry(b::Cuboid{D, T}, x::Space{D, T}) where {D, T}
+    # On a rounded interior tie the selected plane can be farther away
+    # than the minimum used for the signed distance.
+    distance = signed_distance(b, x)
+    distance < zero(T) || return nothing
+    tag, axis, sign = _box_face(b, x)
+    offset = sign > zero(T) ? x[axis] - b.maxs[axis] : b.mins[axis] - x[axis]
+    offset < distance || return nothing
+    n = Space{D, T}(ntuple(d -> d == axis ? sign : zero(T), Val(D)))
+    return _FaceGeometry(distance, n, tag, n, offset, offset * n, true)
+end
 @inline function _face_geometry(s::Tagged, x)
     w = _face_geometry(s.shape, x)
     w === nothing && return nothing

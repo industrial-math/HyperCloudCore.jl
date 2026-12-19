@@ -718,10 +718,11 @@ function _ghost_geometry(geom::GeometricDomain{GEO, D, T}, x::Space{D, T}, t = z
     shape = at_time(geom.shape, t)
     w = _face_geometry(shape, x)
     n, φ = _wall_geometry(shape, x, w)
-    scale = _local_face_tolerance(shape) ? abs(φ) : max(one(T), maximum(abs, x))
+    selected_plane = w !== nothing && w.separate
+    scale = (_local_face_tolerance(shape) || selected_plane) ? abs(φ) : max(one(T), maximum(abs, x))
     tol = 64 * eps(T) * scale
     (isfinite(φ) && φ > tol) || return (n, φ)
-    if w !== nothing && w.separate && w.face_distance > tol
+    if selected_plane && w.face_distance > tol
         return (w.face_normal, w.face_distance)
     end
     nf = w === nothing ? boundary_probe(shape, x)[5] : w.face_normal
