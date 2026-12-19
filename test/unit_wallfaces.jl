@@ -365,6 +365,63 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         @test_throws ArgumentError wall_faces(RusanovFlux(), eq_f, pgl)
     end
 
+    @testset "A closed vessel in 2-D: the outer ring and the tied axes close the budget" begin
+        # A disc and a box whose walls cut a lattice: the MLS volumes vary over a stencil's depth from the wall, beyond the
+        # band, and the lattice's pairs along an axis tie the other one (both slots took the partner's state as the left one
+        # there). Up to 0.12 the content changed by -2.3e-5 (disc), -7.6e-6 (box) and +2.2e-3 (MUSCL3 with MOOD) in these
+        # steps; without the outer ring the box lost 8.6e-6, with the tied axes sorted as before the disc lost 2.3e-5, and
+        # without the own face vector of a reduced order MUSCL3 gained 2.2e-3.
+        sp2 = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)]
+        eq2, eq2b = DiscreteTransport(Val(8), sp2), DiscreteTransport(Val(4), sp2)
+        ic2(x, k) = 1 + 0.5 * exp(-40 * ((x[1] - 0.35)^2 + (x[2] - 0.55)^2)) * (1 + 0.1k)
+        h = 1 / 12
+        dt2 = 0.3 * h
+        function vessel(W, shape)
+            geom = GeometricDomain(shape; bc_map = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true))), mins = (0.0, 0.0), maxs = (1.0, 1.0))
+            return ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), W; volume_estimator = MLSVolumes(2))
+        end
+        function vessel_run(shape; order = 2, mood = MOOD(NoMOOD()), tend = 0.25)
+            local pg, w, ts, m      # (not the testset's)
+            pg = vessel(8, shape)
+            for i in 1:pg.meta.N
+                pg.rhos[i] = State{8, Float64}(ntuple(k -> ic2(pg.core.positions[i], k), 8))
+            end
+            w  = wall_faces(RusanovFlux(), eq2, pg)
+            ts = GeneralRKTimeStepper(eq2, MUSCL(Float64, 2, 8, order, NoLimiter(), w), mood, RK3_SSP_Tableau(Float64))
+            m  = content(pg)
+            advance!((t, d) -> ts(eq2, pg, t, d), tend, dt2)
+            return pg, w, ts, content(pg) / m - 1
+        end
+        disc = Tagged(Ball((0.5, 0.5), 0.4), 1)
+        pg, w, _, c = vessel_run(disc)
+        @test abs(c) < 1e-13
+        @test all(i -> all(isfinite, pg.rhos[i]) && minimum(pg.rhos[i]) > 0, 1:pg.meta.N)
+        # the outer ring: the interior particles with a band particle and no layer particle in the stencil
+        role = Array(w.role)[1:pg.meta.N]
+        nbr(i) = (pg.neighbor.indices[k] for k in pg.neighbor.ranges[i])
+        @test count(==(0x03), role) > 0 && count(==(0x00), role) > 0
+        @test all(i -> (role[i] == 0x03) == (!pg.core.is_boundary[i] && role[i] ∉ (0x01, 0x02) && any(j -> role[j] == 0x01, nbr(i))), 1:pg.meta.N)
+        # the lattice has tied pairs whose face vectors are not along the pair (the transverse weight of a stencil cut by the wall)
+        dist, rev = HyperCloudCore.get_distances(pg), Array(w.rev)
+        @test any(k -> rev[k][1] > 0 && any(iszero, dist[k]) && abs(rev[k][2 + (iszero(dist[k][1]) ? 0 : 1)]) > 1e-8, eachindex(dist))
+        # the box
+        _, _, _, cb = vessel_run(Tagged(Cuboid((0.1, 0.1), (0.9, 0.9)), 1))
+        @test abs(cb) < 1e-13
+        # MUSCL3 with MOOD: the particles at a reduced order take another divergence fit (degree 2 instead of 3), whose face
+        # vectors are not the table's; their own enters the residual
+        pg3, _, ts3, c3 = vessel_run(disc; order = 3, mood = MOOD(EPD1(), MOODu1(1e-3)))
+        @test any(mood_flags(ts3)) && abs(c3) < 1e-13
+        # the block pipeline: the same run
+        pgb = vessel(4, disc)
+        bs = BlockState(eq2b, pgb)
+        set_block_states!((x, b) -> State{4, Float64}(ntuple(k -> ic2(x, 4(b - 1) + k), 4)), bs, pgb)
+        tsb = BlockTimeStepper(eq2b, MUSCL(Float64, 2, 4, 2, NoLimiter(), wall_faces(RusanovFlux(), eq2b, pgb)), MOOD(NoMOOD()), (), RK3_SSP_Tableau(Float64))
+        mb = content(pgb, bs)
+        advance!((t, d) -> tsb(eq2b, pgb, bs, t, d), 0.25, dt2)
+        @test abs(content(pgb, bs) / mb - 1) < 1e-13
+        @test block_vs_full(bs, view(pg.rhos, 1:pg.meta.N)) < 1e-12
+    end
+
     @testset "A stage whose right-hand side nothing reads is evaluated in full next to closing walls" begin
         # ARS222 never reads `K_E[3]`, and the step skipped that flux pass: with wall faces the pass also closes the pairs
         # (residuals, factors, the closure counter), so the next closure read stale residuals and two closures were made
