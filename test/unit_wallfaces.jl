@@ -374,50 +374,90 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         sp2 = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)]
         eq2, eq2b = DiscreteTransport(Val(8), sp2), DiscreteTransport(Val(4), sp2)
         ic2(x, k) = 1 + 0.5 * exp(-40 * ((x[1] - 0.35)^2 + (x[2] - 0.55)^2)) * (1 + 0.1k)
-        h = 1 / 12
-        dt2 = 0.3 * h
-        function vessel(W, shape)
-            geom = GeometricDomain(shape; bc_map = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(EmitWall(true))), mins = (0.0, 0.0), maxs = (1.0, 1.0))
+        wall = MirrorBC(EmitWall(true))
+        closed(shape) = GeometricDomain(shape; bc_map = Dict{Int, AbstractBoundaryCondition}(1 => wall), mins = (0.0, 0.0), maxs = (1.0, 1.0))
+        function vessel(W, geom, h)
             return ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), W; volume_estimator = MLSVolumes(2))
         end
-        function vessel_run(shape; order = 2, mood = MOOD(NoMOOD()), tend = 0.25)
+        function vessel_run(geom; n = 12, order = 2, mood = MOOD(NoMOOD()), inner = RusanovFlux(), correction = false)
             local pg, w, ts, m      # (not the testset's)
-            pg = vessel(8, shape)
+            h = 1 / n
+            dt = 0.3 * h
+            pg = vessel(8, geom, h)
             for i in 1:pg.meta.N
                 pg.rhos[i] = State{8, Float64}(ntuple(k -> ic2(pg.core.positions[i], k), 8))
             end
-            w  = wall_faces(RusanovFlux(), eq2, pg)
-            ts = GeneralRKTimeStepper(eq2, MUSCL(Float64, 2, 8, order, NoLimiter(), w), mood, RK3_SSP_Tableau(Float64))
+            w  = wall_faces(inner, eq2, pg)
+            ts = GeneralRKTimeStepper(eq2, MUSCL(Float64, 2, 8, order, NoLimiter(), w; moment_correction = correction), mood, RK3_SSP_Tableau(Float64))
             m  = content(pg)
-            advance!((t, d) -> ts(eq2, pg, t, d), tend, dt2)
-            return pg, w, ts, content(pg) / m - 1
+            plain_drop = false
+            for step in 1:10
+                ts(eq2, pg, (step - 1) * dt, dt)
+                plain_drop |= order == 3 && any(i -> !pg.core.is_boundary[i] && w.role[i] == 0x00 && mood_flags(ts)[i], 1:pg.meta.N)
+            end
+            return pg, w, ts, content(pg) / m - 1, plain_drop
         end
-        disc = Tagged(Ball((0.5, 0.5), 0.4), 1)
+        disc = closed(Tagged(Ball((0.5, 0.5), 0.4), 1))
         pg, w, _, c = vessel_run(disc)
         @test abs(c) < 1e-13
         @test all(i -> all(isfinite, pg.rhos[i]) && minimum(pg.rhos[i]) > 0, 1:pg.meta.N)
         # the outer ring: the interior particles with a band particle and no layer particle in the stencil
         role = Array(w.role)[1:pg.meta.N]
         nbr(i) = (pg.neighbor.indices[k] for k in pg.neighbor.ranges[i])
-        @test count(==(0x03), role) > 0 && count(==(0x00), role) > 0
+        @test count(==(0x03), role) > 0 && all(i -> (role[i] == 0x00) == pg.core.is_boundary[i], 1:pg.meta.N)
         @test all(i -> (role[i] == 0x03) == (!pg.core.is_boundary[i] && role[i] ∉ (0x01, 0x02) && any(j -> role[j] == 0x01, nbr(i))), 1:pg.meta.N)
         # the lattice has tied pairs whose face vectors are not along the pair (the transverse weight of a stencil cut by the wall)
         dist, rev = HyperCloudCore.get_distances(pg), Array(w.rev)
-        @test any(k -> rev[k][1] > 0 && any(iszero, dist[k]) && abs(rev[k][2 + (iszero(dist[k][1]) ? 0 : 1)]) > 1e-8, eachindex(dist))
+        @test any(rev[k][1] > 0 && any(iszero, dist[k]) && abs(rev[k][2 + (iszero(dist[k][1]) ? 0 : 1)]) > 1e-8
+                  for i in 1:pg.meta.N if !iszero(role[i]) for k in pg.neighbor.ranges[i])
         # the box
-        _, _, _, cb = vessel_run(Tagged(Cuboid((0.1, 0.1), (0.9, 0.9)), 1))
+        _, _, _, cb = vessel_run(closed(Tagged(Cuboid((0.1, 0.1), (0.9, 0.9)), 1)))
         @test abs(cb) < 1e-13
-        # MUSCL3 with MOOD: the particles at a reduced order take another divergence fit (degree 2 instead of 3), whose face
-        # vectors are not the table's; their own enters the residual
-        pg3, _, ts3, c3 = vessel_run(disc; order = 3, mood = MOOD(EPD1(), MOODu1(1e-3)))
+        # Adaptive divergence at order 2 fits degree 1, so a drop can change both a slot weight and its aligned ordering.
+        mood = MOOD(EPD1(), MOODu1(1e-3))
+        _, _, ts3, c3 = vessel_run(disc; order = 3, mood)
         @test any(mood_flags(ts3)) && abs(c3) < 1e-13
+        pa, wa, ta, ca = vessel_run(disc; order = 3, mood, inner = AlignedRusanovFlux())
+        @test any(mood_flags(ta)) && abs(ca) < 1e-13
+        # Force a known sign reversal at a band slot in a single RHS. Both slots must cancel the cached reference terms.
+        p = argmin(i -> sum(abs2, pa.core.positions[i] - SVector(1 / 3, 7 / 12)), 1:pa.meta.N)
+        @test wa.role[p] == 0x01
+        for i in 1:pa.meta.N
+            pa.rhos[i] = State{8, Float64}(ntuple(k -> ic2(pa.core.positions[i], k), 8))
+            pa.core.particle_orders[i] = 3
+        end
+        pa.core.particle_orders[p] = 2
+        ma = ta.divergence_interpolator
+        slots = pa.neighbor.ranges[p]
+        how, ok = HyperCloudCore._dynamic_weights(Val(2), Val(1), ma, slots, pa)
+        da = HyperCloudCore.get_distances(pa)
+        @test ok && any(k -> wa.rev[k][1] == 0.5 && any(<(0), ma.dweights[k] .* HyperCloudCore._slot_weight(how, ma, k, da[k], pa)), slots)
+        K = ta.K_E_stages[1]
+        HyperCloudCore.compute_explicit_rhs!(ta, eq2, pa, K, ta.K_X_stages[1], ta.K_V_stages[1], ta.V_stages[1], pa.rhos, 0.0, true)
+        @test abs(sum(pa.core.volumes[i] * sum(K[i]) for i in 1:pa.meta.N if !pa.core.is_boundary[i])) < 1e-12
+
+        # Larger clouds have plain particles that can drop order. The closure corrects the near residual and leaves
+        # the plain drops outside the three-ring budget. Bound the observed drift in both geometries.
+        _, _, _, cd, pd = vessel_run(disc; n = 32, order = 3, mood)
+        @test pd && abs(cd) < 8e-4
+        _, _, _, cad, pad = vessel_run(disc; n = 32, order = 3, mood, inner = AlignedRusanovFlux())
+        @test pad && abs(cad) < 5e-4
+        channel = get_rectangular_domain(Float64, (0.0, 0.0), (1.0, 1.0);
+                            bc_map = Dict{Int, AbstractBoundaryCondition}(3 => wall, 4 => wall), is_periodic = (true, false))
+        _, _, _, cc = vessel_run(channel; n = 16)
+        @test abs(cc) < 1e-13
+        _, _, _, ccm, pcm = vessel_run(channel; n = 16, order = 3, mood)
+        @test pcm && abs(ccm) < 3e-4
+
+        _, _, _, cm = vessel_run(disc; order = 1, correction = true)
+        @test abs(cm) < 1e-13
         # the block pipeline: the same run
-        pgb = vessel(4, disc)
+        pgb = vessel(4, disc, 1 / 12)
         bs = BlockState(eq2b, pgb)
         set_block_states!((x, b) -> State{4, Float64}(ntuple(k -> ic2(x, 4(b - 1) + k), 4)), bs, pgb)
         tsb = BlockTimeStepper(eq2b, MUSCL(Float64, 2, 4, 2, NoLimiter(), wall_faces(RusanovFlux(), eq2b, pgb)), MOOD(NoMOOD()), (), RK3_SSP_Tableau(Float64))
         mb = content(pgb, bs)
-        advance!((t, d) -> tsb(eq2b, pgb, bs, t, d), 0.25, dt2)
+        advance!((t, d) -> tsb(eq2b, pgb, bs, t, d), 0.25, 0.3 / 12)
         @test abs(content(pgb, bs) / mb - 1) < 1e-13
         @test block_vs_full(bs, view(pg.rhos, 1:pg.meta.N)) < 1e-12
     end
