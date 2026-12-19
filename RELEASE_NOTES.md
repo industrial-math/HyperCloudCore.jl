@@ -7,6 +7,12 @@ break.
 
 ## Unreleased
 
+- New keyword `corner_curvatures` for `TriangleSurface` (a symmetric matrix per triangle corner) and `PolylineShape`
+  (a number per segment end): CAD curvature on each element's own face, so flat faces next to fillets no longer get
+  false curvature (on CAD test parts the 95th percentile of the curvature error fell from up to 81 % to below 4 %).
+  Give it instead of `curvatures`, not with it. Meshes without it are unchanged. Packages that hash a mesh's stored
+  input should add the new field.
+
 ## 0.12.1 (2026-12-19)
 
 - Conservative walls (`WallFaces`) now hold the species mass of closed lattice vessels with stationary curved, oblique

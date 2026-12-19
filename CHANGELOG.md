@@ -10,6 +10,25 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- `TriangleSurface` and `PolylineShape` take the CAD curvature per element corner: `corner_curvatures`, one symmetric
+  `3 × 3` matrix per triangle corner (corner `c` of triangle `f` at `3(f - 1) + c`, or a `3 × nt` matrix of matrices)
+  or one number per segment end (`2s - 1` the start, `2s` the end of segment `s`, or a `2 × ns` matrix), each
+  evaluated on the element's own CAD face. The element interpolates its own corners, at every corner and regardless of
+  the crease angle, the CAD normals and `smooth_normals`. One value per vertex (`curvatures`) can't be right on both
+  sides of a tangent seam: where a flat face meets a fillet it put half the fillet's curvature on the flat face (0.12–0.16
+  /mm at the 95th percentile next to an r = 3 mm fillet, 0.33 /mm) and half the flat's on the fillet. On CAD meshes of a
+  cylinder with filleted rims and of a bracket (gmsh and OCC BRepMesh, 1–4 mm elements, 4000 reference points within
+  1 mm of the wall, analytic Hessian for the cylinder), the relative curvature error on curved faces went from median /
+  95th percentile 0.04–5 % / 2.5–81 % (B0, a mesh whose vertices all sit on seams: 159–167 % / 183–194 %) with the
+  vertex values to 0.04–2 % / 0.5–3.7 %, and the flat faces carry zero curvature wherever the closest triangle lies on
+  them. The largest remaining errors are points whose closest triangle lies on the neighbouring CAD face (up to 15 of
+  4000). The fields `corner_curvatures` hold the converted input (`nothing` without it); `curvatures` and
+  `corner_curvatures` together are an error, as are a wrong count and non-finite or (3-D) non-symmetric values.
+  Without the keyword everything is unchanged, bit for bit. The CAD normals stay per vertex: they are continuous
+  across tangent seams, and the measured normal error next to seams is no larger than elsewhere.
+
 ## 0.12.1 (2026-12-19)
 
 ### Fixed
