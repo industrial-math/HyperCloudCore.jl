@@ -65,23 +65,27 @@ interior_indices(pg) = findall(i -> !pg.core.is_boundary[i], 1:pg.meta.N)
 #                                  and one per 2.5 GiB of free memory); 1 runs every group in this process, one
 #                                  after the other.
 #   HYPERCLOUDCORE_TEST_GROUP=name runs one group in this process (what the parallel runner starts).
-# The runner starts the groups in this order, the longest first (measured with 3 threads per group: 3.5-5 min for the
-# first four, 2.5-3 min for the last three), so that fewer processes than groups (4 on the CI runners) end together.
+# The runner starts the groups in this order, the longest first (measured with 1 thread per group, 2 for the backend
+# groups, without coverage: 6-7.5 min for the first five, 5-6 min for the last three), so that fewer processes than
+# groups (4 on the CI runners) end together. With one CI job per group the longest group sets the wall time: keep them
+# balanced (the block pipeline is split over `blocks` and `blocks-2`, the chunked E2 runs with four of the backend
+# parity cases in `backends-a`).
 const TEST_GROUPS = [
-    "schemes"    => ["unit_schemes.jl"],
-    "blocks"     => ["unit_block.jl", "unit_block_wall_sums.jl", "unit_chunk_e2.jl", "unit_checkpoint.jl", "bugs_stepper.jl", "bugs_body_load.jl"],
-    "backends-a" => ["unit_backends.jl"],
-    "backends-b" => ["unit_backends.jl"],
-    "core"       => ["unit_core.jl", "unit_shapes.jl", "bugs_grid.jl", "bugs_mood.jl", "bugs_mood_stage.jl", "bugs_moving.jl", "bugs_initial_cloud.jl", "bugs_infra.jl", "bugs_followup.jl", "bugs_decisions.jl"],
-    "pipeline"   => ["pipeline_tests.jl", "bugs_review.jl"],
+    "blocks-2"   => ["unit_block_2.jl", "unit_block_wall_sums.jl"],
     "walls"      => ["unit_wallfaces.jl", "unit_surface_shapes.jl", "bugs_walls.jl", "bugs_ghost_tags.jl", "bugs_devices_moving.jl"],
+    "core"       => ["unit_core.jl", "unit_shapes.jl", "bugs_grid.jl", "bugs_mood.jl", "bugs_mood_stage.jl", "bugs_moving.jl", "bugs_initial_cloud.jl", "bugs_infra.jl", "bugs_followup.jl", "bugs_decisions.jl"],
+    "schemes"    => ["unit_schemes.jl"],
+    "blocks"     => ["unit_block.jl", "unit_checkpoint.jl", "bugs_stepper.jl", "bugs_body_load.jl"],
+    "backends-a" => ["unit_backends.jl", "unit_chunk_e2.jl"],
+    "pipeline"   => ["pipeline_tests.jl", "bugs_review.jl"],
+    "backends-b" => ["unit_backends.jl"],
 ]
 const TEST_GROUP = get(ENV, "HYPERCLOUDCORE_TEST_GROUP", "")
 TEST_GROUP == "" || TEST_GROUP in first.(TEST_GROUPS) ||
     error("HYPERCLOUDCORE_TEST_GROUP=$(TEST_GROUP) is not a test group ($(join(first.(TEST_GROUPS), ", ")))")
 
 # The execution-backend parity cases are split over the two `backends` groups (all of them when run in one process).
-_backend_cases(cases) = TEST_GROUP == "backends-a" ? cases[1:6] : TEST_GROUP == "backends-b" ? cases[7:end] : cases
+_backend_cases(cases) = TEST_GROUP == "backends-a" ? cases[1:4] : TEST_GROUP == "backends-b" ? cases[5:end] : cases
 
 function run_group(name; label = name)
     @testset "$label" begin
