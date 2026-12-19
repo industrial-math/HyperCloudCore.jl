@@ -43,8 +43,10 @@ because neighbours can otherwise cross the wall.
   usually follows the closest feature's angle-weighted pseudonormal (Bærentzen and Aanæs). When round-off
   ties disagree on the sign, the tree supports an independent ray parity test with exact predicates for
   ambiguous crossings. Membership near zero is sensitive to rounding in the mesh and query coordinates.
-- **Normals.** [`boundary_normal`](@ref) is the signed-distance gradient where it is defined. The normal a ghost is
-  reflected in ([`boundary_face_normal`](@ref)) interpolates the corner normals on smooth patches. A connected
+- **Normals.** Away from the surface, [`boundary_normal`](@ref) follows the displacement to the closest point
+  used for the signed distance. At a point with multiple closest projections it uses one of those projections.
+  At zero distance it uses the feature pseudonormal. The normal a ghost is reflected in
+  ([`boundary_face_normal`](@ref)) interpolates the corner normals on smooth patches. A connected
   fan of facets at a vertex shares one angle-weighted corner normal. A supplied CAD normal takes precedence when it
   agrees with every facet in the fan within the crease angle. In HyperCloud's Euler run past a polygonal disc
   (Mach 0.34, radius 0.15, 12 620 particles, `t = 0.6`), the largest density differences from the [`Ball`](@ref)
@@ -52,11 +54,19 @@ because neighbours can otherwise cross the wall.
   9.39e-4 / 1.48e-4 / 3.19e-5 using interpolated ones.
 - **Feature edges** separate elements with different tags or normals differing by more than `crease_angle`
   (30° by default). At a feature, the face the point is farthest outside of supplies the tag and face normal.
-  Like a cuboid, the mesh breaks round-off ties by lowest tag. The tolerance accounts for the distances
-  and the query coordinates projected along the directions being compared. The sign still comes from the
-  closest feature and the local distance test. Use distinct face tags before applying `Tagged` if faces
-  need a deterministic priority and all share the same boundary condition. A CSG of two boxes gives
-  the first piece priority at a tie.
+  Faces at round-off-equal distances use the lowest tag. The comparison uses the nearest projection for a
+  planar face and scales its tolerance with the signed coordinate along each face normal. Internal diagonals
+  share the face's tolerance. A `Cuboid` uses its local axes for the same tolerance scale, and
+  `Rotated(Cuboid(...), ...)` evaluates the query in those axes. A rotation baked into rounded mesh vertices
+  also rounds the planes recovered from those vertices. At the rounding scale it can change which side a point
+  lies on or move a comparison across the tie threshold. With a nonzero rotation center, the wrapped cuboid
+  uses the original coordinate origin in its local frame, while the mesh projects world coordinates.
+  Inside a cuboid, the lowest-tag face can also determine its distance normal when two distances tie to
+  round-off. The mesh uses its closest displacement for that normal. When a ghost lies inside a solid mesh
+  obstacle and separate face projections tie, it reflects along the selected face normal using the closest
+  distance, as for a cuboid obstacle. Use distinct face tags before applying
+  `Tagged` if faces need a deterministic priority and all share the same boundary condition.
+  A CSG of two boxes gives the first piece priority at a tie.
 - **Curvature** ([`boundary_hessian`](@ref), `WallPoint.hessian`): the finite differences that serve analytic shapes
   return zero on facets, so a mesh brings its own. From the CAD (`curvatures`: 3-D one symmetric matrix per vertex,
   `κ₁ d₁ d₁' + κ₂ d₂ d₂'`; 2-D one number per vertex) interpolated over the element. Smooth vertices,

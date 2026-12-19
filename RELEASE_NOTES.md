@@ -7,8 +7,9 @@ break.
 
 ## Unreleased
 
-- Tied mesh corner ghosts now follow `Cuboid`'s lowest-tag face priority at coordinate round-off.
-  This can change the reflection normal where multiple faces are equally close.
+- Mesh corner ghosts use the lowest tag when face distances tie to round-off. The signed distance and
+  its normal follow the closest mesh projection. Rounding the vertices of a rotated mesh can shift the tie
+  threshold relative to an analytic rotated cuboid.
 
 ## 0.12.0 (2026-12-18)
 

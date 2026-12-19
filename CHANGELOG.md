@@ -14,7 +14,9 @@ changelog.
 
 - `PolylineShape` and `TriangleSurface` use the lowest face tag at round-off corner ties,
   including when coordinate rounding makes two closest projections differ by several ulps of
-  their distances. The closest distance and sign remain independent of face priority.
+  their distances. The tolerance uses the coordinate along the face normal and is shared by coplanar
+  triangles on the same face. The closest displacement determines both the signed distance and its
+  gradient away from the surface, independently of face priority.
   In the Euler validation, the Mach 3 step's mesh-to-CSG density L1 difference dropped from
   0.44 to below `7e-16` for both mesh variants. The L-channel and the square obstacle now match
   bit for bit. A rotating rectangular plate also matches bit for bit when the mesh uses the
