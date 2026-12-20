@@ -122,9 +122,16 @@ Two assumptions of the closure, met by the kinetic models it was written for:
 
 - All walls close their pairs, and pairs behind the outer ring are conservative, as in the bulk of a regular lattice with flat volumes and opposing face vectors. With first-order moment correction this condition includes the additional dissipation.
 - The receiving sums are positive and the factors are unclipped.
-- Plain interior particles keep their cached divergence weights, with no MOOD order drops there.
+- Plain interior particles keep their cached divergence weights. For fits that change with the particle order,
+  this requires that MOOD leave the plain particles at full order.
 
-When MOOD drops order on plain interior particles, the wall budget still uses cached reverse weights at the outer edge and omits the residual of pairs between plain particles. Correcting the near-wall defects can remove cancellation with that residual, so drift can increase or decrease relative to `main`. In ten-step Float64 runs its magnitude fell from $9.24\cdot10^{-4}$ to $7.08\cdot10^{-4}$ on a 32² Rusanov disc and from $4.49\cdot10^{-4}$ to $2.49\cdot10^{-4}$ in a 16² periodic channel with its other two sides closed. It rose from $1.97\cdot10^{-4}$ to $3.26\cdot10^{-4}$ on a 40² aligned disc in both precisions (rounded). The [verification table](@ref "Wall faces: mass budgets") also gives the increases in final drift at 28², 36² and 38².
+With the default weights, when MOOD drops order on plain interior particles, the wall budget still uses cached reverse weights at the outer edge and omits the residual of pairs between plain particles. Correcting the near-wall defects can remove cancellation with that residual, so drift can increase or decrease relative to `main`. In ten-step Float64 runs its magnitude fell from $9.24\cdot10^{-4}$ to $7.08\cdot10^{-4}$ on a 32² Rusanov disc and from $4.49\cdot10^{-4}$ to $2.49\cdot10^{-4}$ in a 16² periodic channel with its other two sides closed. It rose from $1.97\cdot10^{-4}$ to $3.26\cdot10^{-4}$ on a 40² aligned disc in both precisions (rounded). The [verification table](@ref "Wall faces: mass budgets") also gives the increases in final drift at 28², 36² and 38².
+
+On a static cloud with a linear divergence fit, [conservative plain-pair weights](@ref "Conservative plain-pair weights")
+give the two slots of each plain pair opposite volume-weighted face vectors. MOOD retains these divergence weights
+at every reconstruction order, and the wall budget reads the projected weights for the plain partners of the outer ring.
+A successful projection resolves the plain-order-drop limitation documented in D30 and D33 for these fits.
+Stationary closing walls, positive receiving sums and unclipped emission factors are still required.
 
 A moving wall changes the content by the flux of its motion, which is wanted, and the residual handed back is the one relative to the wall (see "Moving walls"). In Float32 the round-off is that of the run, a few $10^{-8}$ of the content to $t = 0.5$ in the collisionless vessels of the [Verification](@ref "Wall faces: mass budgets") page; what a source term loses in its own arithmetic is not the walls'.
 

@@ -7,7 +7,7 @@
 
 | `:name` | Scheme | Also reads |
 |:--|:--|:--|
-| `:MUSCL` | [`MUSCL`](@ref) | `context[:Flux]`, `context[:Limiter]`, `:streamed` and `:moment_correction` (both default to `false`) |
+| `:MUSCL` | [`MUSCL`](@ref) | `context[:Flux]`, `context[:Limiter]`, `:streamed`, `:moment_correction` and `:conservative_plain_weights` (default `false`) |
 | `:Upwind` | [`UpwindDivergence`](@ref) | `context[:Flux]`; `:upwind_alg_nd` (`:Classic`, `:Tiwari` or `:Praveen`) |
 | `:Central` | [`CentralDivergence`](@ref) | |
 | `:WENO` | [`WENO`](@ref) | |
@@ -15,6 +15,9 @@
 All take the consistency order `:order` (required) and the divergence order `:MLS_order` (the `div_order`
 keyword, default 0: follow the particle's order). The MUSCL builder allocates on [`storage_type`](@ref)`(context)`.
 If `context[:Flux]` uses `shared_wall_tags`, choose `:MUSCL`.
+When assembling a run with conservative plain weights, pass earlier builder results in a `Dict{Symbol, Any}`:
+if adaptivity was built first, supply it as `context[:Adaptivity]`; if the scheme was built first, supply it as
+`context[:Scheme]` to [`build_adaptivity`](@ref).
 
 Add a scheme with a method `build_scheme(::Val{:my_scheme}, scheme_conf, context)` returning a
 [`DivergenceInterpolator`](@ref) (see [API Contracts](@ref)).
@@ -38,11 +41,18 @@ function build_scheme(::Val{:MUSCL}, conf::Dict, context::Dict)
     T, D, M, order, div_order = _scheme_basics(conf, context)
     streamed = get(conf, :streamed, false)::Bool
     moment_correction = get(conf, :moment_correction, false)::Bool
+    projection = get(conf, :conservative_plain_weights, false)::Bool
+    if projection
+        get(context, :Adaptivity, nothing) === nothing || _no_projection("requires particle adaptivity to be disabled")
+        pg = get(context, :Grid, nothing)
+        pg isa ParticleGrid && _is_moving(pg) && _no_projection("requires a static grid and stationary wall geometry")
+    end
     return MUSCL(T, D, M, order, context[:Limiter], context[:Flux]; div_order = div_order, storage = storage_type(context),
-                 streamed = streamed, moment_correction = moment_correction)
+                 streamed = streamed, moment_correction = moment_correction, conservative_plain_weights = projection)
 end
 
 function build_scheme(::Val{:Upwind}, conf::Dict, context::Dict)
+    get(conf, :conservative_plain_weights, false) && _no_projection("requires the cached linear divergence fit of streamed MUSCL")
     T, D, M, order, div_order = _scheme_basics(conf, context)
     alg = conf[:upwind_alg_nd]
     alg isa Symbol && alg in (:Classic, :Tiwari, :Praveen) ||
@@ -55,6 +65,7 @@ end
 
 function build_scheme(::Val{:Central}, conf::Dict, context::Dict)
     _check_shared_wall_scheme(get(context, :Flux, nothing), :Central)
+    get(conf, :conservative_plain_weights, false) && _no_projection("requires the cached linear divergence fit of streamed MUSCL")
     T, D, M, order, div_order = _scheme_basics(conf, context)
     scheme = CentralDivergence(T, D, M, order; div_order = div_order)
     _warn_discarded_wall_faces(:Central, get(context, :Flux, nothing), get(context, :Grid, nothing))
@@ -63,6 +74,7 @@ end
 
 function build_scheme(::Val{:WENO}, conf::Dict, context::Dict)
     _check_shared_wall_scheme(get(context, :Flux, nothing), :WENO)
+    get(conf, :conservative_plain_weights, false) && _no_projection("requires the cached linear divergence fit of streamed MUSCL")
     T, D, M, order, div_order = _scheme_basics(conf, context)
     scheme = WENO(T, D, M, order; div_order = div_order)
     _warn_discarded_wall_faces(:WENO, get(context, :Flux, nothing), get(context, :Grid, nothing))

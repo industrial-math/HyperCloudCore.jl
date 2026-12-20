@@ -387,25 +387,59 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         function vessel(W, geom, h)
             return ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), W; volume_estimator = MLSVolumes(2))
         end
-        function vessel_run(geom; n = 12, order = 2, mood = MOOD(NoMOOD()), inner = RusanovFlux(), correction = false)
+        function vessel_run(geom; n = 12, order = 2, mood = MOOD(NoMOOD()), inner = RusanovFlux(), correction = false, project = false, streamed = project, jitter = 0.0)
             local pg, w, ts, m      # (not the testset's)
             h = 1 / n
             dt = 0.3 * h
-            pg = vessel(8, geom, h)
+            pg = iszero(jitter) ? vessel(8, geom, h) :
+                ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 8;
+                             randomness = (jitter * h, jitter * h), rng = MersenneTwister(42), volume_estimator = MLSVolumes(2))
             for i in 1:pg.meta.N
                 pg.rhos[i] = State{8, Float64}(ntuple(k -> ic2(pg.core.positions[i], k), 8))
             end
             w  = wall_faces(inner, eq2, pg)
-            ts = GeneralRKTimeStepper(eq2, MUSCL(Float64, 2, 8, order, NoLimiter(), w; moment_correction = correction), mood, RK3_SSP_Tableau(Float64))
+            ts = GeneralRKTimeStepper(eq2, MUSCL(Float64, 2, 8, order, NoLimiter(), w; moment_correction = correction,
+                                                               streamed, conservative_plain_weights = project), mood, RK3_SSP_Tableau(Float64))
             m  = content(pg)
             plain_drop = false
             for step in 1:10
                 ts(eq2, pg, (step - 1) * dt, dt)
-                plain_drop |= order == 3 && any(i -> !pg.core.is_boundary[i] && w.role[i] == 0x00 && mood_flags(ts)[i], 1:pg.meta.N)
+                plain_drop |= any(i -> !pg.core.is_boundary[i] && w.role[i] == 0x00 && mood_flags(ts)[i], 1:pg.meta.N)
             end
             return pg, w, ts, content(pg) / m - 1, plain_drop
         end
         disc = closed(Tagged(Ball((0.5, 0.5), 0.4), 1))
+        let n = 30, jitter = 0.2
+            mood = MOOD(EPD1(), MOODu1(1e-3))
+            _, _, _, drift, dropped = vessel_run(disc; n, jitter, mood, inner = AlignedRusanovFlux(), streamed = true)
+            projected, w, step, residual, projected_drop = vessel_run(disc; n, jitter, mood, inner = AlignedRusanovFlux(), project = true)
+            @test dropped && projected_drop
+            @test abs(drift) > 1e-8
+            @test abs(residual) < 1e-12
+            @test mood_inadmissible(step) == 0
+            @test all(i -> minimum(projected.rhos[i]) > 0, 1:projected.meta.N)
+            # Reuse the wall wrapper with a different owner of the cached weights.
+            HC = HyperCloudCore
+            nb = projected.neighbor
+            outer_pairs = [(i, k, nb.indices[k]) for i in 1:projected.meta.N if w.role[i] == 0x03
+                           for k in nb.ranges[i] if w.rev[k][1] == 1]
+            @test !isempty(outer_pairs)
+            function reverse_error(scheme)
+                return maximum(outer_pairs) do (i, k, j)
+                    kj = HC._reverse_slot(nb.indices, nb.ranges, j, i)
+                    norm(w.rev[k][SVector(2, 3)] - (2 * projected.core.volumes[j]) * scheme.dweights[kj])
+                end
+            end
+            projected_scheme = step.divergence_interpolator
+            ordinary = MUSCL(Float64, 2, 8, 2, NoLimiter(), w; streamed = true)
+            for scheme in (ordinary, projected_scheme)
+                HC.prepare_geometry!(scheme, projected)
+                @test reverse_error(scheme) < 1e-14
+            end
+            update_volumes!(projected, ShepardVolumes())
+            HC.prepare_geometry!(projected_scheme, projected)
+            @test reverse_error(projected_scheme) < 1e-14
+        end
         pg, w, _, c = vessel_run(disc)
         @test abs(c) < 1e-13
         @test all(i -> all(isfinite, pg.rhos[i]) && minimum(pg.rhos[i]) > 0, 1:pg.meta.N)

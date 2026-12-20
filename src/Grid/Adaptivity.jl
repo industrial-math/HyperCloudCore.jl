@@ -176,7 +176,7 @@ function _new_event_grid(pg::ParticleGrid{D, M, T}) where {D, M, T}
     m   = pg.meta
     cap = length(parent(pg.core.positions))
     meta = GridMetadata{D, T}(m.N, m.N_interior, m.N_ghost, m.R, m.max_dx, m.dx, m.interp_range_factor, m.max_nb, m.geometry_version,
-                              m.boundary_time, m.sweep_time)
+                              m.volume_version, m.restored_geometry, m.boundary_time, m.sweep_time)
     vec(::Type{S}) where {S} = Growable(Vector{S}(undef, cap))
     core = ParticleGridCore{D, T}(vec(Space{D, T}), vec(Bool), vec(T), vec(Int), vec(Int), vec(Space{D, T}), vec(T), vec(Space{D, T}))
     nd = pg.neighbor

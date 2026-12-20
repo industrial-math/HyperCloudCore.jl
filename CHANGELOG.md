@@ -20,6 +20,16 @@ changelog.
   option removes that defect for supported cached fits (see the option's documentation). Sharing can activate
   the existing emission clamp. In a jittered two-species box with tags `(1, 4)`, 8 of 22 evaluations clipped
   and the peak absolute gap between the booked and emitted mass rates was 0.01754.
+- Streamed MUSCL can project its linear divergence weights on a fixed cloud with
+  `conservative_plain_weights = true`. The projection preserves constant and linear moments and gives reciprocal
+  plain pairs opposite volume-weighted face vectors. MOOD reconstruction drops and CFL estimates use those same
+  weights. Conservative wall faces include the projected plain slots in their reverse weights. In a jittered 32²
+  BGK cavity with MOODk and pairwise walls, the 100-step mass drift fell from `+2.29e-6` to `-1.39e-13`.
+  Setup checks the original moments and reciprocal faces at storage precision and rejects an uncertified projection.
+  Volume re-estimation and same-cloud checkpoint restores refresh projected weights. The conservation diagnostic
+  reports the weights in use, and wall reverse weights follow the scheme that prepared them. On the jittered
+  periodic 12² regression, six MUSCL2 steps after switching volume estimators conserve mass to round-off.
+  The MUSCL documentation includes setup measurements for the 3-D CG fallback.
 
 ## 0.12.1 (2026-12-19)
 

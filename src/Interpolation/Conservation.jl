@@ -9,6 +9,8 @@ neighbour slot `(i, j)` the face vector `S_ij = 2 V_i c_ij` is the coefficient w
 `F*_ij` enters the mass budget of particle `i`; exact conservation needs `S_ij = -S_ji`. The weights are
 those of the divergence fit each particle currently uses (its `particle_orders` entry, i.e. MOOD drops
 included, and its neighbour count, as in `_divergence_index`), rebuilt on the host with the volumes of `pg`.
+With `conservative_plain_weights = true`, the diagnostic prepares the geometry and reads the scheme's
+actual cached slot weights (the linear divergence fit stays cached through MOOD drops).
 
 Returns `(; particle, degree, equal, mixed, onesided, total, wall)`:
 - `particle[i]`: relative defect `Σ_j |S_ij + S_ji| / Σ_j |S_ij|` of interior particle `i` over its interior
@@ -38,13 +40,21 @@ function conservation_defect(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER},
     invL = one(T) / minimum(pg.meta.dx)
     vol  = pg.core.volumes
 
-    S      = zeros(Space{D, T}, length(indices))
+    projected = muscl.projection_grid !== nothing
+    projected && prepare_geometry!(muscl, pg)
+    S      = zeros(Space{D, T}, _last_live_slot(view(ranges, 1:N)))
     degree = Vector{Int}(undef, N)
     for i in 1:N
         sl = ranges[i]
         q  = _divergence_index(Val(DIV_ORDER), Val(D), pg.core.particle_orders[i], length(sl)) - 1
         degree[i] = q
-        _face_vectors!(S, sl, nb.distances, nb.weights, invL, 2 * vol[i], q, Val(D))
+        if projected
+            for k in sl
+                S[k] = (2 * vol[i]) * muscl.dweights[k]
+            end
+        else
+            _face_vectors!(S, sl, nb.distances, nb.weights, invL, 2 * vol[i], q, Val(D))
+        end
     end
 
     # (neighbour index, slot) of every particle, sorted by index, for the reverse lookup
