@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
+
 ## 0.12.2 (2026-12-20)
 
 - Set `conservative_plain_weights = true` for streamed MUSCL with a linear divergence fit on fixed clouds to

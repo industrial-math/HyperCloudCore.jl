@@ -1,6 +1,7 @@
 export ParticleGrid, get_time_step
 
 include("Domains.jl")
+include("GeometryChecks.jl")
 
 # ---------------------------------------------------------
 # 1. Grid Metadata

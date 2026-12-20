@@ -10,6 +10,13 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- `check_geometry(geom, dx, R)` screens exposed mesh and box boundaries for thin solids, fluid gaps, small patches,
+  smooth curvature and coarse tessellation before building a cloud. The silent report includes final tags, coverage
+  and representative world coordinates. Width thresholds follow the measured rib and slot cases documented in
+  Geometry Preflight.
+
 ### Changed
 
 - Docs: the Wall Faces page documents a known limit and two optional fixes. A moving diffusive conservative wall

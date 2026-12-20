@@ -1206,3 +1206,85 @@ _local_face_tolerance(::Union{TriangleSurface, PolylineShape}) = true
 @inline _face_geometry(m::Union{TriangleSurface, PolylineShape}, x) = _surface_probe(m, x)[7]
 # A renumbered mesh keeps its moments.
 _mass_moments(t::Tagged{D, T, <:Union{TriangleSurface, PolylineShape}}, samples::Int) where {D, T} = _mass_moments(t.shape, samples)
+
+# Finite ray segment against a mesh. This host query is independent of the
+# parity ray and closest-face rules used to classify particles.
+function _ray_box_entry(lo, hi, origin, direction, near, far, tol)
+    for d in eachindex(origin)
+        a, b = lo[d] - origin[d] - tol, hi[d] - origin[d] + tol
+        if iszero(direction[d])
+            a <= 0 <= b || return oftype(near, Inf)
+        else
+            t1, t2 = minmax(a / direction[d], b / direction[d])
+            near, far = max(near, t1), min(far, t2)
+            near <= far || return oftype(near, Inf)
+        end
+    end
+    return near
+end
+
+const _SurfaceMesh = Union{PolylineShape, TriangleSurface}
+_surface_elements(m::PolylineShape) = m.segments
+_surface_elements(m::TriangleSurface) = m.triangles
+_surface_vertices(m::_SurfaceMesh, f) = map(v -> m.vertices[v], _surface_elements(m)[f])
+
+function _on_ray_facet(m::PolylineShape, f, origin, direction, distance, tol)
+    a, b = _surface_vertices(m, f)
+    edge = b - a
+    projection = dot((origin - a) + distance * direction, edge)
+    slack = tol * norm(edge)
+    return -slack <= projection <= sum(abs2, edge) + slack
+end
+
+function _on_ray_facet(m::TriangleSurface, f, origin, direction, distance, tol)
+    a, b, c = _surface_vertices(m, f)
+    n = m.fnormal[f]
+    for (p, edge) in ((a, b - a), (b, c - b), (c, a - c))
+        rel = (origin - p) + distance * direction
+        dot(cross(edge, rel), n) >= -tol * norm(edge) || return false
+    end
+    return true
+end
+
+# Direction is unit length. Ignore the origin, tangencies and the optional
+# originating facet. Equal hits use input facet order. The sign is negative
+# for a ray entering the oriented mesh, positive for a ray leaving it.
+function _first_surface_hit(m::_SurfaceMesh, origin::Space{D, T}, direction::Space{D, T}, limit::T;
+                            after = zero(T), skip = 0, tol = 8eps(T) * max(maximum(abs, origin), limit),
+                            stack = Int[]) where {D, T}
+    tree = m.bvh
+    empty!(stack)
+    push!(stack, 1)
+    best, facet, normal_sign = limit + tol, 0, 0
+    while !isempty(stack)
+        node = pop!(stack)
+        _ray_box_entry(tree.lo[node], tree.hi[node], origin, direction, after, best, tol) <= best || continue
+        child = tree.left[node]
+        if child > 0
+            left = _ray_box_entry(tree.lo[child], tree.hi[child], origin, direction, after, best, tol)
+            right = _ray_box_entry(tree.lo[child + 1], tree.hi[child + 1], origin, direction, after, best, tol)
+            if left <= right
+                right <= best && push!(stack, child + 1)
+                left <= best && push!(stack, child)
+            else
+                left <= best && push!(stack, child)
+                push!(stack, child + 1)
+            end
+            continue
+        end
+        for k in -child:(-child + tree.count[node] - 1)
+            f = Int(tree.order[k])
+            f == skip && continue
+            n = _face_normal(m, f)
+            normal_dot = dot(n, direction)
+            abs(normal_dot) > 8eps(T) || continue
+            a = m.vertices[first(_surface_elements(m)[f])]
+            distance = dot(n, a - origin) / normal_dot
+            after < distance <= best || continue
+            distance == best && 0 < facet < f && continue
+            _on_ray_facet(m, f, origin, direction, distance, tol) || continue
+            best, facet, normal_sign = distance, f, normal_dot < 0 ? -1 : 1
+        end
+    end
+    return facet == 0 ? nothing : (; distance = best, facet, normal_sign)
+end

@@ -72,7 +72,7 @@ interior_indices(pg) = findall(i -> !pg.core.is_boundary[i], 1:pg.meta.N)
 # parity cases in `backends-a`).
 const TEST_GROUPS = [
     "blocks-2"   => ["unit_block_2.jl", "unit_block_wall_sums.jl"],
-    "walls"      => ["unit_wallfaces.jl", "unit_surface_shapes.jl", "bugs_walls.jl", "bugs_ghost_tags.jl", "bugs_devices_moving.jl"],
+    "walls"      => ["unit_wallfaces.jl", "unit_surface_shapes.jl", "unit_geometry_check.jl", "bugs_walls.jl", "bugs_ghost_tags.jl", "bugs_devices_moving.jl"],
     "core"       => ["unit_core.jl", "unit_shapes.jl", "bugs_grid.jl", "bugs_mood.jl", "bugs_mood_stage.jl", "bugs_moving.jl", "bugs_initial_cloud.jl", "bugs_infra.jl", "bugs_followup.jl", "bugs_decisions.jl"],
     "schemes"    => ["unit_schemes.jl", "unit_conservative_weights.jl"],
     "blocks"     => ["unit_block.jl", "unit_checkpoint.jl", "bugs_stepper.jl", "bugs_body_load.jl"],
