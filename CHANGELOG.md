@@ -18,6 +18,10 @@ changelog.
   weights. Conservative wall faces include the projected plain slots in their reverse weights. In a jittered 32²
   BGK cavity with MOODk and pairwise walls, the 100-step mass drift fell from `+2.29e-6` to `-1.39e-13`.
   Setup checks the original moments and reciprocal faces at storage precision and rejects an uncertified projection.
+  Volume re-estimation and same-cloud checkpoint restores refresh projected weights. The conservation diagnostic
+  reports the weights in use, and wall reverse weights follow the scheme that prepared them. On the jittered
+  periodic 12² regression, six MUSCL2 steps after switching volume estimators conserve mass to round-off.
+  The MUSCL documentation includes setup measurements for the 3-D CG fallback.
 
 ## 0.12.1 (2026-12-19)
 

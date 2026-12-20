@@ -115,7 +115,8 @@ one-sided pairs. Only pairs of interior particles count: a slot to a boundary (g
 volume and is not updated, is a flux through the boundary and is only counted (`wall`). On a lattice the
 equal-degree defect is round-off away from walls; on a jittered cloud it grows with the
 jitter; a pair whose particles use different degrees has a defect of order one, which is why MOOD drops
-next to full-order particles cost mass.
+next to full-order particles cost mass. With [conservative plain-pair weights](@ref "Conservative plain-pair weights"),
+the diagnostic prepares the geometry and measures the scheme's projected slot weights.
 
 ```@docs
 HyperCloudCore.conservation_defect

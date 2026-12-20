@@ -10,7 +10,8 @@ break.
 - Set `conservative_plain_weights = true` for streamed MUSCL with a linear divergence fit on fixed clouds to
   conserve the flux across plain interior pairs, including when MOOD lowers the reconstruction order. The
   100-step mass drift in a jittered 32² BGK cavity with MOODk and pairwise walls fell from `+2.29e-6` to
-  `-1.39e-13`. Setup raises an error when the constraints cannot be satisfied to round-off.
+  `-1.39e-13`. Volume updates and same-cloud checkpoint restores refresh the projection. Setup raises an
+  error when the constraints cannot be satisfied to round-off and can be slow above about 16³ particles in 3-D.
 
 ## 0.12.1 (2026-12-19)
 

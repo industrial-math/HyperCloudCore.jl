@@ -91,7 +91,8 @@ Two assumptions of the closure, met by the kinetic models it was written for:
 
 - All walls close their pairs, and pairs behind the outer ring are conservative, as in the bulk of a regular lattice with flat volumes and opposing face vectors. With first-order moment correction this condition includes the additional dissipation.
 - The receiving sums are positive and the factors are unclipped.
-- Plain interior particles keep their cached divergence weights, with no MOOD order drops there.
+- Plain interior particles keep their cached divergence weights. For fits that change with the particle order,
+  this requires that MOOD leave the plain particles at full order.
 
 With the default weights, when MOOD drops order on plain interior particles, the wall budget still uses cached reverse weights at the outer edge and omits the residual of pairs between plain particles. Correcting the near-wall defects can remove cancellation with that residual, so drift can increase or decrease relative to `main`. In ten-step Float64 runs its magnitude fell from $9.24\cdot10^{-4}$ to $7.08\cdot10^{-4}$ on a 32² Rusanov disc and from $4.49\cdot10^{-4}$ to $2.49\cdot10^{-4}$ in a 16² periodic channel with its other two sides closed. It rose from $1.97\cdot10^{-4}$ to $3.26\cdot10^{-4}$ on a 40² aligned disc in both precisions (rounded). The [verification table](@ref "Wall faces: mass budgets") also gives the increases in final drift at 28², 36² and 38².
 
