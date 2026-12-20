@@ -55,6 +55,7 @@ A divergence interpolator executing MUSCL-type interface reconstruction and flux
 - `div_order`: Target order for the final divergence calculation (defaults to `0`, adapting to the maximum available order). The divergence is fitted with degree `order - 1` for even and degree `order` for odd orders (see `_div_idx`), with a constant term so that its weights sum to zero.
 - `streamed` (keyword, default `false`): accumulate the divergence in the flux pass with cached per-slot weights instead of buffering the flux differences and fitting them afterwards; same numbers up to round-off, no per-slot flux buffer, and the per-neighbour cost no longer grows with the number of fit terms (see [Streamed divergence](@ref)).
 - `moment_correction` (keyword, default `false`): first-order schemes (`max_order = 1`) only. Adds the non-negative dissipation `Σ_d s_ij,d e^d_ij (U_j - U_i)` whose weights cancel the first moment of the Rusanov dissipation, so that the first-order scheme is consistent on irregular clouds (see [Moment-corrected first-order dissipation](@ref)). Ignored for higher orders.
+- `conservative_plain_weights` (keyword, default `false`): project the cached linear divergence weights on a fixed cloud. Requires `streamed = true`. See [Conservative plain-pair weights](@ref).
 
 # Callable / Functor
 
@@ -82,7 +83,7 @@ The per-particle caches are `Growable` buffers whose array type is the `storage`
 (`Array` by default; `ROCArray` etc. for a grid built with `device_grid`).
 """
 struct MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER, INTERPS, L, NF, VG <: AbstractVector{SVector{B_LEN, State{M, T}}}, WG, WD,
-             VS <: AbstractVector{Space{D, T}}, SF <: Val, MC <: Val} <: DivergenceInterpolator
+             VS <: AbstractVector{Space{D, T}}, SF <: Val, MC <: Val, CP} <: DivergenceInterpolator
     interpolators::INTERPS
     limiter::L
     flux::NF
@@ -105,6 +106,7 @@ struct MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER, INTERPS, L, NF, VG <: Abstrac
     # buffer, no fit after the loop); `Val(false)`: the flux differences are written per slot and fitted.
     streamed::SF
     moment::MC
+    projection_grid::CP    # weak grid reference and projected geometry version, host only
 end
 
 # Interpolator-table entry the divergence uses at full order (see `_resolve_div_idx`).
@@ -116,12 +118,13 @@ end
 _scheme_flux(m::MUSCL) = m.flux
 _with_flux(m::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, flux) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
     MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(m.interpolators, m.limiter, flux, m.gradients, m.grad_weights, m.div_weights, m.dweights,
-                                                m.mweights, m.streamed, m.moment)
+                                                m.mweights, m.streamed, m.moment, m.projection_grid)
 
 function MUSCL(
     ::Type{T}, dimension::Int, M::Int, max_order::Int,
     limiter, flux;
-    div_order::Int=0, storage::Type{AT} = Array, streamed::Bool = false, moment_correction::Bool = false
+    div_order::Int=0, storage::Type{AT} = Array, streamed::Bool = false, moment_correction::Bool = false,
+    conservative_plain_weights::Bool = false
 ) where {T, AT <: AbstractArray}
     @assert max_order >= 1 "MUSCL must have a maximum order of at least 1."
     @assert div_order >= 0 "Divergence order only supports 0 (adaptive) or positive values!"
@@ -138,6 +141,15 @@ function MUSCL(
     # for its divergence; without it the flux divergence was identically zero. Odd orders fit the
     # divergence one degree above the reconstruction (`_div_idx`), so the table can be one entry longer.
     full_div = _full_div_idx(Val(max_order), Val(div_order), Val(dimension))
+    if conservative_plain_weights
+        full_div == 2 || _no_projection("requires a linear divergence fit to preserve polynomial exactness")
+        streamed || _no_projection("requires streamed divergence (streamed = true)")
+        !(max_order == 1 && moment_correction) ||
+            _no_projection("cannot be combined with first-order moment correction")
+        # Give tied displacement axes the same reciprocal ordering as the wall pass.
+        flux isa WallFaces || (flux = _PlainFaces(flux))
+    end
+    projection_grid = conservative_plain_weights ? Ref((WeakRef(nothing), -1)) : nothing
     interps = ntuple(Val(max(2, max_order, full_div))) do k
         k == 1 ? ConstantReconstruction() : Interpolator{dimension, k - 1, 1}()
     end
@@ -150,14 +162,14 @@ function MUSCL(
 
     return MUSCL{dimension, M, T, B_LEN, max_order, div_order}(interps, limiter, flux, Growable{SVector{B_LEN, State{M, T}}}(AT),
                                                               grad_weights, div_weights, Growable{Space{dimension, T}}(AT),
-                                                              Growable{Space{dimension, T}}(AT), Val(streamed), Val(moment_correction))
+                                                              Growable{Space{dimension, T}}(AT), Val(streamed), Val(moment_correction), projection_grid)
 end
 
 # Infers the storage types (host vectors, or device views when adapted for a kernel).
-MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(interps, limiter, flux, gradients, grad_weights, div_weights, dweights, mweights, streamed, moment) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
+MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}(interps, limiter, flux, gradients, grad_weights, div_weights, dweights, mweights, streamed, moment, projection_grid = nothing) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER} =
     MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER, typeof(interps), typeof(limiter), typeof(flux), typeof(gradients),
-          typeof(grad_weights), typeof(div_weights), typeof(dweights), typeof(streamed), typeof(moment)}(
-        interps, limiter, flux, gradients, grad_weights, div_weights, dweights, mweights, streamed, moment)
+          typeof(grad_weights), typeof(div_weights), typeof(dweights), typeof(streamed), typeof(moment), typeof(projection_grid)}(
+        interps, limiter, flux, gradients, grad_weights, div_weights, dweights, mweights, streamed, moment, projection_grid)
 
 "`true` if the scheme accumulates its divergence in the flux pass (keyword `streamed`)."
 @inline _streamed(m::MUSCL) = m.streamed isa Val{true}
@@ -175,8 +187,15 @@ struct _FullOrderDivDegree{DO, D, MAX_ORDER} end
 @inline (::_FullOrderDivDegree{DO, D, MO})(num_nb::Int) where {DO, D, MO} = _divergence_index(Val(DO), Val(D), MO, num_nb) - 1
 
 function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, pg::ParticleGrid) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}
-    update_weights!(muscl.grad_weights, pg)
+    projection = muscl.projection_grid
     wd = muscl.div_weights
+    if projection !== nothing
+        _is_moving(pg) && _no_projection("requires a static grid and stationary wall geometry")
+        grid, version = projection[]
+        grid.value === pg.meta && version != pg.meta.geometry_version &&
+            _no_projection("requires a fixed particle cloud (grid geometry changed after the projection)")
+    end
+    update_weights!(muscl.grad_weights, pg)
     v0 = wd.version[]
     # Every particle's divergence fit at full order is cached, also where the safeguard lowers its degree: the
     # flux pass then hits the cache, and `dweights` (streamed divergence, aligned flux, CFL estimate) are the weights
@@ -184,13 +203,24 @@ function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, p
     wd === muscl.grad_weights || update_weights!(wd, pg, _FullOrderDivDegree{DIV_ORDER, D, MAX_ORDER}())
     # the per-slot weights serve the streamed divergence, the aligned flux, the moment correction and the
     # CFL estimate (`_cfl_slot_weights`): kept for every scheme
-    if v0 != wd.version[] || length(muscl.dweights) < length(pg.neighbor.indices)
+    refreshed = v0 != wd.version[] || length(muscl.dweights) < length(pg.neighbor.indices)
+    if refreshed
         update_divergence_weights!(muscl, pg)
         _moment_active(muscl) && update_moment_weights!(muscl, pg)
         _warn_unwrapped_walls(muscl.flux, pg)
     end
     # (walls that close their pairs, see `WallFaces`: the roles of the particles next to them and the partners' face vectors)
-    _prepare_wall_faces!(muscl.flux, pg, muscl.dweights)
+    if projection !== nothing && refreshed
+        try
+            _prepare_projected_weights!(muscl.flux, pg, muscl.dweights, wd.ok)
+        catch
+            wd.version[] = -1
+            rethrow()
+        end
+        projection[] = (WeakRef(pg.meta), pg.meta.geometry_version)
+    else
+        _prepare_wall_faces!(muscl.flux, pg, muscl.dweights)
+    end
     return nothing
 end
 
@@ -523,9 +553,9 @@ function _foreach_particle_paths(body::F, backend, N::Int, args::Tuple, ::Val{K}
 end
 # The scheme with another numerical flux, sharing every cache (gradients, weights): the flux pass of the particles away
 # from closing walls runs with the flux that `WallFaces` wraps (`_wall_flux_pass!`)
-@inline _with_flux(m::MUSCL{D, M, T, B, MO, DO, I, L, NF, VG, WG, WD, VS, SF, MC}, f::F) where {D, M, T, B, MO, DO, I, L, NF, VG, WG, WD, VS, SF, MC, F} =
-    MUSCL{D, M, T, B, MO, DO, I, L, F, VG, WG, WD, VS, SF, MC}(m.interpolators, m.limiter, f, m.gradients, m.grad_weights, m.div_weights,
-                                                                m.dweights, m.mweights, m.streamed, m.moment)
+@inline _with_flux(m::MUSCL{D, M, T, B, MO, DO, I, L, NF, VG, WG, WD, VS, SF, MC, CP}, f::F) where {D, M, T, B, MO, DO, I, L, NF, VG, WG, WD, VS, SF, MC, CP, F} =
+    MUSCL{D, M, T, B, MO, DO, I, L, F, VG, WG, WD, VS, SF, MC, CP}(m.interpolators, m.limiter, f, m.gradients, m.grad_weights, m.div_weights,
+                                                                m.dweights, m.mweights, m.streamed, m.moment, m.projection_grid)
 # `args` with `args[K] = x`
 @generated function _replace_at(args::Tuple, ::Val{K}, x) where {K}
     return Expr(:tuple, (j == K ? :x : :(args[$j]) for j in 1:length(args.parameters))...)

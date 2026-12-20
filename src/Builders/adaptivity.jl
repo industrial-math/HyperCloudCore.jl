@@ -8,18 +8,21 @@ optional keys `:max_gap` and `:clearance` (by the dimension: 1.6 and 0.7 up to 2
 On a moving grid (`context[:Grid]`) the adaptivity re-estimates the volumes with
 `context[:VolumeEstimator]` (set by [`build_particle_grid`](@ref); `ShepardVolumes()` if absent, as in
 [`build_timestepper`](@ref)), the estimator the time stepper uses, so the remap's conservation survives the
-next volume update.
+next volume update. The builder records enabled adaptivity as `context[:Adaptivity]`.
 """
 function build_adaptivity end
 
 function build_adaptivity(conf::Dict, context::Dict)
-    get(conf, :enabled, false) || return nothing
+    if !get(conf, :enabled, false)
+        pop!(context, :Adaptivity, nothing)
+        return nothing
+    end
     T = real_type(context)
     pg = get(context, :Grid, nothing)
     # a moving interior (grid mover): the stepper re-estimates volumes, the remap must use the same estimator; a static
     # cloud with moving pieces keeps the remap's volumes (estimators integrate the region at t = 0 and are refused)
     moving = pg isa ParticleGrid && !(pg.mover isa NoGridMover)
-    return ParticleAdaptivity(T;
+    adaptivity = ParticleAdaptivity(T;
         max_gap               = get(conf, :max_gap, nothing),      # (by the dimension, see `ParticleAdaptivity`)
         min_gap               = get(conf, :min_gap, 0.5),
         clearance             = get(conf, :clearance, nothing),
@@ -28,4 +31,6 @@ function build_adaptivity(conf::Dict, context::Dict)
         max_events            = get(conf, :max_events, typemax(Int)),
         max_rounds            = get(conf, :max_rounds, 8),
         volume_estimator      = moving ? get(context, :VolumeEstimator, ShepardVolumes()) : nothing)   # the stepper's default
+    context[:Adaptivity] = adaptivity
+    return adaptivity
 end

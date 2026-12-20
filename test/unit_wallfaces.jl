@@ -379,16 +379,19 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
         function vessel(W, geom, h)
             return ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), W; volume_estimator = MLSVolumes(2))
         end
-        function vessel_run(geom; n = 12, order = 2, mood = MOOD(NoMOOD()), inner = RusanovFlux(), correction = false)
+        function vessel_run(geom; n = 12, order = 2, mood = MOOD(NoMOOD()), inner = RusanovFlux(), correction = false, project = false, jitter = 0.0)
             local pg, w, ts, m      # (not the testset's)
             h = 1 / n
             dt = 0.3 * h
-            pg = vessel(8, geom, h)
+            pg = iszero(jitter) ? vessel(8, geom, h) :
+                ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 8;
+                             randomness = (jitter * h, jitter * h), rng = MersenneTwister(42), volume_estimator = MLSVolumes(2))
             for i in 1:pg.meta.N
                 pg.rhos[i] = State{8, Float64}(ntuple(k -> ic2(pg.core.positions[i], k), 8))
             end
             w  = wall_faces(inner, eq2, pg)
-            ts = GeneralRKTimeStepper(eq2, MUSCL(Float64, 2, 8, order, NoLimiter(), w; moment_correction = correction), mood, RK3_SSP_Tableau(Float64))
+            ts = GeneralRKTimeStepper(eq2, MUSCL(Float64, 2, 8, order, NoLimiter(), w; moment_correction = correction,
+                                                               streamed = project, conservative_plain_weights = project), mood, RK3_SSP_Tableau(Float64))
             m  = content(pg)
             plain_drop = false
             for step in 1:10
@@ -398,6 +401,15 @@ HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}
             return pg, w, ts, content(pg) / m - 1, plain_drop
         end
         disc = closed(Tagged(Ball((0.5, 0.5), 0.4), 1))
+        let n = 30, jitter = 0.2
+            mood = MOOD(EPD1(), MOODu1(1e-3))
+            _, _, _, drift = vessel_run(disc; n, jitter, mood, inner = AlignedRusanovFlux())
+            projected, _, step, residual = vessel_run(disc; n, jitter, mood, inner = AlignedRusanovFlux(), project = true)
+            @test abs(drift) > 1e-8
+            @test abs(residual) < 1e-12
+            @test mood_inadmissible(step) == 0
+            @test all(i -> minimum(projected.rhos[i]) > 0, 1:projected.meta.N)
+        end
         pg, w, _, c = vessel_run(disc)
         @test abs(c) < 1e-13
         @test all(i -> all(isfinite, pg.rhos[i]) && minimum(pg.rhos[i]) > 0, 1:pg.meta.N)

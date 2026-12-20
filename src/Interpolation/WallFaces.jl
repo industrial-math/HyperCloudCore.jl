@@ -762,11 +762,13 @@ end
 # Sizes the per-particle arrays, classifies the particles and tabulates the partners' face vectors of the band's slots
 # (geometry: once per cloud); called before a flux pass (`prepare_geometry!`, after the scheme's slot weights `dw`)
 _prepare_wall_faces!(::Any, pg, dw) = nothing
-function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
+_prepare_projected_weights!(::Any, pg, dw, ok) = _project_plain_weights!(dw, ok, pg, nothing)
+_prepare_projected_weights!(w::WallFaces, pg, dw, ok) = _prepare_wall_faces!(w, pg, dw, ok)
+function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     N = pg.meta.N
     host = w.host
     _refresh_wall_motion!(w, pg)
-    (host.version == pg.meta.geometry_version && length(w.role) >= N) && return nothing
+    (fit === nothing && host.version == pg.meta.geometry_version && length(w.role) >= N) && return nothing
     for a in (w.role, w.wtag, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu)
         ensure_capacity!(a, N)
     end
@@ -779,6 +781,7 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
     foreach_particle(_wall_ring_body!, backend, N, (w.wtag, w.role, rings..., 0x02, 0x01))
     foreach_particle(_wall_ring_body!, backend, N, (w.role, w.wtag, rings..., 0x01, 0x03))
     _wall_tags!(w, pg, backend, N)
+    fit === nothing || _project_plain_weights!(dw, fit, pg, w.role)
     foreach_particle(_wall_rev_body!, backend, N, (w.rev, w.role, pg.core.is_boundary, pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
     fill!(view(parent(w.resid), 1:N), zero(eltype(w.resid))); fill!(view(parent(w.out), 1:N), zero(eltype(w.out)))
     fill!(view(parent(w.mu), 1:N), zero(eltype(w.mu)))
