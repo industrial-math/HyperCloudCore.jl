@@ -19,7 +19,8 @@ U_{ji} = U_j + \sum_{\beta} c_{j,\beta}\, p_\beta\!\left(-\tfrac12 x_{ij}\right)
 ## Construction
 
 ```julia
-MUSCL(T, D, M, order, limiter, flux; div_order = 0, streamed = false, moment_correction = false, storage = Array)
+MUSCL(T, D, M, order, limiter, flux; div_order = 0, streamed = false, moment_correction = false,
+      conservative_plain_weights = false, storage = Array)
 ```
 
 - `order ≥ 1` is the **consistency order**. The reconstruction has degree `order - 1`: `order = 1` is piecewise constant (first-order upwind with the given flux), `order = 2` linear, `order = 3` quadratic, and so on.
@@ -27,6 +28,7 @@ MUSCL(T, D, M, order, limiter, flux; div_order = 0, streamed = false, moment_cor
 - `flux`: a `NumericalFluxFunction`.
 - `div_order`: with `0` the divergence fit follows the particle's current order $k_i$; with a positive value it uses `div_order` for every particle, independent of order drops (keeps the divergence weights of neighbouring particles consistent when MOOD lowers orders). The degree that order maps to is described in [Divergence degree](#Divergence-degree).
 - `streamed`: accumulate the divergence in the flux pass instead of buffering the flux differences; see [Streamed divergence](@ref).
+- `conservative_plain_weights`: project the cached linear divergence weights on a fixed cloud. See [Conservative plain-pair weights](@ref).
 - `moment_correction`: first-order schemes only; see [Moment-corrected first-order dissipation](@ref).
 - `storage`: the array type of the scheme's per-particle caches (`Array`; a device array type for a grid built with `device_grid`).
 - The divergence fit has a **constant term** and runs over the neighbours only, so its weights sum to zero; see [Divergence fits: weights that sum to zero](@ref).
@@ -128,6 +130,46 @@ Without drops the scheme is identical to the plain flux. The price is a more dif
 drops (the full sum `Σ_d s_d |c_ij,d|` of a high-degree weight set is larger than that of degree 1).
 
 On jittered clouds the uniform degree with the aligned flux keeps the mass of box advection and of a Burgers shock to $10^{-3}$ and better without overshoot, where the adaptive degree changes it by up to 6 % and the fixed degree with the geometric dissipation overshoots by 6 to 13 % ([Verification](@ref "MUSCL schemes")).
+
+## Conservative plain-pair weights
+
+Use `conservative_plain_weights = true` together with `streamed = true` on a fixed particle cloud. In the
+`Scheme` configuration namespace the keys are `:conservative_plain_weights` and `:streamed`. The divergence fit
+must be linear, as in MUSCL2. The projection preserves constant and linear moments. Schemes with higher-degree
+divergence fits need additional moment constraints to retain their polynomial exactness.
+
+For a pair of plain interior particles the projected face vectors satisfy $S_{ij}=-S_{ji}$, where
+$S_{ij}=2V_i c_{ij}$. Each plain row satisfies $\sum_j S_{ij}=0$ and $\sum_j S_{ij}d_{ij}^{\mathsf T}=2V_i I$.
+A host solve per connected plain component finds the minimum squared change from the original oriented edge
+averages. A geometry-ordered block Cholesky solve works on the normal equations, with a round-off-sized
+diagonal shift to handle redundant equations. If factorization fails or exceeds its fill budget of 128 blocks
+per particle, the solver uses block-preconditioned conjugate gradients. That budget applies to the Cholesky
+factor only. For a component of $N$ particles in $D$ dimensions, CG can make four attempts at up to
+$2N(D+1)$ edge sweeps each, plus a pass to certify each correction. Both paths check the original equations
+and the stored slot weights. Setup raises an error if it cannot certify the projection for a component. Slots from plain particles
+to wall rings or ghosts are free on the plain side. Conservative wall
+faces account for the plain-to-ring slots through their reverse weights. The usual conditions on the wall
+budget and emission still apply. Ordinary ghost slots can exchange mass with the domain.
+
+The time step estimate and flux pass read the same projected slot weights. MOOD can reduce the reconstruction
+order, while the linear divergence fit keeps its cache at every order. The projection needs reciprocal interior
+stencils and positive volumes at plain particles. Moving grids, moving wall geometry, particle adaptivity, and
+first-order moment correction are incompatible with the option. Re-estimating volumes with
+[`update_volumes!`](@ref) and restoring a checkpoint on the same cloud both rebuild the projection on
+the next geometry preparation. [`HyperCloudCore.conservation_defect`](@ref) reports the actual projected
+slot weights.
+
+Warm setup on periodic Float64 clouds with 20% jitter, Shepard volumes, $R=2.5h$ and one Polyester thread
+(Julia 1.13.5, standard optimization) took these times and total allocations.
+
+| Cloud | Solver | Setup time | Allocated |
+|:--|:--|--:|--:|
+| $64^2$ | Cholesky | 0.12 s | 149 MB |
+| $16^3$ | CG | 2.4 s | 348 MB |
+| $32^3$ | CG | 130 s | 2.75 GB |
+
+Setup gets slow on 3-D clouds beyond about $16^3$ particles. For larger 3-D runs where setup cost matters,
+use a coarser cloud or leave the projection disabled if the ordinary weights meet your mass budget.
 
 ## Moment-corrected first-order dissipation
 

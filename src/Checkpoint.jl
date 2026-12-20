@@ -19,6 +19,8 @@ const CHECKPOINT_FORMAT = 1
 
 # The first `n` entries of a grid array as a host `Vector` (always a copy: a checkpoint must not alias the grid)
 _host_copy(a, n::Int) = Array(view(parent(a), 1:n))
+_host_prefix(a::Array, n) = view(a, 1:n)
+_host_prefix(a, n) = Array(view(a, 1:n))
 
 """
     checkpoint_state(pg::ParticleGrid) -> NamedTuple
@@ -59,7 +61,7 @@ end
 function _neighbour_lists(pg::ParticleGrid{D, M, T}) where {D, M, T}
     N, nb = pg.meta.N, pg.neighbor
     ranges = _host_copy(nb.ranges, N)
-    S = maximum(r -> isempty(r) ? 0 : last(r), ranges; init = 0)      # the last slot in use (either layout)
+    S = _last_live_slot(ranges)
     idx, w, dist = _host_copy(nb.indices, S), _host_copy(nb.weights, S), _host_copy(nb.distances, S)
     counts = Int[length(r) for r in ranges]
     n = sum(counts; init = 0)
@@ -167,14 +169,19 @@ end
 # the grid's slot layout.
 function _restore_grid!(pg::ParticleGrid, ck)
     N = ck.N
+    c, m = pg.core, pg.meta
+    # Compare live geometry before overwriting it. Volumes can be recomputed
+    # independently of the cloud, so the restored volumes only invalidate caches.
+    same_cloud = N == m.N && isequal(_host_prefix(parent(c.positions), N), ck.positions) &&
+                 isequal(_host_prefix(parent(c.is_boundary), N), ck.is_boundary) &&
+                 isequal(_host_prefix(parent(c.tags), N), ck.tags)
+    previous_cloud = _fixed_cloud_version(m)
     ensure_capacity!(pg, N)
-    c = pg.core
     for (dst, src) in ((c.positions, ck.positions), (c.volumes, ck.volumes), (c.is_boundary, ck.is_boundary), (c.tags, ck.tags),
                        (c.particle_orders, ck.particle_orders), (c.normals, ck.normals), (c.wall_distances, ck.wall_distances),
                        (c.wall_curvatures, ck.wall_curvatures))
         copyto!(dst, 1, src, 1, N)
     end
-    m = pg.meta
     m.N, m.N_interior, m.N_ghost = N, ck.N_interior, ck.N_ghost
     m.boundary_time, m.sweep_time = ck.boundary_time, ck.sweep_time
     # the free bodies: their trajectories (the poses of everything that follows depend on them)
@@ -185,6 +192,7 @@ function _restore_grid!(pg::ParticleGrid, ck)
     foreach(_restore_body!, bodies, recs)
     build_global_bins!(pg)
     _restore_neighbours!(pg, ck)
+    m.restored_geometry = same_cloud ? (m.geometry_version, previous_cloud) : (-1, -1)
     return nothing
 end
 

@@ -313,6 +313,7 @@ with the Polyester path to round-off (the OpenCL compiler contracts floating-poi
 
 | part | status | plan |
 |---|---|---|
+| [Conservative plain-pair weights](@ref) | optional sparse solve on the host once per fixed cloud | copy the result into the existing device slot-weight buffer |
 | the initial cloud next to moving pieces (`_settle_initial_cloud!`: the sweep's own removal, insertion and static-ghost tests at `t = 0`, without states) | host; only runs when a grid is constructed (the `ParticleGrid` constructor, before the volumes and before `device_grid`) | stays there (once per run; a zero-velocity sweep afterwards changes nothing) |
 | shape queries (`signed_distance`, `boundary_probe`, `boundary_hessian` of every `AbstractShape`, `Cylinder`, `Extruded` and the surface meshes `TriangleSurface` / `PolylineShape` with their bounding-volume trees included): the wall geometry, tags and curvature of the particles | host: when a grid is built, when particles are inserted and in the sweeps of moving pieces; kernels read the per-particle arrays they fill (`normals`, `wall_distances`, `wall_curvatures`, `tags`) | stays there (shapes are not bits types; a lattice cache of the distance if a moving body ever needs it per step) |
 | Morton reordering | host (`sort!`); only runs when a grid is constructed | device sort of the keys + permutation kernels, if ever needed between steps |

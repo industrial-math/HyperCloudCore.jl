@@ -190,6 +190,9 @@ const SlotMajorSlots = StepRange{Int, Int}
 
 @inline _slot_range(::Type{RowMajorSlots}, i, c, incl, N)  = (incl - c + 1):incl
 @inline _slot_range(::Type{SlotMajorSlots}, i, c, incl, N) = i:N:(i + (c - 1) * N)
+# The last slot in use, including any preceding padding, in either layout.
+_last_live_slot(ranges) = maximum(r -> isempty(r) ? 0 : last(r), ranges; init = 0)
+
 _slot_capacity(::Type{RowMajorSlots}, total, max_nb, N)  = total
 _slot_capacity(::Type{SlotMajorSlots}, total, max_nb, N) = max_nb * N
 _empty_slots(::Type{RowMajorSlots})  = 1:0

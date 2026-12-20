@@ -155,6 +155,8 @@ function wall_local_face end
 mutable struct _WallFacesHost
     moving::Vector{Tuple{Int, Int}}   # (tag, piece) of the closing tags of moving pieces: their motion is refreshed before every pass
     version::Int                 # the geometry version the roles belong to
+    volume_version::Int          # the particle volumes used by the reverse face vectors
+    weight_owner::WeakRef        # the slot weights used by the reverse face vectors
     applied::Vector{Any}         # per stage: the factor μ that the stage's right-hand side holds (same storage as `mu`)
     keys::Vector{UInt}           # the right-hand-side arrays they belong to
     passes::Int                  # closures made (a diagnostic)
@@ -328,7 +330,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block,
-                                               _WallFacesHost(moving, -1, Any[], UInt[], 0, nothing, 0, nothing, blocks))
+                                               _WallFacesHost(moving, -1, -1, WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks))
 end
 # The block pipeline's table of the conserved quantity of every block: `wall_mass(BlockOf(eq, b), U)` is linear in `U`, so it
 # is `m_b ⋅ U`, and the species `wall_block_species(eq, b)`. The kernels read them from the table instead of evaluating the
@@ -903,11 +905,16 @@ end
 # Sizes the per-particle arrays, classifies the particles and tabulates the partners' face vectors of the band's slots
 # (geometry: once per cloud); called before a flux pass (`prepare_geometry!`, after the scheme's slot weights `dw`)
 _prepare_wall_faces!(::Any, pg, dw) = nothing
-function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
+_prepare_projected_weights!(::Any, pg, dw, ok) = _project_plain_weights!(dw, ok, pg, nothing)
+_prepare_projected_weights!(w::WallFaces, pg, dw, ok) = _prepare_wall_faces!(w, pg, dw, ok)
+function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     N = pg.meta.N
     host = w.host
     _refresh_wall_motion!(w, pg)
-    (host.version == pg.meta.geometry_version && length(w.role) >= N) && return nothing
+    if fit === nothing && host.version == pg.meta.geometry_version && host.volume_version == pg.meta.volume_version &&
+       host.weight_owner.value === dw && length(w.role) >= N
+        return nothing
+    end
     for a in (w.role, w.wtag, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu)
         ensure_capacity!(a, N)
     end
@@ -920,11 +927,14 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw)
     foreach_particle(_wall_ring_body!, backend, N, (w.wtag, w.role, rings..., 0x02, 0x01))
     foreach_particle(_wall_ring_body!, backend, N, (w.role, w.wtag, rings..., 0x01, 0x03))
     _wall_tags!(w, pg, backend, N)
+    fit === nothing || _project_plain_weights!(dw, fit, pg, w.role)
     foreach_particle(_wall_rev_body!, backend, N, (w.rev, w.role, pg.core.is_boundary, pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
     fill!(view(parent(w.resid), 1:N), zero(eltype(w.resid))); fill!(view(parent(w.out), 1:N), zero(eltype(w.out)))
     fill!(view(parent(w.mu), 1:N), zero(eltype(w.mu)))
     foreach(g -> fill!(parent(g), zero(eltype(g))), host.applied)     # (the factors the stages' right-hand sides hold: none on a new cloud)
     host.version = pg.meta.geometry_version
+    host.volume_version = pg.meta.volume_version
+    host.weight_owner = WeakRef(dw)
     host.layer = nothing
     host.split = nothing
     return nothing

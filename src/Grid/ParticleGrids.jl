@@ -37,6 +37,8 @@ mutable struct GridMetadata{D, T}
     # one process-wide counter (`_next_geometry_version!`): two grids never share one, so a scheme or stepper reused
     # on another grid never takes its caches for current. Only compared for equality.
     geometry_version::Int
+    volume_version::Int             # volume-only updates leave the MLS geometry cache valid
+    restored_geometry::Tuple{Int, Int} # (latest same-cloud restore, geometry version before the first such restore)
     # The time the boundary particles' positions and normals belong to (moving pieces; see `place_ghosts!`), and
     # the time of the region the volumes near the moving pieces belong to (`sweep_boundaries!`)
     boundary_time::T
@@ -47,6 +49,11 @@ end
 # per-grid counter let a stepper reused on a second grid with the same count reuse the first grid's weights)
 const _GEOMETRY_VERSION = Threads.Atomic{Int}(0)
 _next_geometry_version!() = Threads.atomic_add!(_GEOMETRY_VERSION, 1) + 1
+
+# Derived caches still rebuild after restore, but a restore on the same cloud is
+# not a geometry change for the fixed-cloud guard.
+_fixed_cloud_version(m::GridMetadata) =
+    m.geometry_version == first(m.restored_geometry) ? last(m.restored_geometry) : m.geometry_version
 
 """
     GridMetadataView{D, T}
@@ -317,7 +324,8 @@ function ParticleGrid(
     N_interior = count(!, is_boundary)
     N_ghost = N - N_interior
     
-    meta = GridMetadata{D, T}(N, N_interior, N_ghost, R, max_dx, dxs_f, interp_range_factor, 0, _next_geometry_version!(), zero(T), zero(T))
+    meta = GridMetadata{D, T}(N, N_interior, N_ghost, R, max_dx, dxs_f, interp_range_factor, 0,
+                              _next_geometry_version!(), 0, (-1, -1), zero(T), zero(T))
     
     # Every per-particle array is a `Growable`, so a grid can grow on a device as well (adaptivity copies
     # its result back into the device grid in place). The reordering state stays a host object.

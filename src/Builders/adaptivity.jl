@@ -8,12 +8,17 @@ optional keys `:max_gap` and `:clearance` (by the dimension: 1.6 and 0.7 up to 2
 On a moving grid (`context[:Grid]`) the adaptivity re-estimates the volumes with
 `context[:VolumeEstimator]` (set by [`build_particle_grid`](@ref); `ShepardVolumes()` if absent, as in
 [`build_timestepper`](@ref)), the estimator the time stepper uses, so the remap's conservation survives the
-next volume update.
+next volume update. The builder reads the context without mutating it. If the context already holds
+`context[:Scheme]`, enabled adaptivity rejects a MUSCL scheme using conservative plain weights.
 """
 function build_adaptivity end
 
 function build_adaptivity(conf::Dict, context::Dict)
     get(conf, :enabled, false) || return nothing
+    scheme = get(context, :Scheme, nothing)
+    if scheme isa MUSCL && scheme.projection_grid !== nothing
+        _no_projection("requires particle adaptivity to be disabled")
+    end
     T = real_type(context)
     pg = get(context, :Grid, nothing)
     # a moving interior (grid mover): the stepper re-estimates volumes, the remap must use the same estimator; a static
