@@ -1,6 +1,6 @@
 # Wall Faces
 
-A wall is represented by boundary particles behind it, the ghosts, whose states a [`MirrorBC`](@ref) sets from the mirror image of the interior (see [Boundary Conditions](@ref)). A single ghost state generally leaves different mass fluxes in its pairs with different interior particles. `WallFaces` closes the wall pairs individually and corrects the mass budget of nearby interior pairs.
+A wall is represented by boundary particles behind it, the ghosts, whose states a [`MirrorBC`](@ref) sets from the mirror image of the interior (see [Boundary Conditions](@ref)). A single ghost state generally leaves different mass fluxes in its pairs with different interior particles. By default, `WallFaces` closes the wall pairs individually and corrects the mass budget of nearby interior pairs.
 
 ## The mass budget of the scheme
 
@@ -20,7 +20,7 @@ The wall budget applies [`wall_mass`](@ref) to these terms for each species.
 
 [`wall_faces`](@ref) wraps the scheme's numerical flux when a condition of the grid closes its pairs ([`closes_wall_pairs`](@ref)); otherwise it returns the flux as it is, and nothing changes.
 
-1. **Every pair with a ghost of such a wall is a wall face of its own.** The particle's side of the pair is the particle's own state $U_i$, the ghost's side the wall's emission $E$ ([`wall_emission`](@ref), given by the physics package) with the density that returns what the particle sends through *this* pair. The faces compute that density from the run's numerical flux: with the states sorted per axis as the flux pass sorts them,
+1. **By default, every pair with a ghost of such a wall is a wall face of its own.** The particle's side of the pair is the particle's own state $U_i$, the ghost's side the wall's emission $E$ ([`wall_emission`](@ref), given by the physics package) with the density that returns what the particle sends through *this* pair. The faces compute that density from the run's numerical flux: with the states sorted per axis as the flux pass sorts them,
 
    ```math
    a = \mathrm{mass}\big[c\cdot F^*(U_i, 0)\big], \qquad b = \mathrm{mass}\big[c\cdot F^*(0, E)\big], \qquad \lambda = -\frac{a}{b},
@@ -63,8 +63,9 @@ The wall pairs and the emission loop over the particle's slots directly (no reco
 ## Experimental shared wall density
 
 Pass `shared_wall_tags = (3, 4)` to [`wall_faces`](@ref) to select both walls of a 2-D channel periodic
-in x. Tags `2d - 1` and `2d` identify the lower and upper faces on axis `d`. Each selected face must have
-a closing condition. The option uses the pairwise closure on unselected tags and defaults to `()`.
+in x. Tags `2d - 1` and `2d` identify the lower and upper faces on axis `d`. The keyword validates the
+domain and its boundary condition map, including the closing condition on each selected face. A selected
+face may have zero ghost particles. The option uses the pairwise closure on unselected tags and defaults to `()`.
 
 For each layer particle, face and species, the closure sums the signed outgoing and incoming half fluxes
 using only the slot weights along the face normal. It takes their ratio after summing, so an accepted
@@ -73,18 +74,22 @@ small relative to the absolute contributions, the group falls back to pairwise c
 axis. The tangential axes use the particle state on both sides. Their raw mass flux enters the same
 residual as open normal pairs. The existing budget returns the layer, band and outer-ring residuals
 through the emission pass. That pass uses the same normal weights and shared ratio, with the factor
-clamped to `[-1, cap]` (default cap 4).
+clamped to `[-1, cap]` (default cap 4). Sharing can activate this clamp and leave a gap between the
+booked and emitted mass rates. In a jittered two-species box with tags `(1, 4)`, 8 of 22 evaluations
+clipped and the peak absolute gap was 0.01754.
 
 Use fixed 2-D or 3-D boxes and MUSCL without active first-order moment correction. Opt-in combinations
 with grid movers, moving pieces, free bodies, any local closing face (including gas-temperature
 walls), or a state split across devices are refused.
 
-In a coarse jittered Couette test, the shared closure reduced the slip of the pairwise closure and
-gave a higher fitted lid speed than ghost walls.
-The shared closure inherits the limits of the wall budget above. Jitter can leave plain interior
-pair defects even at full order, and MOOD order drops can change the defects both on plain pairs
-and where the plain interior meets the outer ring. Local return can perturb a matching state on
-jittered clouds. At a corner each diagonal slot uses the single face tag stored on its ghost.
+In an 8 × 32 Couette channel with 20 % jitter (seed 42), sharing tags `(3, 4)` raised the near-lid
+gas speed from 0.703 to 0.980 times the lid speed and the fitted slope from 0.707 to 1.046
+(ghost-wall references 0.970 and 1.013). At `t = 60`, the relative MLS mass change went from
+−2.004 % to −2.905 % with sharing alone, despite a balanced wall budget. The drift comes from the
+plain interior pair defect, which the conservative plain weights option removes for supported
+cached fits (see the option's documentation). MOOD order drops can change the defects both on plain
+pairs and where the plain interior meets the outer ring. Local return can perturb a matching state
+on jittered clouds. At a corner each diagonal slot uses the single face tag stored on its ghost.
 
 ## Moving walls
 
