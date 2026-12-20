@@ -12,6 +12,17 @@ break.
   100-step mass drift in a jittered 32² BGK cavity with MOODk and pairwise walls fell from `+2.29e-6` to
   `-1.39e-13`. Volume updates and same-cloud checkpoint restores refresh the projection. Setup raises an
   error when the constraints cannot be satisfied to round-off and can be slow above about 16³ particles in 3-D.
+- Opt in to shared wall emission density on selected fixed box faces with `shared_wall_tags`. The shared closure requires MUSCL.
+  In an 8 × 32 jittered Couette channel, the near-lid gas speed rose from 0.703 to 0.980 times the lid speed and
+  the fitted slope from 0.707 to 1.046. Relative MLS mass change at `t = 60` went from −2.004 % to −2.905 %
+  despite a balanced wall budget. The conservative plain weights option removes the plain-pair defect behind
+  the drift for supported cached fits (see the option's documentation). Sharing can activate the existing emission
+  clamp (8 of 22 evaluations in a two-species test, with a peak absolute mass-rate gap of 0.01754).
+- New keyword `corner_curvatures` for `TriangleSurface` (a symmetric matrix per triangle corner) and `PolylineShape`
+  (a number per segment end): CAD curvature on each element's own face, so flat faces next to fillets no longer get
+  false curvature (on CAD test parts the 95th percentile of the curvature error fell from up to 194 % to below 4 %).
+  Give it instead of `curvatures`, not with it. Meshes without it are unchanged. Packages that hash a mesh's stored
+  input should add the new field.
 
 ## 0.12.1 (2026-12-19)
 

@@ -22,6 +22,30 @@ changelog.
   reports the weights in use, and wall reverse weights follow the scheme that prepared them. On the jittered
   periodic 12² regression, six MUSCL2 steps after switching volume estimators conserve mass to round-off.
   The MUSCL documentation includes setup measurements for the 3-D CG fallback.
+- Experimental `wall_faces(...; shared_wall_tags = (...,))` shares a normal emission density per particle, face and species on selected fixed Cuboid faces. A shared selection requires MUSCL. When a group falls back to pairwise closure, a non-finite or zero density leaves that pair open.
+  In an 8 × 32 Couette channel with 20 % jitter (seed 42), sharing tags `(3, 4)` raised the near-lid gas speed
+  from 0.703 to 0.980 times the lid speed and the fitted slope from 0.707 to 1.046 (ghost-wall references 0.970
+  and 1.013). At `t = 60`, the relative MLS mass change went from −2.004 % to −2.905 % with sharing alone.
+  The wall budget balanced, while plain interior pair defects caused the drift. The conservative plain weights
+  option removes that defect for supported cached fits (see the option's documentation). Sharing can activate
+  the existing emission clamp. In a jittered two-species box with tags `(1, 4)`, 8 of 22 evaluations clipped
+  and the peak absolute gap between the booked and emitted mass rates was 0.01754.
+- `TriangleSurface` and `PolylineShape` take the CAD curvature per element corner: `corner_curvatures`, one symmetric
+  `3 × 3` matrix per triangle corner (corner `c` of triangle `f` at `3(f - 1) + c`, or a `3 × nt` matrix of matrices)
+  or one number per segment end (`2s - 1` the start, `2s` the end of segment `s`, or a `2 × ns` matrix), each
+  evaluated on the element's own CAD face. The element interpolates its own corners, at every corner and regardless of
+  the crease angle, the CAD normals and `smooth_normals`. One value per vertex (`curvatures`) can't be right on both
+  sides of a tangent seam: where a flat face meets a fillet it put half the fillet's curvature on the flat face (0.12–0.16
+  /mm at the 95th percentile next to an r = 3 mm fillet, 0.33 /mm) and half the flat's on the fillet. On CAD meshes of a
+  cylinder with filleted rims and of a bracket (gmsh and OCC BRepMesh, 1–4 mm elements, 4000 reference points within
+  1 mm of the wall, analytic Hessian for the cylinder), the relative curvature error on curved faces went from median /
+  95th percentile 0.04–5 % / 2.5–81 % (B0, a mesh whose vertices all sit on seams: 159–167 % / 183–194 %) with the
+  vertex values to 0.04–2 % / 0.5–3.7 %, and the flat faces carry zero curvature wherever the closest triangle lies on
+  them. The largest remaining errors are points whose closest triangle lies on the neighbouring CAD face (up to 15 of
+  4000). The fields `corner_curvatures` hold the converted input (`nothing` without it); `curvatures` and
+  `corner_curvatures` together are an error, as are a wrong count and non-finite or (3-D) non-symmetric values.
+  Without the keyword everything is unchanged, bit for bit. The CAD normals stay per vertex: they are continuous
+  across tangent seams, and the measured normal error next to seams is no larger than elsewhere.
 
 ## 0.12.1 (2026-12-19)
 

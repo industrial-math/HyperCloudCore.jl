@@ -363,6 +363,28 @@ function _mesh_curvatures(::Type{T}, dim, input, nv, defects) where {T}
     return curv
 end
 
+# Curvature per element corner (`per` corners per element): a flat vector, corner `c` of element `e` at `per (e - 1) + c`,
+# or a `per × n` matrix of the same values. Every corner must be given (finite, symmetric in 3-D).
+function _mesh_corner_curvatures(::Type{T}, dim, input, per, n, vertex_input, defects) where {T}
+    input === nothing && return nothing
+    vertex_input === nothing ||
+        push!(defects.lines, "curvatures (per vertex) and corner_curvatures (per element corner): give one of them, not both")
+    required = "corner_curvatures: one per element corner required ($per × $n = $(per * n))"
+    records = input isa AbstractMatrix && size(input) == (per, n) ? vec(input) : input
+    if !(records isa AbstractVector || records isa Tuple) || records isa AbstractMatrix
+        push!(defects.lines, required)
+        return nothing
+    end
+    length(records) == per * n || push!(defects.lines, required)
+    curv = [_cad_curvature(T, k, dim) for k in records]
+    corner(i) = (fld(i - 1, per) + 1, mod1(i, per))
+    _defect!(defects, "invalid or non-finite CAD corner curvature(s) (element, corner)",
+             [corner(i) for (i, k) in enumerate(curv) if !_finite_curvature(k)])
+    _defect!(defects, "non-symmetric CAD corner curvature matrix/matrices (element, corner)",
+             [corner(i) for (i, k) in enumerate(curv) if _finite_curvature(k) && !_symmetric_curvature(k)])
+    return curv
+end
+
 # Find the connected components using edge adjacency (3-D) or consecutive segments (2-D).
 function _mesh_components(adjacent, n)
     components = Vector{Int}[]
@@ -543,7 +565,7 @@ end
 # =========================================================================
 """
     TriangleSurface(vertices, triangles; tags = nothing, normals = nothing, curvatures = nothing,
-                    crease_angle = 30, smooth_normals = true)
+                    corner_curvatures = nothing, crease_angle = 30, smooth_normals = true)
 
 The solid bounded by a closed triangle mesh (3-D): `vertices` as a `3 × nv` matrix or a vector of points, `triangles`
 as a `3 × nt` integer matrix or a vector of index triples (counter-clockwise seen from outside: the normal
@@ -581,11 +603,18 @@ nesting orientation and assumes the surfaces do not intersect.
   angle. At a geometric crease, a single vertex sample has no unambiguous patch assignment. Use the
   triangle's shape operator fitted to its corner normals there and wherever CAD curvature is unavailable
   (Rusinkiewicz 2004). This rule also applies with `smooth_normals = false`.
+- **Curvature per triangle corner** (`corner_curvatures`, instead of `curvatures`): one symmetric `3 × 3` matrix for
+  every corner of every triangle, evaluated on that triangle's own CAD face (same convention as `curvatures`), as a
+  vector of `3 nt` matrices with corner `c` of triangle `f` (the vertex `triangles[f][c]`) at index `3(f - 1) + c`, or
+  as a `3 × nt` matrix of matrices. The triangle interpolates its own three corners, so the vertices on a tangent seam
+  between two CAD faces (a flat face and a fillet) carry one value per side. It is used at every corner, regardless of
+  the crease angle, the CAD normals and `smooth_normals`; the fitted shape operator is not used. All corners must be
+  given (finite and symmetric); `curvatures` and `corner_curvatures` together are an error.
 - **Volume, centroid, inertia** are analytic integrals of the polyhedron, evaluated in floating point.
   [`shape_volume`](@ref) and [`free_body`](@ref) use them.
 
 Converted input is available in the fields `vertices`, `triangles`, `tags`, `normals`, `curvatures`,
-`crease_angle` and `smooth_normals`. Treat the arrays as read-only after construction.
+`corner_curvatures` (a flat vector, as above), `crease_angle` and `smooth_normals`. Treat the arrays as read-only after construction.
 """
 struct TriangleSurface{T} <: AbstractShape{3, T}
     vertices::Vector{SVector{3, T}}
@@ -593,6 +622,7 @@ struct TriangleSurface{T} <: AbstractShape{3, T}
     tags::Vector{Int32}
     normals::Union{Nothing, Vector{SVector{3, T}}}
     curvatures::Union{Nothing, Vector{SMatrix{3, 3, T, 9}}}
+    corner_curvatures::Union{Nothing, Vector{SMatrix{3, 3, T, 9}}}   # 3 per triangle: corner c of f at 3(f - 1) + c
     crease_angle::Float64
     smooth_normals::Bool
     # derived
@@ -630,7 +660,7 @@ TriangleSurface(vertices::Union{AbstractMatrix, AbstractVector}, triangles; kwar
     TriangleSurface{_mesh_float(vertices)}(vertices, triangles; kwargs...)
 
 function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothing, curvatures = nothing,
-                            crease_angle::Real = 30, smooth_normals::Bool = true) where {T}
+                            corner_curvatures = nothing, crease_angle::Real = 30, smooth_normals::Bool = true) where {T}
     defects = _Defects()
     V = _mesh_points(T, Val(3), vertices, defects, "vertices")
     F = _mesh_elements(Val(3), triangles, length(V), defects, "triangle(s)")
@@ -639,6 +669,7 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
     tg = _mesh_tags(tags, nf, defects, "triangle(s)")
     Nc = _mesh_normals(T, Val(3), normals, nv, defects)
     Hc = _mesh_curvatures(T, Val(3), curvatures, nv, defects)
+    Kc = _mesh_corner_curvatures(T, Val(3), corner_curvatures, 3, nf, curvatures, defects)
     isfinite(crease_angle) && 0 <= crease_angle <= 180 || push!(defects.lines, "crease_angle must be between 0 and 180 degrees")
 
     directed = Dict{Tuple{Int32, Int32}, Tuple{Int32, Int}}()
@@ -777,7 +808,7 @@ function TriangleSurface{T}(vertices, triangles; tags = nothing, normals = nothi
     bvh = _BVH(face_lo, face_hi)
     centroid = SVector{3, T}(centroid64)
     moments = (T(vol), centroid, SMatrix{3, 3, T, 9}(S))
-    args = (V, F, tg, Nc, Hc, Float64(crease_angle), smooth_normals, fn, vps, eadj, esharp, vsharp, vstart, vlist, cn, fc, cad_corners, _component_ids(components, nf), bvh)
+    args = (V, F, tg, Nc, Hc, Kc, Float64(crease_angle), smooth_normals, fn, vps, eadj, esharp, vsharp, vstart, vlist, cn, fc, cad_corners, _component_ids(components, nf), bvh)
     mesh = TriangleSurface{T}(args..., zero(T), moments...)
     # Each facet lies in its box, giving a lower bound on the clearance. Allow for
     # round-off in the box distance and confirm that the centroid lies in the solid.
@@ -936,6 +967,11 @@ function boundary_hessian(m::TriangleSurface{T}, x::SVector{3, T}) where {T}
 end
 _face_hessian(m::TriangleSurface, x, p) = boundary_hessian(m, x)
 function _surface_hessian(m::TriangleSurface, f, bary)
+    K = m.corner_curvatures
+    if K !== nothing
+        c = 3(Int(f) - 1)
+        return bary[1] * K[c + 1] + bary[2] * K[c + 2] + bary[3] * K[c + 3]
+    end
     fit = m.fcurv[f]
     m.cad_corners === nothing && return fit
     usable = m.cad_corners[f]
@@ -963,7 +999,7 @@ Base.show(io::IO, m::TriangleSurface{T}) where {T} =
 # =========================================================================
 """
     PolylineShape(vertices, segments; tags = nothing, normals = nothing, curvatures = nothing,
-                  crease_angle = 30, smooth_normals = true)
+                  corner_curvatures = nothing, crease_angle = 30, smooth_normals = true)
 
 The region bounded by closed polylines (2-D): `vertices` as a `2 × nv` matrix or a vector of points, `segments` as a
 `2 × ns` integer matrix or a vector of index pairs `(a, b)`, oriented so that the outward normal is on the right of
@@ -981,8 +1017,14 @@ per-vertex curvatures. A CAD curvature sample (`curvatures`, one number per vert
 agreement rule as for triangles. Without usable CAD curvature at an end, use the sampled change of normal
 per unit length at a smooth vertex. A feature vertex without a usable sample borrows the segment's other
 end's curvature when available and uses zero otherwise. With `smooth_normals = false` the face normal is the
-selected segment's normal and curvature is evaluated in its tangent basis. Area, centroid and second
-moments are floating-point evaluations of analytic integrals. Treat the stored input arrays as read-only.
+selected segment's normal and curvature is evaluated in its tangent basis. Instead of `curvatures`,
+`corner_curvatures` gives one number per segment end, evaluated on that segment's own CAD curve (same sign
+convention): a vector of `2 ns` numbers with the start `a` of segment `s` at `2s - 1` and its end `b` at `2s`, or a
+`2 × ns` matrix. The segment interpolates its own two values, at every end regardless of the crease angle, the CAD
+normals and `smooth_normals`, so a vertex on a tangent seam (a straight line meeting an arc) carries one value per
+side. All ends must be given (finite); `curvatures` and `corner_curvatures` together are an error. Area, centroid and
+second moments are floating-point evaluations of analytic integrals. Treat the stored input arrays (`vertices`,
+`segments`, `tags`, `normals`, `curvatures`, `corner_curvatures`) as read-only.
 """
 struct PolylineShape{T} <: AbstractShape{2, T}
     vertices::Vector{SVector{2, T}}
@@ -990,6 +1032,7 @@ struct PolylineShape{T} <: AbstractShape{2, T}
     tags::Vector{Int32}
     normals::Union{Nothing, Vector{SVector{2, T}}}
     curvatures::Union{Nothing, Vector{T}}
+    corner_curvatures::Union{Nothing, Vector{T}}  # 2 per segment: the start of s at 2s - 1, its end at 2s
     crease_angle::Float64
     smooth_normals::Bool
     # derived
@@ -1018,7 +1061,7 @@ PolylineShape(vertices::Union{AbstractMatrix, AbstractVector}, segments; kwargs.
     PolylineShape{_mesh_float(vertices)}(vertices, segments; kwargs...)
 
 function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing, curvatures = nothing,
-                          crease_angle::Real = 30, smooth_normals::Bool = true) where {T}
+                          corner_curvatures = nothing, crease_angle::Real = 30, smooth_normals::Bool = true) where {T}
     defects = _Defects()
     V = _mesh_points(T, Val(2), vertices, defects, "vertices")
     S = _mesh_elements(Val(2), segments, length(V), defects, "segment(s)")
@@ -1027,6 +1070,7 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
     tg = _mesh_tags(tags, ns, defects, "segment(s)")
     Nc = _mesh_normals(T, Val(2), normals, nv, defects)
     Kc = _mesh_curvatures(T, Val(2), curvatures, nv, defects)
+    Ke = _mesh_corner_curvatures(T, Val(2), corner_curvatures, 2, ns, curvatures, defects)
     isfinite(crease_angle) && 0 <= crease_angle <= 180 || push!(defects.lines, "crease_angle must be between 0 and 180 degrees")
 
     nin, nout = zeros(Int, nv), zeros(Int, nv)
@@ -1083,13 +1127,13 @@ function PolylineShape{T}(vertices, segments; tags = nothing, normals = nothing,
         end
         return vsharp[v] ? nothing : vcurv[v]
     end
-    ccurv = map(1:ns) do s
+    ccurv = Ke !== nothing ? [(Ke[2s - 1], Ke[2s]) for s in 1:ns] : map(1:ns) do s
         i, j = S[s]
         a, b = corner_curvature(s, i), corner_curvature(s, j)
         return (something(a, b, zero(T)), something(b, a, zero(T)))
     end
     bvh = _BVH([min.(V[i], V[j]) for (i, j) in S], [max.(V[i], V[j]) for (i, j) in S])
-    return PolylineShape{T}(V, S, tg, Nc, Kc, Float64(crease_angle), smooth_normals, sn, vps, vin, vout, vsharp,
+    return PolylineShape{T}(V, S, tg, Nc, Kc, Ke, Float64(crease_angle), smooth_normals, sn, vps, vin, vout, vsharp,
                             cnormal, ccurv, _component_ids(components, ns), bvh, T(area), SVector{2, T}(centroid), SMatrix{2, 2, T, 4}(S2))
 end
 
