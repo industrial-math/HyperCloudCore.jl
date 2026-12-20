@@ -96,6 +96,45 @@ end
 _disc_poly(n; radius = 1.0, center = (0.0, 0.0)) =
     ([SVector(center[1] + radius * cos(2π * k / n), center[2] + radius * sin(2π * k / n)) for k in 0:(n - 1)], [(k, mod1(k + 1, n)) for k in 1:n])
 
+# A stadium (cross-section in x-z: flats z = ±r for |x| <= a, half circles of radius r about (±a, 0)) as a closed polygon
+# and extruded along y over [0, L] as a closed triangle mesh: tag 1 the flats, 2 the half cylinders, 3 / 4 the end caps.
+# The flats meet the half cylinders at tangent seams. Returns the outline (counter-clockwise), and the corner
+# curvatures (exact, per element corner) with `_stadium_corner`.
+function _stadium_outline(nflat, narc; a = 1.0, r = 0.5)
+    P = SVector{2, Float64}[]
+    for k in 0:(nflat - 1); push!(P, SVector(-a + 2a * k / nflat, -r)); end                       # bottom flat, +x
+    for k in 0:(narc - 1); θ = -π / 2 + π * k / narc; push!(P, SVector(a + r * cos(θ), r * sin(θ))); end   # right arc
+    for k in 0:(nflat - 1); push!(P, SVector(a - 2a * k / nflat, r)); end                         # top flat, -x
+    for k in 0:(narc - 1); θ = π / 2 + π * k / narc; push!(P, SVector(-a + r * cos(θ), r * sin(θ))); end   # left arc
+    n = length(P)
+    seg = [(k, mod1(k + 1, n)) for k in 1:n]
+    tags = [k <= nflat || nflat + narc < k <= 2nflat + narc ? 1 : 2 for k in 1:n]
+    return P, seg, tags
+end
+function _stadium_mesh(nflat, narc, m; a = 1.0, r = 0.5, L = 1.0)
+    P, seg, stags = _stadium_outline(nflat, narc; a, r)
+    n = length(P)
+    vs = [SVector(p[1], L * j / m, p[2]) for j in 0:m for p in P]
+    id(k, j) = j * n + mod1(k, n)
+    fs, tg = NTuple{3, Int}[], Int[]
+    for j in 0:(m - 1), (k, (_, l)) in enumerate(seg)
+        push!(fs, (id(k, j), id(l, j + 1), id(l, j)), (id(k, j), id(k, j + 1), id(l, j + 1))); push!(tg, stags[k], stags[k])
+    end
+    push!(vs, SVector(0.0, 0.0, 0.0), SVector(0.0, L, 0.0))
+    c0, c1 = length(vs) - 1, length(vs)
+    for (k, (_, l)) in enumerate(seg)
+        push!(fs, (c0, id(k, 0), id(l, 0)), (c1, id(l, m), id(k, m))); push!(tg, 3, 4)
+    end
+    return vs, fs, tg
+end
+_probe_alloc(m, x) = (boundary_hessian(m, x); boundary_probe(m, x); @allocated(boundary_hessian(m, x)) + @allocated(boundary_probe(m, x)))
+# the exact Hessian of the signed distance at the corner (vertex `x`) of an element with tag `tag` (3-D: axis y)
+function _stadium_corner(x::SVector{3}, tag; a = 1.0, r = 0.5)
+    tag == 2 || return zero(SMatrix{3, 3, Float64, 9})
+    n = normalize(SVector(x[1] - sign(x[1]) * a, 0.0, x[3]))
+    return (I - n * n' - SVector(0.0, 1.0, 0.0) * SVector(0.0, 1.0, 0.0)') / r
+end
+
 # The particle of grid `pa` within a quarter spacing of each particle of `pm` (0 if none): the clouds are one lattice,
 # the snapped wall points differ by the faceting error, the order may differ
 function _match(pa, pm, h)
@@ -1007,6 +1046,149 @@ end
     square = SVector{2, Float64}[(0, 0), (1, 0), (1, 1), (0, 1)]
     box = PolylineShape(square, [(1, 2), (2, 3), (3, 4), (4, 1)]; curvatures = ones(4))
     @test iszero(boundary_hessian(box, SVector(0.5, 0.)))
+end
+
+@testset "Curvature per element corner" begin
+    hc = HyperCloudCore
+    rng = MersenneTwister(11)
+    msg(f) = try f(); "" catch e; e isa MeshDefectError ? sprint(showerror, e) : rethrow() end
+    corners(fs, value) = [value(f, c) for f in eachindex(fs) for c in 1:3]
+    wall(m, x) = x - signed_distance(m, x) * boundary_normal(m, x)
+    relerr(H, Ha) = norm(H - Ha) / norm(Ha)
+
+    # Sphere: on a smooth mesh the corner values of the vertices are the per-vertex input (bit for bit), and match the
+    # analytic Hessian at the wall to the mesh accuracy
+    R = 0.5
+    vs, fs = _icosphere(3; radius = R)
+    Hs(x) = (n = normalize(x); (I - n * n') / R)
+    sv = TriangleSurface(vs, fs; curvatures = Hs.(vs))
+    sc = TriangleSurface(vs, fs; corner_curvatures = corners(fs, (f, c) -> Hs(vs[fs[f][c]])))
+    @test sc.corner_curvatures isa Vector{SMatrix{3, 3, Float64, 9}} && length(sc.corner_curvatures) == 3length(fs) &&
+          sc.curvatures === nothing && sv.corner_curvatures === nothing
+    band = [normalize(randn(rng, SVector{3, Float64})) * R * (1 + 0.2 * (2rand(rng) - 1)) for _ in 1:500]
+    @test all(x -> boundary_hessian(sc, x) == boundary_hessian(sv, x), band)
+    @test maximum(x -> (p = wall(sc, x); relerr(boundary_hessian(sc, p), Hs(p))), band) < 0.05
+    # Torus: both principal curvatures from the exact corner values
+    Rt, rt = 1.0, 0.3
+    tv, tf = _torus(48, 16; R = Rt, r = rt)
+    function Ht(x)
+        ρ = hypot(x[1], x[2]); er = SVector(x[1], x[2], 0.0) / ρ; eu = SVector(-x[2], x[1], 0.0) / ρ
+        n = normalize(x - Rt * er)
+        return (I - n * n' - eu * eu') / rt + (dot(n, er) / (Rt + rt * dot(n, er))) * (eu * eu')
+    end
+    tc = TriangleSurface(tv, tf; corner_curvatures = corners(tf, (f, c) -> Ht(tv[tf[f][c]])))
+    tband = map(1:500) do _
+        u, v, s = 2π * rand(rng), 2π * rand(rng), rt * (0.4 * rand(rng) - 0.2)
+        SVector((Rt + (rt + s) * cos(v)) * cos(u), (Rt + (rt + s) * cos(v)) * sin(u), (rt + s) * sin(v))
+    end
+    terr = map(x -> (p = wall(tc, x); relerr(boundary_hessian(tc, p), Ht(p))), tband)
+    @test sort(terr)[end ÷ 2] < 0.05 && maximum(terr) < 0.08      # (second order: 0.042 / 0.060 here, 0.011 / 0.015 at 96 × 32)
+
+    # A flat face meeting a half cylinder at a tangent seam: one value per side. The flat side is exactly zero; one
+    # value per vertex (the mean of the two sides, as a reader would have to give) puts half the curvature on it (shown in
+    # the middle layers: a vertex on the crease of an end cap falls back to the fitted operator).
+    a, r = 1.0, 0.5
+    v, f, tags = _stadium_mesh(8, 8, 4; a, r)
+    K = corners(f, (e, c) -> _stadium_corner(v[f[e][c]], tags[e]; a, r))
+    m = TriangleSurface(v, f; tags, corner_curvatures = K)
+    Hv = [sum(K[3(e - 1) + c] for e in eachindex(f), c in 1:3 if f[e][c] == i) / count(e -> i in e, f) for i in eachindex(v)]
+    mv = TriangleSurface(v, f; tags, curvatures = Hv)
+    flat = [SVector(a - 0.05 - 0.1rand(rng), 0.3 + 0.4rand(rng), s * (r + δ)) for s in (-1, 1) for δ in (0.02, -0.02) for _ in 1:20]
+    @test all(x -> boundary_tag(m, x) == 1 && iszero(boundary_hessian(m, x)), flat)
+    @test minimum(x -> norm(boundary_hessian(mv, x)), flat) > 0.1
+    arc = [(θ = π * rand(rng); ρ = r * (1 + 0.04 * (2rand(rng) - 1)); SVector(a + ρ * sin(θ), 0.1 + 0.8rand(rng), ρ * cos(θ))) for _ in 1:200]
+    # (the linear interpolation of n n' between corners 22.5° apart: sin²(11.25°) √2 = 0.054 at the midpoints)
+    @test maximum(x -> (p = wall(m, x); relerr(boundary_hessian(m, p), _stadium_corner(p, 2; a, r))), arc) < 0.06
+    @test all(x -> iszero(boundary_hessian(m, x)), [SVector(a + 0.3, y, 0.1) for y in (-0.05, 1.05)])   # (the end caps)
+    # The corner values are used regardless of the crease angle, the CAD normals and `smooth_normals`: at a centroid
+    # the Hessian is the mean of the corners
+    cen = [sum(v[i] for i in t) / 3 + 0.01 * m.fnormal[e] for (e, t) in enumerate(f)]
+    @test all(e -> boundary_hessian(m, cen[e]) ≈ (K[3e - 2] + K[3e - 1] + K[3e]) / 3, eachindex(f))
+    normals = [i > length(v) - 2 ? SVector(0.0, 1.0, 0.0) : normalize(SVector(x - clamp(x, -a, a), 0.0, z)) for (i, (x, _, z)) in enumerate(v)]
+    for kw in ((; crease_angle = 0), (; smooth_normals = false), (; normals))
+        m2 = TriangleSurface(v, f; tags, corner_curvatures = K, kw...)
+        @test all(x -> boundary_hessian(m2, x) == boundary_hessian(m, x), cen)
+    end
+    # A 3 × nt matrix of matrices is the same input
+    @test TriangleSurface(v, f; tags, corner_curvatures = reshape(K, 3, :)).corner_curvatures == m.corner_curvatures
+    # Float32
+    m32 = TriangleSurface{Float32}(v, f; tags, corner_curvatures = K)
+    @test m32.corner_curvatures isa Vector{SMatrix{3, 3, Float32, 9}}
+    x32 = SVector{3, Float32}(arc[1])
+    @test boundary_hessian(m32, x32) isa SMatrix{3, 3, Float32, 9} && isapprox(boundary_hessian(m32, x32), boundary_hessian(m, arc[1]); rtol = 1e-4)
+    @test all(x -> iszero(boundary_hessian(m32, SVector{3, Float32}(x))), flat)
+    # serial = threaded (the queries share no scratch), no allocation, input copied and never written
+    pts = [flat; arc; cen]
+    serial = [boundary_hessian(m, x) for x in pts]
+    threaded = similar(serial)
+    Threads.@threads for i in eachindex(pts)
+        threaded[i] = boundary_hessian(m, pts[i])
+    end
+    @test threaded == serial
+    @test _probe_alloc(m, arc[1]) == _probe_alloc(mv, arc[1]) && _probe_alloc(m32, x32) == _probe_alloc(TriangleSurface{Float32}(v, f; tags), x32)
+    Base.JLOptions().check_bounds == 1 || @test _probe_alloc(m, arc[1]) == 0 && _probe_alloc(m32, x32) == 0   # (bounds checks keep the search stack on the heap)
+    Kin = Matrix.(K)
+    mi = TriangleSurface(v, f; tags, corner_curvatures = Kin)
+    stored = copy(mi.corner_curvatures)
+    foreach(k -> fill!(k, 7.0), Kin)
+    @test [boundary_hessian(mi, x) for x in pts] == serial && mi.corner_curvatures == stored
+    # An already typed input vector is copied too: replacing its entries afterwards changes nothing
+    Kt = copy(K)
+    @test Kt isa Vector{SMatrix{3, 3, Float64, 9}}
+    mt = TriangleSurface(v, f; tags, corner_curvatures = Kt)
+    fill!(Kt, SMatrix{3, 3}(7.0I))
+    @test mt.corner_curvatures !== Kt && mt.corner_curvatures == K && [boundary_hessian(mt, x) for x in pts] == serial
+    # Wall points of a cloud: zero curvature on the flats, about 1/r across the half cylinders (the stored curvature is
+    # the selected wall Hessian projected into the tangent basis of the stored normal)
+    pg = ParticleGrid(GeometricDomain(m), (0.1, 0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 1)
+    c = pg.core
+    motion = hc.GhostMotion(Val(3), Float64)
+    wp(i) = hc._ghost_wall_point(i, c.positions, c.normals, c.wall_distances, c.wall_curvatures, motion)
+    on(tag) = [i for i in 1:pg.meta.N if c.is_boundary[i] && c.tags[i] == tag]
+    @test !isempty(on(1)) && all(i -> iszero(wp(i).hessian), on(1))
+    @test !isempty(on(2)) && all(i -> isapprox(tr(wp(i).hessian), 1 / r; rtol = 0.1), on(2))
+
+    # 2-D: the stadium outline, one number per segment end
+    P, seg, stags = _stadium_outline(8, 8; a, r)
+    κ = [Float64(stags[s] == 2) / r for s in eachindex(seg) for _ in 1:2]
+    p2 = PolylineShape(P, seg; tags = stags, corner_curvatures = κ)
+    @test p2.corner_curvatures == κ && p2.corner_curvatures !== κ && p2.ccurv[1] == (0.0, 0.0)
+    @test PolylineShape(P, seg; tags = stags, corner_curvatures = reshape(κ, 2, :)).ccurv == p2.ccurv
+    κv = [(Float64(stags[mod1(k - 1, length(seg))] == 2) + Float64(stags[k] == 2)) / 2r for k in eachindex(P)]
+    pv2 = PolylineShape(P, seg; tags = stags, curvatures = κv)
+    flat2 = [SVector(a - 0.05 - 0.1rand(rng), s * (r + δ)) for s in (-1, 1) for δ in (0.02, -0.02) for _ in 1:20]
+    @test all(x -> iszero(boundary_hessian(p2, x)), flat2) && minimum(x -> norm(boundary_hessian(pv2, x)), flat2) > 0.1
+    arc2 = [(θ = π * rand(rng); ρ = r * (1 + 0.04 * (2rand(rng) - 1)); SVector(a + ρ * sin(θ), ρ * cos(θ))) for _ in 1:200]
+    @test all(x -> tr(boundary_hessian(p2, x)) ≈ 1 / r, arc2)
+    @test all(x -> tr(boundary_hessian(PolylineShape(P, seg; tags = stags, corner_curvatures = κ, crease_angle = 0), x)) ≈ 1 / r, arc2[1:20])
+    p32 = PolylineShape{Float32}(P, seg; tags = stags, corner_curvatures = κ)
+    @test p32.corner_curvatures isa Vector{Float32} && boundary_hessian(p32, SVector{2, Float32}(arc2[1])) isa SMatrix{2, 2, Float32, 4}
+    @test _probe_alloc(p2, arc2[1]) == _probe_alloc(pv2, arc2[1])
+    Base.JLOptions().check_bounds == 1 || @test _probe_alloc(p2, arc2[1]) == 0 && _probe_alloc(p32, SVector{2, Float32}(arc2[1])) == 0
+    # Distinct ends: the start of a segment at 2s - 1, its end at 2s. On the unit square (segment 1 from (0, 0) to
+    # (1, 0) with 1 and 2) the Hessian at x = 0.25 is 1.25 (1.75 with the pair swapped); the shared vertex (1, 0) ends
+    # segment 1 (tag 1, value 2) and starts segment 2 (tag 2, value 3), and each side interpolates its own value
+    q = SVector{2, Float64}[(0, 0), (1, 0), (1, 1), (0, 1)]
+    sq = PolylineShape(q, [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [1, 2, 3, 4], corner_curvatures = collect(1.0:8.0))
+    for (x, tag, h) in ((SVector(0.25, -0.5), 1, 1.25), (SVector(0.75, -0.5), 1, 1.75), (SVector(0.95, 0.02), 1, 1.95),
+                        (SVector(1.02, 0.05), 2, 3.05), (SVector(1.5, 0.25), 2, 3.25), (SVector(0.25, 1.5), 3, 5.75))
+        @test boundary_tag(sq, x) == tag && tr(boundary_hessian(sq, x)) ≈ h
+    end
+
+    # Load checks: one of the two keywords, one finite (symmetric) value per corner
+    @test occursin("give one of them, not both", msg(() -> TriangleSurface(v, f; tags, curvatures = Hv, corner_curvatures = K)))
+    @test occursin("give one of them, not both", msg(() -> PolylineShape(P, seg; curvatures = κv, corner_curvatures = κ)))
+    n3 = "one per element corner required (3 × $(length(f)) = $(3length(f)))"
+    for bad in (K[2:end], reshape(K, :, 3), K[1], Dict(1 => K[1]))
+        @test occursin(n3, msg(() -> TriangleSurface(v, f; tags, corner_curvatures = bad)))
+    end
+    @test occursin("one per element corner required (2 × $(length(seg))", msg(() -> PolylineShape(P, seg; corner_curvatures = κ[2:end])))
+    bad = Any[K...]; bad[4] = fill(NaN, 3, 3); bad[5] = ones(2, 2); bad[7] = [0 1 0; 0 0 0; 0 0 0]
+    report = msg(() -> TriangleSurface(v, f; tags, corner_curvatures = bad))
+    @test occursin("2 invalid or non-finite CAD corner curvature(s) (element, corner): at (2.0, 1.0), (2.0, 2.0)", report) &&
+          occursin("1 non-symmetric CAD corner curvature matrix/matrices (element, corner): at (3.0, 1.0)", report)
+    @test occursin("1 invalid or non-finite CAD corner curvature(s) (element, corner): at (1.0, 2.0)",
+                   msg(() -> PolylineShape(P, seg; corner_curvatures = [0.0; Inf; κ[3:end]])))
 end
 
 @testset "Mesh moments for used vertices and separated components" begin

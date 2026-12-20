@@ -13,6 +13,11 @@ break.
   despite a balanced wall budget. The conservative plain weights option removes the plain-pair defect behind
   the drift for supported cached fits (see the option's documentation). Sharing can activate the existing emission
   clamp (8 of 22 evaluations in a two-species test, with a peak absolute mass-rate gap of 0.01754).
+- New keyword `corner_curvatures` for `TriangleSurface` (a symmetric matrix per triangle corner) and `PolylineShape`
+  (a number per segment end): CAD curvature on each element's own face, so flat faces next to fillets no longer get
+  false curvature (on CAD test parts the 95th percentile of the curvature error fell from up to 194 % to below 4 %).
+  Give it instead of `curvatures`, not with it. Meshes without it are unchanged. Packages that hash a mesh's stored
+  input should add the new field.
 
 ## 0.12.1 (2026-12-19)
 
