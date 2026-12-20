@@ -11,14 +11,6 @@
     @test_throws ArgumentError MUSCL(Float64, 2, 2, 3, args[end-1:end]...;
                                      streamed = true, conservative_plain_weights = true)
 
-    ctx = Dict{Symbol, Any}(:D => 2, :M => 2, :T => Float64, :Flux => args[end], :Limiter => args[end-1], :Grid => pg)
-    conf = Dict{Symbol, Any}(:order => 2, :streamed => true, :conservative_plain_weights => true)
-    @test_throws ArgumentError build_scheme(Val(:WENO), conf, ctx)
-    build_adaptivity(Dict(:enabled => true), ctx)
-    @test_throws ArgumentError build_scheme(Val(:MUSCL), conf, ctx)
-    build_adaptivity(Dict(:enabled => false), ctx)
-    @test build_scheme(Val(:MUSCL), conf, ctx) isa MUSCL
-
     n = pg.meta.N
     vs = pg.core.volumes
     nb = pg.neighbor
@@ -47,21 +39,92 @@
     fill!(pg.rhos, constant)
     step(equation, pg, 0.0, dt)
     @test all(i -> isequal(pg.rhos[i], constant), 1:n)
-    for i in 1:n
-        x, y = pg.core.positions[i]
-        pg.rhos[i] = (x - 0.4)^2 + (y - 0.6)^2 < 0.12 ? constant : 0.5constant
+    @test HC.conservation_defect(base, pg).total.rel > 0.01
+    @test HC.conservation_defect(scheme, pg).total.rel < 1e-14
+
+    @testset "Volumes invalidate the projection" begin
+        for estimator in (ShepardVolumes(), MLSVolumes(2))
+            old_volumes = vs[1:n]
+            update_volumes!(pg, estimator)
+            @test vs[1:n] != old_volumes
+            HC.prepare_geometry!(scheme, pg)
+            defect = maximum(1:n) do i
+                maximum(nb.ranges[i]) do k
+                    j = nb.indices[k]
+                    reverse = HC._reverse_slot(nb.indices, nb.ranges, j, i)
+                    norm(vs[i] * scheme.dweights[k] + vs[j] * scheme.dweights[reverse])
+                end
+            end
+            @test defect < 1e-14
+            @test HC.conservation_defect(scheme, pg).total.rel < 1e-14
+
+            for i in 1:n
+                x, y = pg.core.positions[i]
+                pg.rhos[i] = (x - 0.4)^2 + (y - 0.6)^2 < 0.12 ? constant : 0.5constant
+            end
+            total() = sum(i -> vs[i] * pg.rhos[i], 1:n)
+            before = total()
+            updated = [scheme.dweights[k] for k in active]
+            drops = 0
+            for k in 1:6
+                step(equation, pg, (k - 1) * dt, dt)
+                drops += count(mood_flags(step))
+                @test mood_inadmissible(step) == 0
+            end
+            @test drops > 0
+            @test total() ≈ before atol = 1e-13 rtol = 0
+            @test isequal([scheme.dweights[k] for k in active], updated)
+        end
     end
-    total() = sum(i -> vs[i] * pg.rhos[i], 1:n)
-    before = total()
-    drops = 0
-    for k in 1:6
-        step(equation, pg, (k - 1) * dt, dt)
-        drops += count(mood_flags(step))
-        @test mood_inadmissible(step) == 0
+
+    @testset "Checkpoint restores on the same cloud" begin
+        ck = checkpoint_state(pg)
+        cfl = get_time_step(pg, equation, scheme)
+        for reserved in (false, true)
+            if reserved
+                live_slots = maximum(active)
+                reserve!(pg, scheme, step; limit = 2^20)
+                @test length(nb.indices) > live_slots
+                # Projection may only read and write the live extent even if
+                # the neighbour list has a much larger reservation.
+                weights = copy(base.dweights[1:live_slots])
+                HC._project_plain_weights!(weights, scheme.div_weights.ok, pg, nothing)
+                @test isequal(weights, scheme.dweights[1:live_slots])
+            end
+            restore_checkpoint!(pg, ck)
+            @test isequal(get_time_step(pg, equation, scheme), cfl)
+            fresh = MUSCL(args...; streamed = true, conservative_plain_weights = true)
+            @test isequal(get_time_step(pg, equation, fresh), cfl)
+            @test isequal([scheme.dweights[k] for k in active], [fresh.dweights[k] for k in active])
+        end
+        # A record on a different cloud must not be mistaken for an ordinary resume.
+        positions = copy(ck.positions)
+        positions[1] += SVector(0.01h, 0.0)
+        restore_checkpoint!(pg, merge(ck, (; positions)))
+        @test_throws "requires a fixed particle cloud" get_time_step(pg, equation, scheme)
     end
-    @test drops > 0
-    @test total() ≈ before atol = 1e-13 rtol = 0
-    @test all(k -> isequal(scheme.dweights[k], dw[k]), active)
+end
+
+@testset "Conservative MUSCL builder order" begin
+    minimal = Dict(:T => Float64)
+    @test build_adaptivity(Dict(:enabled => true), minimal) isa ParticleAdaptivity
+    @test build_adaptivity(Dict(:enabled => false), minimal) === nothing
+    @test minimal == Dict(:T => Float64)
+    ctx = Dict{Symbol, Any}(:D => 2, :M => 2, :T => Float64, :Flux => AlignedRusanovFlux(), :Limiter => NoLimiter())
+    conf = Dict{Symbol, Any}(:order => 2, :streamed => true, :conservative_plain_weights => true)
+    @test_throws ArgumentError build_scheme(Val(:WENO), conf, ctx)
+
+    ctx[:Adaptivity] = build_adaptivity(Dict(:enabled => true), ctx)
+    @test_throws ArgumentError build_scheme(Val(:MUSCL), conf, ctx)
+    ordinary = merge(conf, Dict(:conservative_plain_weights => false))
+    ctx[:Scheme] = build_scheme(Val(:MUSCL), ordinary, ctx)
+    @test build_adaptivity(Dict(:enabled => true), ctx) isa ParticleAdaptivity
+
+    ctx[:Adaptivity] = build_adaptivity(Dict(:enabled => false), ctx)
+    ctx[:Scheme] = build_scheme(Val(:MUSCL), conf, ctx)
+    @test_throws ArgumentError build_adaptivity(Dict(:enabled => true), ctx)
+    @test build_adaptivity(Dict(:enabled => false), ctx) === nothing
+    @test ctx[:Adaptivity] === nothing
 end
 
 @testset "Conservative projection certifies the original constraints" begin
@@ -83,7 +146,9 @@ end
         @test sum(k -> only(m.dweights[k] .* nb.distances[k]), slots) ≈ 1 atol = 1e-12
     end
 
-    pg.meta.geometry_version = HC._next_geometry_version!()
+    ad = ParticleAdaptivity(Float64; min_gap = 0.98, max_events = 1, exclude_reduced_order = false)
+    result = adapt_particles!(pg, ad, 2)
+    @test result.removed + result.inserted > 0
     @test_throws "requires a fixed particle cloud" HC.prepare_geometry!(m, pg)
 
     # Both local stencils span the linear basis, but the shared face cannot
@@ -95,4 +160,95 @@ end
     rhs = [SMatrix{2, 1}(0.0, 1.0), SMatrix{2, 1}(0.0, 2.0)]
     @test_throws "projection did not satisfy the linear constraints" HC._project_edge_vectors!(
         faces, edges, rhs, [SVector(0.0), SVector(1.0)])
+end
+
+@testset "Periodic projection matches the dense minimum-norm solution" begin
+    HC = HyperCloudCore
+    h = 1 / 8
+    for T in (Float64, Float32)
+        geom = get_rectangular_domain(T, (0.0, 0.0), (1.0, 1.0); is_periodic = true)
+        pg = ParticleGrid(geom, (T(h), T(h)), ExponentialWeightFunction(one(T), T(2.5h)), 1;
+                          randomness = (T(0.2h), T(0.2h)), rng = MersenneTwister(42))
+        ordinary = MUSCL(T, 2, 1, 2, NoLimiter(), RusanovFlux(); streamed = true)
+        projected = MUSCL(T, 2, 1, 2, NoLimiter(), RusanovFlux(); streamed = true, conservative_plain_weights = true)
+        HC.prepare_geometry!(ordinary, pg)
+        HC.prepare_geometry!(projected, pg)
+
+        n = pg.meta.N
+        x, volumes = pg.core.positions, pg.core.volumes
+        row(i) = (3i - 2):3i
+        # Reconstruct the periodic stencil directly from particle coordinates.
+        # Both endpoints of an oriented edge use their own signed wrapped displacement.
+        distance(i, j) = (d = SVector{2, Float64}(x[j]) - SVector{2, Float64}(x[i]); d - round.(d))
+        edges = [(i, j) for i in 1:n for j in i+1:n if norm(distance(i, j)) <= 2.5h]
+        @test any(((i, j),) -> norm(x[j] - x[i]) > 2.5h, edges)
+        slot(i, j) = only(k for k in pg.neighbor.ranges[i] if pg.neighbor.indices[k] == j)
+        A = zeros(3n, length(edges))
+        target = zeros(length(edges), 2)
+        b = zeros(3n, 2)
+        for i in 1:n
+            b[3i - 1, 1] = b[3i, 2] = volumes[i] / h^2
+        end
+        for (e, (i, j)) in enumerate(edges)
+            A[row(i), e] .= (1, (distance(i, j) / h)...)
+            A[row(j), e] .= (-1, (-distance(j, i) / h)...)
+            target[e, :] .= (volumes[i] * ordinary.dweights[slot(i, j)] -
+                             volumes[j] * ordinary.dweights[slot(j, i)]) / (2h)
+        end
+        reference = target + pinv(A) * (b - A * target)
+        @test A * reference ≈ b atol = 1e-12
+        for (e, (i, j)) in enumerate(edges)
+            atol = T === Float32 ? 3e-7 : 3e-13
+            @test volumes[i] / h * projected.dweights[slot(i, j)] ≈ reference[e, :] atol = atol
+            @test volumes[j] / h * projected.dweights[slot(j, i)] ≈ -reference[e, :] atol = atol
+        end
+    end
+end
+
+@testset "Projection through the conjugate-gradient fallback" begin
+    HC = HyperCloudCore
+    h = 1 / 16
+    geom = get_rectangular_domain(Float64, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0); is_periodic = true)
+    pg = ParticleGrid(geom, (h, h, h), ExponentialWeightFunction(1.0, 2.5h), 1;
+                      randomness = (0.2h, 0.2h, 0.2h), rng = MersenneTwister(42))
+    scheme = MUSCL(Float64, 3, 1, 2, NoLimiter(), RusanovFlux(); streamed = true, conservative_plain_weights = true)
+    logger = Test.TestLogger(min_level = HC.Logging.Debug)
+    HC.Logging.with_logger(() -> HC.prepare_geometry!(scheme, pg), logger)
+    solves = filter(log -> log.message == "Conservative plain weights projection", logger.logs)
+    @test length(solves) == 1
+    @test only(solves).kwargs[:method] === :cg
+    @test only(solves).kwargs[:iterations] > 0
+    @test HC.conservation_defect(scheme, pg).total.rel < 1e-14
+end
+
+@testset "Disconnected plain components project independently" begin
+    HC = HyperCloudCore
+    h = 1 / 12
+    left = Tagged(Ball((0.5, 0.5), 0.35), 1)
+    right = Tagged(Ball((1.5, 0.5), 0.35), 2)
+    walls = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(), 2 => MirrorBC())
+    geom = GeometricDomain(union(left, right); bc_map = walls, mins = (0.0, 0.0), maxs = (2.0, 1.0))
+    pg = ParticleGrid(geom, (h, h), ExponentialWeightFunction(1.0, 2.5h), 1;
+                      randomness = (0.2h, 0.2h), rng = MersenneTwister(42))
+    plain = findall(!, pg.core.is_boundary[1:pg.meta.N])
+    left_ids = filter(i -> pg.core.positions[i][1] < 1, plain)
+    right_ids = setdiff(plain, left_ids)
+    @test !isempty(left_ids) && !isempty(right_ids)
+    projected() = MUSCL(Float64, 2, 1, 2, NoLimiter(), RusanovFlux(); streamed = true,
+                        conservative_plain_weights = true)
+    scheme = projected()
+    logger = Test.TestLogger(min_level = HC.Logging.Debug)
+    HC.Logging.with_logger(() -> HC.prepare_geometry!(scheme, pg), logger)
+    solves = filter(log -> log.message == "Conservative plain weights projection", logger.logs)
+    @test [log.kwargs[:particles] for log in solves] == [length(left_ids), length(right_ids)]
+    @test HC.conservation_defect(scheme, pg).total.rel < 1e-14
+
+    # Perturb just one component. The solution on the other one is bitwise unchanged.
+    pg.core.volumes[first(right_ids)] *= 1.1
+    fresh = projected()
+    HC.prepare_geometry!(fresh, pg)
+    slots(ids) = Iterators.flatten(pg.neighbor.ranges[i] for i in ids)
+    @test all(k -> isequal(scheme.dweights[k], fresh.dweights[k]), slots(left_ids))
+    @test maximum(k -> norm(scheme.dweights[k] - fresh.dweights[k]), slots(right_ids)) > 1e-3
+    @test HC.conservation_defect(fresh, pg).total.rel < 1e-14
 end

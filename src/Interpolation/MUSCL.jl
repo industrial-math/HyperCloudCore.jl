@@ -106,7 +106,7 @@ struct MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER, INTERPS, L, NF, VG <: Abstrac
     # buffer, no fit after the loop); `Val(false)`: the flux differences are written per slot and fitted.
     streamed::SF
     moment::MC
-    projection_grid::CP    # weak grid reference and projected geometry version, host only
+    projection_grid::CP    # weak grid reference, fixed-cloud and volume versions (host only)
 end
 
 # Interpolator-table entry the divergence uses at full order (see `_resolve_div_idx`).
@@ -149,7 +149,7 @@ function MUSCL(
         # Give tied displacement axes the same reciprocal ordering as the wall pass.
         flux isa WallFaces || (flux = _PlainFaces(flux))
     end
-    projection_grid = conservative_plain_weights ? Ref((WeakRef(nothing), -1)) : nothing
+    projection_grid = conservative_plain_weights ? Ref((WeakRef(nothing), -1, -1)) : nothing
     interps = ntuple(Val(max(2, max_order, full_div))) do k
         k == 1 ? ConstantReconstruction() : Interpolator{dimension, k - 1, 1}()
     end
@@ -189,11 +189,15 @@ struct _FullOrderDivDegree{DO, D, MAX_ORDER} end
 function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, pg::ParticleGrid) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}
     projection = muscl.projection_grid
     wd = muscl.div_weights
+    reproject = false
     if projection !== nothing
         _is_moving(pg) && _no_projection("requires a static grid and stationary wall geometry")
-        grid, version = projection[]
-        grid.value === pg.meta && version != pg.meta.geometry_version &&
-            _no_projection("requires a fixed particle cloud (grid geometry changed after the projection)")
+        grid, cloud, volumes = projection[]
+        if grid.value === pg.meta
+            cloud == _fixed_cloud_version(pg.meta) ||
+                _no_projection("requires a fixed particle cloud (grid geometry changed after the projection)")
+            reproject = volumes != pg.meta.volume_version
+        end
     end
     update_weights!(muscl.grad_weights, pg)
     v0 = wd.version[]
@@ -203,7 +207,7 @@ function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, p
     wd === muscl.grad_weights || update_weights!(wd, pg, _FullOrderDivDegree{DIV_ORDER, D, MAX_ORDER}())
     # the per-slot weights serve the streamed divergence, the aligned flux, the moment correction and the
     # CFL estimate (`_cfl_slot_weights`): kept for every scheme
-    refreshed = v0 != wd.version[] || length(muscl.dweights) < length(pg.neighbor.indices)
+    refreshed = reproject || v0 != wd.version[] || length(muscl.dweights) < length(pg.neighbor.indices)
     if refreshed
         update_divergence_weights!(muscl, pg)
         _moment_active(muscl) && update_moment_weights!(muscl, pg)
@@ -217,7 +221,7 @@ function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, p
             wd.version[] = -1
             rethrow()
         end
-        projection[] = (WeakRef(pg.meta), pg.meta.geometry_version)
+        projection[] = (WeakRef(pg.meta), _fixed_cloud_version(pg.meta), pg.meta.volume_version)
     else
         _prepare_wall_faces!(muscl.flux, pg, muscl.dweights)
     end

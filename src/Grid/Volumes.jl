@@ -233,6 +233,7 @@ on every backend; with a weight function that is not bounded at zero distance it
 function update_volumes!(pg::ParticleGrid{D, M, T}, est::ShepardVolumes) where {D, M, T}
     N   = pg.meta.N
     N == 0 && return nothing
+    pg.meta.volume_version += 1
     nb  = pg.neighbor
     V   = pg.core.volumes
     S   = pg.shared.float_buffer
@@ -306,6 +307,7 @@ end
 function update_volumes!(pg::ParticleGrid{D, M, T}, est::MLSVolumes{P}) where {D, M, T, P}
     N    = pg.meta.N
     N == 0 && return nothing
+    pg.meta.volume_version += 1
     parent(pg.core.positions) isa Array || return _update_volumes_on_host!(pg, est)
     V    = pg.core.volumes
     fill!(view(V, 1:N), zero(T))

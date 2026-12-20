@@ -21,9 +21,10 @@ function _project_plain_weights!(dw, ok, pg::ParticleGrid{D, M, T}, role) where 
         _no_projection("all plain particles need a cached linear divergence fit")
 
     ranges = _host_copy(pg.neighbor.ranges, n)
-    indices = Array(pg.neighbor.indices)
-    distances = Array(pg.neighbor.distances)
-    weights = _host_copy(dw, length(indices))
+    slots = _last_live_slot(ranges)
+    indices = _host_copy(pg.neighbor.indices, slots)
+    distances = _host_copy(pg.neighbor.distances, slots)
+    weights = _host_copy(dw, slots)
     x = _host_copy(pg.core.positions, n)
     volumes = _host_copy(pg.core.volumes, n)
     # Stable row and edge order, independent of the particle and neighbour order in

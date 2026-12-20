@@ -14,6 +14,9 @@
 
 All take the consistency order `:order` (required) and the divergence order `:MLS_order` (the `div_order`
 keyword, default 0: follow the particle's order). The MUSCL builder allocates on [`storage_type`](@ref)`(context)`.
+When assembling a run with conservative plain weights, pass earlier builder results in a `Dict{Symbol, Any}`:
+if adaptivity was built first, supply it as `context[:Adaptivity]`; if the scheme was built first, supply it as
+`context[:Scheme]` to [`build_adaptivity`](@ref).
 
 Add a scheme with a method `build_scheme(::Val{:my_scheme}, scheme_conf, context)` returning a
 [`DivergenceInterpolator`](@ref) (see [API Contracts](@ref)).
