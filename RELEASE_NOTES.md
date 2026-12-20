@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+## 0.12.2 (2026-12-20)
+
 - Set `conservative_plain_weights = true` for streamed MUSCL with a linear divergence fit on fixed clouds to
   conserve the flux across plain interior pairs, including when MOOD lowers the reconstruction order. The
   100-step mass drift in a jittered 32² BGK cavity with MOODk and pairwise walls fell from `+2.29e-6` to
