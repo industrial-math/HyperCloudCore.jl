@@ -10,6 +10,15 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- Streamed MUSCL can project its linear divergence weights on a fixed cloud with
+  `conservative_plain_weights = true`. The projection preserves constant and linear moments and gives reciprocal
+  plain pairs opposite volume-weighted face vectors. MOOD reconstruction drops and CFL estimates use those same
+  weights. Conservative wall faces include the projected plain slots in their reverse weights. In a jittered 32²
+  BGK cavity with MOODk and pairwise walls, the 100-step mass drift fell from `+2.29e-6` to `-1.39e-13`.
+  Setup checks the original moments and reciprocal faces at storage precision and rejects an uncertified projection.
+
 ## 0.12.1 (2026-12-19)
 
 ### Fixed

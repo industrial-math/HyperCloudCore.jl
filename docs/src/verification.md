@@ -247,6 +247,15 @@ with greater drift than on `main` in both precisions. At 28² the peak magnitude
 | 16² periodic channel, Rusanov, plain order drops | `+4.49e-4 → -2.49e-4` | `+3.47e-4 → -2.49e-4` |
 | 12² disc, first-order Rusanov with moment correction | `+7.46e-4 → 0` | `+7.46e-4 → +4.9e-9` |
 
+With [conservative plain-pair weights](@ref "Conservative plain-pair weights") on fixed clouds, streamed MUSCL2
+keeps one linear divergence fit through MOOD reconstruction drops. The plain-pair limitation recorded in D30 and
+D33 is removed for these projected weights. The additional wall-budget conditions on receiving sums and emission
+factors still apply. In the 40² aligned disc the MUSCL2 run retained 132 flags and the relative Float64 drift
+was $4.4\cdot10^{-16}$ with either weight set. Across seven closed-vessel cases, with and without MOOD, the
+projected runs stayed within $2.3\cdot10^{-15}$ in Float64 and $5.9\cdot10^{-9}$ in Float32.
+On a jittered 32² BGK cavity with the pairwise wall rule, the relative drift over 100 MOODk steps went from
+$+2.29\cdot10^{-6}$ to $-1.39\cdot10^{-13}$. The projection also works with a shared wall density.
+
 The closure of a moving wall's pair in the frame of the wall replaced, in 0.9, a closure in the physics package with the
 velocities split at 0 and the flux of the wall's motion subtracted. The two differ only for velocity nodes between 0 and
 $w_d$. None lie there in the pistons above, which give the same runs; at 0.5 on the same grid of 16 velocities the mass
@@ -262,6 +271,17 @@ $3.4\cdot10^{-4} \to 7.5\cdot10^{-5}$ ($R = 5.5\Delta x$), 2-D MUSCL2 $1.7\cdot1
 ($R = 2.5\Delta x$); smooth accuracy unchanged.
 
 ## MUSCL schemes
+
+On one-dimensional grids with 20 % jitter, the conservative plain-pair projection preserved the measured accuracy
+of streamed MUSCL2. The tests integrated a Sod shock tube with the hard Venkatakrishnan limiter and a periodic
+smooth Euler contact to $t=0.2$. The table gives volume-weighted density errors at 200 particles and the order
+measured between 100 and 200 particles. The smooth contact had zero MOOD flags.
+
+| Profile | MOOD | Density $L^1$, off → on | Observed order, off → on |
+|:--|:--|:--|:--|
+| Sod | off | `1.676e-2 → 1.673e-2` | `0.840 → 0.841` |
+| Sod | on | `2.153e-2 → 2.146e-2` | `0.572 → 0.578` |
+| Smooth Euler contact | off or on | `4.962e-5 → 4.496e-5` | `2.165 → 2.225` |
 
 **Divergence degree of odd orders** ([Divergence degree](@ref)): smooth advection on 20 % jittered grids, MUSCL3 EOC
 2.0 → 3.0, errors 7× smaller.

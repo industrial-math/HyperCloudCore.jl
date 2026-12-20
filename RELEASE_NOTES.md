@@ -7,6 +7,11 @@ break.
 
 ## Unreleased
 
+- Set `conservative_plain_weights = true` for streamed MUSCL with a linear divergence fit on fixed clouds to
+  conserve the flux across plain interior pairs, including when MOOD lowers the reconstruction order. The
+  100-step mass drift in a jittered 32² BGK cavity with MOODk and pairwise walls fell from `+2.29e-6` to
+  `-1.39e-13`. Setup raises an error when the constraints cannot be satisfied to round-off.
+
 ## 0.12.1 (2026-12-19)
 
 - Conservative walls (`WallFaces`) now hold the species mass of closed lattice vessels with stationary curved, oblique
