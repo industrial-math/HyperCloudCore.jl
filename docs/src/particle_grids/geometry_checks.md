@@ -44,6 +44,42 @@ oblique face or a facet that shares a vertex with the source ends the query
 without a width. The radius and gap limits can be adjusted with
 [`GeometryOptions`](@ref).
 
+## Check the snapped cloud
+
+`check_geometry(pg)` runs the surface pass at the grid's boundary time and
+inspects the active range of the host grid. It reports the number of ghosts
+carrying each tag and how many have an interior neighbour. An exposed tag with
+zero active ghosts produces `:no_active_ghosts`. Several exposed patches
+sharing a final tag produce `:ambiguous_merged_tag` advice. The number of
+ghosts carrying a merged tag cannot show which patch each ghost serves.
+After a complete surface scan, a mapped tag absent from the exposed region
+and the snapped cloud produces advisory information.
+
+| Code | What the grid measured |
+|:--|:--|
+| `direct_solid_link` | An interior neighbour segment enters and leaves solid through opposing exposed faces. |
+| `shared_ghost` | A ghost-to-fluid link exits a face opposing the ghost's stored outward normal. Links within 0.01h of the support cutoff give `shared_ghost_marginal` advice. This tolerance is a heuristic. |
+| `mirror_crossing` | A mirror target overshoots an opposing wall. |
+| `mirror_rank` | The donor and its interior neighbours lack full polynomial rank at the requested degree. The check uses per-axis spacing and pivoted QR with relative tolerance `max(samples, terms) * eps(T)`. |
+| `mirror_degree_fallback` | The `MirrorBC` fit at build time uses a lower degree at a suspect mirror. A rank-deficient stencil can sometimes return the requested degree. |
+
+Each link is counted once per diagnostic, and representative locations include
+the corresponding particle indices. The width samples narrow the search to
+nearby bins for direct pairs and for the fit checks in narrow gaps. Shared ghosts
+and mirror overshoots also trigger a fit check for the affected `MirrorBC`.
+The fit degree defaults to the condition's degree. Override it with
+`GeometryOptions(fit_degree = 2)` to diagnose a different degree without changing
+the boundary condition. The degree diagnostic uses the direct boundary fit
+with the wall state requested by the boundary operator. Block reconstruction
+can check reproduction at the wall as well.
+
+`ParticleGrid` checks mesh trees by default and logs one summary if there are
+warnings. Pass `geometry_check = :strict` to stop with a
+[`GeometryCheckError`](@ref) containing the report, or `geometry_check = :off`
+to skip the diagnostics. Pass `geometry_options = GeometryOptions(...)` to
+change thresholds. [`build_particle_grid`](@ref) stores the report under
+`context[:GeometryReport]` before device transfer. The check runs on host arrays.
+
 ## Coverage and limitations
 
 The report records screened leaves, sampled and exposed counts, and the final
@@ -56,8 +92,9 @@ its facet ID.
 
 Unsupported leaves mark the geometry as not screened and disable width
 measurements because unknown surfaces can interrupt the rays. The report can
-still include measurements from exposed supported leaves. A periodic domain
-limits rays to its original periodic window. Corner ties and ghost snapping
+still include measurements and tag counts from exposed supported leaves.
+Surface widths stop at periodic seams. Grid links use minimum images and
+check the portions of the segment on each side of a seam. Corner ties and ghost snapping
 use the usual grid construction rules.
 
 Sampling can miss a small or oblique feature, an acute wedge, or a clipped
@@ -75,12 +112,12 @@ Geometry already lost during CAD conversion is invisible to this check.
 Mesh constructors retain their topology, orientation and conditioning checks
 and assume the input is free of self-intersections. They catch some
 self-intersections indirectly and can accept others, such as a self-crossing
-five-point star. Grid coverage, actual crossing neighbours, mirror targets
-and fit rank require checking the constructed cloud. The report marks that
-pass as pending.
+five-point star. Reports from the surface-only query mark the grid pass as
+pending.
 
 ```@docs
 check_geometry
 GeometryOptions
 GeometryReport
+GeometryCheckError
 ```

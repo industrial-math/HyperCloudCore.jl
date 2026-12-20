@@ -228,6 +228,7 @@ end
 include("MLSWeightFunctions.jl")
 include("NeighborLogic.jl")
 include("BoundaryConditions.jl")
+include("GeometryGridChecks.jl")
 include("Reordering.jl")
 include("Volumes.jl")
 include("Adaptivity.jl")
@@ -294,6 +295,15 @@ Calculates the strictly shortest distance vector between two particles, actively
     end
 end
 
+"""
+    ParticleGrid(geom, nominal_dx, weight_func, M; geometry_check, geometry_options, ...)
+
+Build a particle grid and its neighbour lists on the host. Geometry checks run
+after snapping and initial settling. Mesh trees default to `:warn`, which logs
+one summary if there are warnings. Select `:strict` to throw a
+[`GeometryCheckError`](@ref), or `:off` to skip the geometry checks. Set
+`geometry_options` to a [`GeometryOptions`](@ref) to tune the checks.
+"""
 function ParticleGrid(
     geom::GeometricDomain{GEO, D, T},
     nominal_dx::NTuple{D, T},
@@ -302,8 +312,14 @@ function ParticleGrid(
     randomness::Tuple = ntuple(i -> zero(T), D),
     rng = Random.default_rng(),
     mover = NoGridMover(),
-    volume_estimator::VolumeEstimator = ShepardVolumes()
+    volume_estimator::VolumeEstimator = ShepardVolumes(),
+    geometry_check = _default_geometry_check(geom),
+    geometry_options::GeometryOptions = GeometryOptions(),
+    geometry_labels::Union{Nothing, Dict{Int, String}} = nothing,
+    geometry_report_sink = nothing
 ) where {D, T, GEO}
+    geometry_check isa Symbol && geometry_check in (:warn, :strict, :off) ||
+        throw(ArgumentError("geometry_check must be :warn, :strict or :off"))
     _check_bc_shape(geom)
     
     R = get_cutoff(weight_func)
@@ -355,9 +371,10 @@ function ParticleGrid(
     active_tags = view(pg.core.tags, active)
     active_boundary = view(pg.core.is_boundary, active)
     _assign_pieces!(geom, view(pg.core.positions, active), active_tags, active_boundary)
-    _check_bc_tags(geom, active_tags, active_boundary)
+    geometry_check === :off && _check_bc_tags(geom, active_tags, active_boundary)
     update_volumes!(pg, volume_estimator)
     _check_starved(pg)
+    geometry_check === :off || _check_grid_geometry!(pg, geometry_check, geometry_options, geometry_labels, geometry_report_sink)
 
     return pg
 end

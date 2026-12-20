@@ -18,6 +18,11 @@ changelog.
   Geometry Preflight. Probe tolerances follow the facet normal, and coverage reports unresolved probes and
   capped triangle sampling. Patch measures follow connected exposed sample regions and use compensated sums.
 
+- `check_geometry(pg)` checks the snapped cloud for exposed tags without active ghosts, links crossing opposed walls,
+  and rank loss or degree fallback in suspect mirror fits. Mesh-grid construction runs this host pass by default.
+  `geometry_check = :strict` stops on warnings and `:off` skips the check. The grid builder saves the report before
+  device transfer.
+
 ### Changed
 
 - Docs: the Wall Faces page documents a known limit and two optional fixes. A moving diffusive conservative wall

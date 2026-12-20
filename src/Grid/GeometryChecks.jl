@@ -1,13 +1,15 @@
-export GeometryOptions, GeometryReport, check_geometry
+export GeometryOptions, GeometryReport, GeometryCheckError, check_geometry
 
 """
     GeometryOptions(; width_ratio=2, opposing_cosine=0.9, patch_ratio=1,
-                      radius_ratio=3, sag_ratio=0.1)
+                      radius_ratio=3, sag_ratio=0.1, fit_degree=nothing)
 
 Thresholds for [`check_geometry`](@ref). Cast to `width_ratio * R` (at least `R`), and
 require a normal dot product at most `-opposing_cosine` (in `(0, 1]` for the
 positive cosine parameter). The other limits are `patch_ratio * h^(D-1)`,
-`radius_ratio * h`, and `sag_ratio * h`, with `h = maximum(dx)`.
+`radius_ratio * h`, and `sag_ratio * h`, with `h = maximum(dx)`. On a grid, `fit_degree` overrides the degree used to
+inspect suspect `MirrorBC` stencils (an integer from 0 to 5). The default uses
+the boundary condition’s degree. The solver’s 3-D cap of three applies.
 """
 struct GeometryOptions
     width_ratio::Float64
@@ -15,15 +17,18 @@ struct GeometryOptions
     patch_ratio::Float64
     radius_ratio::Float64
     sag_ratio::Float64
+    fit_degree::Union{Nothing, Int}
 
     function GeometryOptions(; width_ratio = 2, opposing_cosine = 0.9, patch_ratio = 1,
-                             radius_ratio = 3, sag_ratio = 0.1)
+                             radius_ratio = 3, sag_ratio = 0.1, fit_degree = nothing)
         w, c, p, r, s = Float64.((width_ratio, opposing_cosine, patch_ratio, radius_ratio, sag_ratio))
         isfinite(w) && w >= 1 || throw(ArgumentError("width_ratio must be finite and at least 1"))
         0 < c <= 1 || throw(ArgumentError("opposing_cosine must be in (0, 1]"))
         all(v -> isfinite(v) && v > 0, (p, r, s)) ||
             throw(ArgumentError("patch_ratio, radius_ratio and sag_ratio must be positive and finite"))
-        return new(w, c, p, r, s)
+        (fit_degree === nothing || (fit_degree isa Int && 0 <= fit_degree <= 5)) ||
+            throw(ArgumentError("fit_degree must be nothing or an integer from 0 to 5"))
+        return new(w, c, p, r, s, fit_degree)
     end
 end
 
@@ -34,7 +39,10 @@ struct _GeometryLocation{D, T}
     opposite_facet::Int
     opposite_leaf_tag::Int
     opposite_final_tag::Int
+    particle::Int
+    other_particle::Int
 end
+_GeometryLocation(x, facet, ol, of, ot, ft) = _GeometryLocation(x, facet, ol, of, ot, ft, 0, 0)
 _GeometryLocation(x, facet) = _GeometryLocation(x, facet, 0, 0, 0, 0)
 
 struct _GeometryFinding{D, T}
@@ -69,10 +77,11 @@ end
 
 Result of [`check_geometry`](@ref). `spacing` stores all axis spacings and `radius`
 is the support radius. `coverage` records screened leaves, exposed facets
-and samples, sorted exposed final tags, width screening status and the pending grid pass. `findings`
+and samples, sorted exposed final tags, and the status of the width and grid passes.
+On a grid, `ghost_counts[tag]` gives the carried and active ghost counts. `findings`
 are ordered by severity (error, warning, info), code, leaf ID, leaf tag and
 final tag. Each finding holds a count, worst value, limit and units when
-applicable, and up to five world-space locations with one-based facet IDs.
+applicable, and up to five world-space locations with one-based facet or particle IDs.
 A location for a width also identifies the opposite leaf and facet. Zero IDs denote
 unavailable data. Use `show(io, MIME"text/plain"(), report)` for the detailed
 plain-text summary.
@@ -82,7 +91,60 @@ struct GeometryReport{D, T}
     radius::T
     coverage::_GeometryCoverage
     findings::Vector{_GeometryFinding{D, T}}
+    ghost_counts::Dict{Int, @NamedTuple{carried::Int, active::Int}}
+    labels::Dict{Int, String}
 end
+GeometryReport(spacing, radius, coverage, findings) =
+    GeometryReport(spacing, radius, coverage, findings, Dict{Int, @NamedTuple{carried::Int, active::Int}}(), Dict{Int, String}())
+
+"""
+    GeometryCheckError
+
+The exception thrown by `ParticleGrid` in `:strict` mode when geometry checks
+produce warnings or errors. The `report` field holds the full [`GeometryReport`](@ref).
+"""
+struct GeometryCheckError{R <: GeometryReport} <: Exception
+    report::R
+end
+
+_geometry_label(report, tag) = haskey(report.labels, tag) ? "$tag ($(report.labels[tag]))" : string(tag)
+_geometry_warning(f) = f.severity !== :info
+
+function _print_geometry_finding(io, report, f)
+    print(io, f.severity, " ", f.code, " (")
+    f.leaf > 0 && print(io, "leaf ", f.leaf, ", ")
+    if f.final_tag > 0
+        print(io, "tag ")
+        f.leaf_tag > 0 && f.leaf_tag != f.final_tag && print(io, f.leaf_tag, " → ")
+        print(io, _geometry_label(report, f.final_tag), ", ")
+    end
+    print(io, "count ", f.count, ")")
+    if f.worst !== nothing
+        print(io, "  worst ", f.worst)
+        f.limit !== nothing && print(io, " / limit ", f.limit)
+        print(io, " [", f.units, "]")
+    end
+    isempty(f.detail) || print(io, "  ", f.detail)
+end
+
+function _geometry_warning_summary(report)
+    return sprint() do io
+        print(io, "Geometry check (dx = ", report.spacing, ", R = ", report.radius, ")")
+        for finding in report.findings
+            _geometry_warning(finding) || continue
+            print(io, "\n  ")
+            _print_geometry_finding(io, report, finding)
+            if !isempty(finding.locations)
+                loc = first(finding.locations)
+                print(io, " near ", Tuple(loc.point))
+                loc.particle > 0 && print(io, " (particle ", loc.particle, ")")
+            end
+        end
+        print(io, "\nInspect the reported tags and locations. Refine dx or adjust R to resolve thin features, " *
+                  "and check boundary tags against the BC map.")
+    end
+end
+Base.showerror(io::IO, err::GeometryCheckError) = print(io, _geometry_warning_summary(err.report))
 
 _severity_order(s) = s === :error ? 1 : s === :warning ? 2 : 3
 _finding_key(f) = (_severity_order(f.severity), f.code, f.leaf, f.leaf_tag, f.final_tag)
@@ -93,7 +155,7 @@ function Base.show(io::IO, report::GeometryReport{D, T}) where {D, T}
     f = report.findings
     print(io, "GeometryReport{", D, ", ", T, "} (surface ", _coverage_label(c.status),
           ", widths ", _coverage_label(c.width_pass), ", grid pass ", c.grid_pass, ")")
-    warnings = filter(x -> x.severity !== :info, f)
+    warnings = filter(_geometry_warning, f)
     if !isempty(warnings)
         print(io, ", ", length(warnings), " warning/error groups (", join(unique(x.code for x in warnings), ", "), ")")
     end
@@ -107,21 +169,21 @@ function Base.show(io::IO, ::MIME"text/plain", report::GeometryReport)
           c.exposed_facets, '/', c.facets, " facets exposed, ",
           c.exposed_samples, '/', c.samples, " samples exposed")
     isempty(c.exposed_tags) || print(io, "\n  Exposed tags ", join(c.exposed_tags, ", "))
+    for tag in sort!(collect(keys(report.ghost_counts)))
+        counts = report.ghost_counts[tag]
+        print(io, "\n  tag ", _geometry_label(report, tag), " has ", counts.carried, " carried and ", counts.active, " active ghosts")
+    end
     for f in report.findings
-        print(io, "\n  ", f.severity, " ", f.code, " (leaf ", f.leaf)
-        f.leaf_tag > 0 && print(io, ", tag ", f.leaf_tag, " → ", f.final_tag)
-        print(io, ", count ", f.count, ")")
-        if f.worst !== nothing
-            print(io, "  worst ", f.worst)
-            f.limit !== nothing && print(io, " / limit ", f.limit)
-            print(io, " [", f.units, "]")
-        end
-        isempty(f.detail) || print(io, "  ", f.detail)
+        print(io, "\n  ")
+        _print_geometry_finding(io, report, f)
         for loc in f.locations
-            print(io, "\n    ", Tuple(loc.point), " facet ", loc.facet)
+            print(io, "\n    ", Tuple(loc.point))
+            loc.particle > 0 && print(io, " particle ", loc.particle)
+            loc.other_particle > 0 && print(io, " → particle ", loc.other_particle)
+            loc.facet > 0 && print(io, " facet ", loc.facet)
             if loc.opposite_facet != 0
                 print(io, " → leaf ", loc.opposite_leaf,
-                      " facet ", loc.opposite_facet, " tag ", loc.opposite_leaf_tag, " → ", loc.opposite_final_tag)
+                      " facet ", loc.opposite_facet, " tag ", loc.opposite_leaf_tag, " → ", _geometry_label(report, loc.opposite_final_tag))
             end
         end
     end
@@ -153,6 +215,13 @@ _geometry_leaves!(leaves, s::Posed, frame) =
 _geometry_leaves!(leaves, s::Moving{D, T}, frame) where {D, T} = _geometry_leaves!(leaves, Posed(s, zero(T)), frame)
 _geometry_frame(frame, offset, rotation) = RigidMotion(body_to_world(frame, offset), rotation, frame.v, frame.Ω)
 
+_has_geometry_mesh(s) = false
+_has_geometry_mesh(::_SurfaceMesh) = true
+_has_geometry_mesh(s::Union{UnionShape, IntersectionShape}) = any(_has_geometry_mesh, s.shapes)
+_has_geometry_mesh(s::Union{ComplementShape, Tagged, Translated, Rotated, Posed, Moving, Extruded}) =
+    _has_geometry_mesh(s.shape)
+_default_geometry_check(geom) = _has_geometry_mesh(geom.shape) ? :warn : :off
+
 _geometry_supported(s) = s isa Union{_SurfaceMesh, Cuboid}
 _geometry_tag(s::_SurfaceMesh, f) = Int(s.tags[f])
 _geometry_tag(::Cuboid, f) = f
@@ -165,7 +234,8 @@ function _geometry_normal(::Cuboid{D, T}, f) where {D, T}
 end
 
 function _first_surface_hit(s::Cuboid{D, T}, origin::Space{D, T}, direction::Space{D, T}, limit::T;
-                            after, skip, tol, stack) where {D, T}
+                            after, skip, tol, stack, include_origin = false) where {D, T}
+    include_origin || (after = max(after, zero(T)))
     best, facet = limit + tol, 0
     for d in 1:D
         (s.open[d] || abs(direction[d]) <= 8eps(T)) && continue
@@ -186,14 +256,14 @@ function _first_surface_hit(s::Cuboid{D, T}, origin::Space{D, T}, direction::Spa
     return (; distance = best, facet, normal_sign = dot(_geometry_normal(s, facet), direction) < 0 ? -1 : 1)
 end
 
-function _geometry_ray_hit(leaves, origin, direction, limit, after, tol, source, facet, stack)
+function _geometry_ray_hit(leaves, origin, direction, limit, after, tol, source, facet, stack; include_origin = false)
     best = nothing
     for leaf in leaves
         frame = leaf.frame
         skip = leaf.id == source ? facet : 0
         local_origin = world_to_body(frame, origin)
         hit = _first_surface_hit(leaf.shape, local_origin, frame.R' * direction, limit;
-                                 after, skip, tol, stack)
+                                 after, skip, tol, stack, include_origin)
         hit === nothing && continue
         if best === nothing || hit.distance < best.distance
             local_normal = _geometry_normal(leaf.shape, hit.facet)
@@ -215,12 +285,12 @@ end
 
 # Sign of the normal relative to the fluid. Zero for hidden faces and grazing
 # contacts. A probe that cannot stay local is represented separately.
-function _exposure(shape, x, direction, δ, maxprobe)
+function _exposure(shape, x, direction, δ, maxprobe, wrap = identity)
     0 < δ <= maxprobe || return nothing
     displacement = δ * direction
     a, b = x - displacement, x + displacement
     dot(x - a, direction) >= δ / 2 && dot(b - x, direction) >= δ / 2 || return nothing
-    return Int(_inside(shape, a)) - Int(_inside(shape, b))
+    return Int(_inside(shape, wrap(a))) - Int(_inside(shape, wrap(b)))
 end
 
 function _seam_limit(geom, origin, direction, limit)
@@ -410,7 +480,7 @@ function _record_geometry!(groups::Dict{K, _GeometryMeasurements{D, T}}, severit
     return nothing
 end
 
-function _record_widths!(groups, geom, shape, leaves, x, n, leaf, tag, final_tag, f, limits, tol, stack)
+function _record_widths!(groups, geom, shape, leaves, x, n, leaf, tag, final_tag, f, limits, tol, stack, width_visit)
     # n points out of the fluid. Along +n the intervening material is solid.
     unresolved = nothing
     for solid in (false, true)
@@ -422,6 +492,7 @@ function _record_widths!(groups, geom, shape, leaves, x, n, leaf, tag, final_tag
         end
         loc = _GeometryLocation(x, f, hit.leaf, hit.facet, hit.leaf_tag, hit.final_tag)
         direct = hit.distance <= limits.radius + hit.tol
+        width_visit === nothing || width_visit(x, final_tag, solid, direct)
         if solid
             _record_geometry!(groups, :info, :thin_solid, leaf.id, tag, final_tag, hit.distance, limits.width, :length, loc)
             direct && _record_geometry!(groups, :warning, :thin_solid_direct, leaf.id, tag, final_tag,
@@ -547,17 +618,19 @@ function _join_mesh_edges!(patches, edges, offsets, geom, shape, leaf, s::Triang
     end
 end
 
-function _record_small_patches!(groups, s, leaf, patches, limit::T, units) where {T}
+function _record_small_patches!(groups, s, leaf, patches, limit::T, units, patch_visit) where {T}
     for (i, patch) in enumerate(patches)
         patch.parent == i || continue
+        tag = _geometry_tag(s, patch.loc.facet)
+        patch_visit === nothing || patch_visit(leaf, tag, patch.final_tag, patch.loc, true)
         area = patch.area + patch.correction
         area < limit && !_distance_tie(area, limit, limit) || continue
-        _record_geometry!(groups, :info, :small_patch, leaf, _geometry_tag(s, patch.loc.facet),
+        _record_geometry!(groups, :info, :small_patch, leaf, tag,
                           patch.final_tag, area, limit, units, patch.loc)
     end
 end
 
-function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, limits::_ScreenLimits{T}, stack) where {T}
+function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, limits::_ScreenLimits{T}, stack, width_visit, patch_visit) where {T}
     D = length(geom.mins)
     nfacets = s isa Cuboid ? 2D : length(_surface_elements(s))
     patches = _GeometryPatch{D, T}[]
@@ -598,14 +671,18 @@ function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, l
             final_tag = _checked_tag(boundary_tag(shape, x + δ * n), x)
             get!(exposed, final_tag, loc)
             if !isempty(ray_leaves)
-                missed_probe = _record_widths!(groups, geom, shape, ray_leaves, x, n, leaf, tag, final_tag, f, limits, tol, stack)
+                missed_probe = _record_widths!(groups, geom, shape, ray_leaves, x, n, leaf, tag, final_tag, f,
+                                               limits, tol, stack, width_visit)
                 if missed_probe !== nothing
                     unresolved_width[] = true
                     _record_geometry!(groups, :info, :unresolved_probe, leaf.id, tag, final_tag,
                                       missed_probe, limits.maxprobe, :length, loc; high = true)
                 end
             end
-            iszero(measure) && return 0
+            if iszero(measure)
+                patch_visit === nothing || patch_visit(leaf.id, tag, final_tag, loc, false)
+                return 0
+            end
             cell = length(patches) + 1
             push!(patches, _GeometryPatch(cell, 1, final_tag, measure, zero(T), loc))
             for neighbor in prior
@@ -632,7 +709,7 @@ function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, l
         _record_facet_metrics!(groups, s, leaf.id, tag, f, exposed, limits)
     end
     units = D == 1 ? :count : D == 2 ? :length : :area
-    _record_small_patches!(groups, s, leaf.id, patches, limits.patch, units)
+    _record_small_patches!(groups, s, leaf.id, patches, limits.patch, units, patch_visit)
     return (facets, exposed_facets, samples[], exposed_samples[]), unresolved[], unresolved_width[], sampling_limited
 end
 
@@ -655,9 +732,14 @@ or support radius. It returns a report silently and leaves the domain untouched.
 Other leaf types are listed as unscreened and disable width measurements.
 Coverage identifies unresolved probes and triangle sampling limits.
 Rays stop at periodic seams. Surface findings identify candidate hazards.
-Grid checks for carried tags, crossing links and boundary fit rank are pending.
+Use `check_geometry(pg)` to check the actual cloud as well.
 """
 function check_geometry(geom::GeometricDomain{GEO, D, T}, dx, R; options::GeometryOptions = GeometryOptions()) where {GEO, D, T}
+    report, _, _ = _screen_geometry(geom, dx, R, options, zero(T), nothing, nothing)
+    return report
+end
+
+function _screen_geometry(geom::GeometricDomain{GEO, D, T}, dx, R, options, time, width_visit, patch_visit) where {GEO, D, T}
     raw = dx isa Real ? ntuple(_ -> dx, Val(D)) : dx
     raw isa Tuple && length(raw) == D || throw(ArgumentError("dx must be a scalar or a tuple of $D spacings"))
     spacing = ntuple(d -> _positive_geometry_input(T, raw[d], "dx"), Val(D))
@@ -669,7 +751,7 @@ function check_geometry(geom::GeometricDomain{GEO, D, T}, dx, R; options::Geomet
                            scaled(options.radius_ratio, h, "curvature radius limit"), scaled(options.sag_ratio, h, "sag limit"),
                            min(minimum(spacing), radius) / 8)
 
-    shape = geom.shape === nothing ? nothing : at_time(geom.shape, zero(T))
+    shape = geom.shape === nothing ? nothing : at_time(geom.shape, time)
     frame = RigidMotion(Val(D), T)
     leaves = _GeometryLeaf{D, T, D * D}[]
     shape === nothing || _geometry_leaves!(leaves, shape, frame)
@@ -694,7 +776,7 @@ function check_geometry(geom::GeometricDomain{GEO, D, T}, dx, R; options::Geomet
     exposed_tags = Set{Int}()
     for leaf in supported
         counts, leaf_unresolved, width_unresolved, leaf_limited =
-            _sample_leaf!(groups, exposed_tags, geom, shape, leaf, leaf.shape, ray_leaves, limits, stack)
+            _sample_leaf!(groups, exposed_tags, geom, shape, leaf, leaf.shape, ray_leaves, limits, stack, width_visit, patch_visit)
         totals = totals .+ counts
         unresolved |= leaf_unresolved
         unresolved_width |= width_unresolved
@@ -723,5 +805,5 @@ function check_geometry(geom::GeometricDomain{GEO, D, T}, dx, R; options::Geomet
     end
     coverage = _GeometryCoverage(surface_status, width_status, :pending,
                                  length(leaves), length(supported), totals..., sort!(collect(exposed_tags)))
-    return GeometryReport(spacing, radius, coverage, findings)
+    return GeometryReport(spacing, radius, coverage, findings), shape, ray_leaves
 end

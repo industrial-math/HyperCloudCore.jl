@@ -1248,11 +1248,12 @@ end
 
 # Direction is unit length. Skip the optional facet and intersections
 # indistinguishable from the origin or parallel to the facet plane.
+# Segment checks can explicitly include the origin as an endpoint.
 # Equal hits use input facet order. The sign is sign(dot(normal, direction))
 # for the selected facet, including at a grazing edge or vertex.
 function _first_surface_hit(m::_SurfaceMesh, origin::Space{D, T}, direction::Space{D, T}, limit::T;
                             after = zero(T), skip = 0, tol = 8eps(T) * max(dot(abs.(origin), abs.(direction)), limit),
-                            stack = Int[]) where {D, T}
+                            stack = Int[], include_origin = false) where {D, T}
     tree = m.bvh
     empty!(stack)
     push!(stack, 1)
@@ -1283,7 +1284,8 @@ function _first_surface_hit(m::_SurfaceMesh, origin::Space{D, T}, direction::Spa
             offset = a - origin
             distance = dot(n, offset) / normal_dot
             origin_error = 8eps(T) * dot(abs.(n), abs.(offset)) / abs(normal_dot)
-            max(after, origin_error) < distance <= best || continue
+            start = include_origin ? after : max(after, origin_error)
+            start < distance <= best || continue
             distance == best && 0 < facet < f && continue
             _on_ray_facet(m, f, origin, direction, distance, tol) || continue
             best, facet, normal_sign = distance, f, normal_dot < 0 ? -1 : 1

@@ -8,7 +8,8 @@ break.
 ## Unreleased
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
-  The report identifies unresolved probes and facets where triangle sampling reached its cap.
+  The report identifies unresolved probes and facets where triangle sampling reached its cap. Mesh grids
+  also check the snapped cloud during setup. Set `geometry_check = :strict` to stop on warnings or `:off` to skip it.
 
 ## 0.12.2 (2026-12-20)
 
