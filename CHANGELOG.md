@@ -15,7 +15,8 @@ changelog.
 - `check_geometry(geom, dx, R)` screens exposed mesh and box boundaries for thin solids, fluid gaps, small patches,
   smooth curvature and coarse tessellation before building a cloud. The silent report includes final tags, coverage
   and representative world coordinates. Width thresholds follow the measured rib and slot cases documented in
-  Geometry Preflight.
+  Geometry Preflight. Probe tolerances follow the facet normal, and coverage reports unresolved probes and
+  capped triangle sampling. Patch measures follow connected exposed sample regions and use compensated sums.
 
 ### Changed
 

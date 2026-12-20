@@ -8,6 +8,7 @@ break.
 ## Unreleased
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
+  The report identifies unresolved probes and facets where triangle sampling reached its cap.
 
 ## 0.12.2 (2026-12-20)
 

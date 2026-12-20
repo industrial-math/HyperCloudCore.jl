@@ -11,7 +11,7 @@ show(stdout, MIME"text/plain"(), report)
 
 The check is a silent host query at time zero. It samples the interiors of
 [`PolylineShape`](@ref), [`TriangleSurface`](@ref), and [`Cuboid`](@ref)
-facets, including their centroids. Sampling uses the smallest axis spacing.
+facets, including their centroids. Sampling targets the smallest axis spacing.
 Probes on both sides of each sample reveal which surfaces are exposed in the
 composed domain. CSG, tag maps, translations, rotations and moving poses
 follow the domain's geometry. The report preserves both the input facet tag
@@ -28,10 +28,12 @@ findings include wider potential hazards and shape or tessellation measurements.
 | `thin_solid` | Thickness ≤ 2R, info | A ghost in the middle can see fluid on both sides. With R = 2.5h, aligned ribs shared ghosts through 4.5h and none at 5h. At R = 3.5h they still shared at 6h. A half-spacing shift changed the counts. |
 | `thin_solid_direct` | Thickness ≤ R, warning | A direct fluid pair can straddle the solid. At R = 2.5h the aligned 2h rib admitted 315 direct pairs and the 3h rib admitted zero. |
 | `fluid_gap` | Width ≤ R, warning. Through 2R, info | At widths h and 2h the measured quadratic design ranks were 6/10 and 9/10. Rank reached 10/10 at 3h in that slot. The 2R advice band is a heuristic. |
-| `small_patch` | Exposed measure < h^(D−1), info | One lattice face's measure is a heuristic. At h = 4 mm eight of 21 bracket tags lacked ghosts. At 2 mm two did. Each connected mesh patch with a constant leaf and final tag is estimated separately, including hole boundaries. |
+| `small_patch` | Exposed measure < h^(D−1), info | One lattice face's measure is a heuristic. At h = 4 mm eight of 21 bracket tags lacked ghosts. At 2 mm two did. Each connected sampled patch with a constant leaf and final tag is estimated separately. This includes hole boundaries and regions separated by clipping within one facet. |
 | `small_radius` | Smooth radius of curvature < 3h, info | A measured curved channel had ghosts with opposite radial neighbours at ρ/h = 1.25, 2 and 2.5, and zero at 3. The threshold is empirical. Corner curvature comes from CAD corner data when available or the mesh's smooth-fan estimates. Crease angles do not contribute curvature. |
 | `chord_sag` | Estimated sag > 0.1h, info | The tolerance is a heuristic. The estimator uses the edge-direction curvature times chord length squared divided by eight. A polygon of radius 10h with 16, 24 and 32 sides has exact sag of about 0.192h, 0.086h and 0.048h. |
 | `longest_edge` | Reports longest edge/h, info | A long flat edge can represent a plane exactly. |
+| `sampling_limit` | At most 32 subdivisions per triangle edge, info | Caps the number of quadrature samples at 1,024 per triangle, plus a centroid probe when needed. Affected facets can have sampling pitch larger than requested. |
+| `unresolved_probe` | Probe step ≤ one eighth of the smaller of the finest spacing and R, info | A local two-sided material test must also move a representable distance in the probe direction. |
 | `float32_conditioning` | Reports longest edge / altitude in Float32, info | The mesh constructor's existing limit is 1/√(32eps(T)). At Float32 the limit is 512. The tested bracket reached 526 and was rejected, while the channel reached 433 and the vessel 32. |
 
 The ray starts from each exposed sample along the outward fluid normal and
@@ -60,9 +62,15 @@ use the usual grid construction rules.
 
 Sampling can miss a small or oblique feature, an acute wedge, or a clipped
 patch that falls between probes. Patch measures use sampled quadrature.
+Adjacent exposed sample cells with matching tags are joined across mesh
+edges when the shared boundary is exposed. Clipping that falls between
+samples can still change the inferred connectivity.
+
 Curvature and tessellation metrics describe the whole facet when any part of
-it is sampled as exposed. Probes a few floating-point increments from a facet
-require that the geometry be resolved in its coordinate precision.
+it is sampled as exposed. Probe size accounts for roundoff in the facet
+normal direction. Coverage reports `unresolved` when a local probe cannot
+reliably be placed, and `sampling_limited` when a triangle reaches the
+subdivision cap.
 Geometry already lost during CAD conversion is invisible to this check.
 Mesh constructors retain their topology, orientation and conditioning checks
 and assume the input is free of self-intersections. They catch some

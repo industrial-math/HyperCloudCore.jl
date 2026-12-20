@@ -169,3 +169,66 @@ end
                                _ -> true, _ -> 0, Dict{Int, AbstractBoundaryCondition}())
     @test check_geometry(callback, 1, 2.5).coverage.status == :not_screened
 end
+
+@testset "Geometry screening regressions" begin
+    for T in (Float32, Float64)
+        for y in T.((0, 1e5, 1e6))
+            gap(w) = _screen(Cuboid((zero(T), y - 20), (T(w), y + 20)))
+            narrow = _geometry_findings(gap(2), :fluid_gap)
+            @test length(narrow) == 2 && all(f -> f.worst == 2 && f.severity == :warning, narrow)
+            wide = _geometry_findings(gap(2.5625), :fluid_gap)
+            @test length(wide) == 2 && all(f -> f.worst == 2.5625 && f.severity == :info, wide)
+            canvas = Cuboid((T(-30), y - 30), (T(30), y + 30))
+            rib = _screen_rect(T, (T(0), y - 20), (T(2), y + 20); tags = 11:14)
+            direct = _geometry_findings(_screen(setdiff(canvas, rib)), :thin_solid_direct)
+            @test all(tag -> any(f -> f.leaf_tag == tag && f.final_tag == tag && f.worst == 2, direct), (12, 14))
+        end
+    end
+    coarse = _screen(Cuboid((1f6, -20f0), (1f6 + 2f0, 20f0)))
+    @test coarse.coverage.width_pass == :unresolved
+    @test !isempty(_geometry_findings(coarse, :unresolved_probe))
+
+    square = _screen_rect(Float64, (0., 0.), (10., 10.); tags = 11:14)
+    @test _screen(square, (0.1, 1.)).coverage.samples == 404
+    @test _screen(square, (1., 1.)).coverage.samples == 44
+    clipped = setdiff(square, Cuboid((0.8, -1.), (9.2, 3.)))
+    for (dx, measure) in (((0.1, 1.), 80 / 101), (1., 10 / 11))
+        patches = filter(f -> f.final_tag == 11, _geometry_findings(_screen(clipped, dx), :small_patch))
+        @test length(patches) == 1 && only(patches).count == 2 && only(patches).worst ≈ measure
+    end
+    cut = Cuboid((0.8, -1., -1.), (9.2, 11., 3.))
+    for box in (Cuboid((0., 0., 0.), (10., 10., 10.)), _screen_box((0., 0., 0.), (10., 10., 10.), 0))
+        patches = filter(f -> f.leaf == 1 && f.final_tag == 5,
+                         _geometry_findings(_screen(setdiff(box, cut), (0.5, 0.5, 4.)), :small_patch))
+        @test length(patches) == 1 && only(patches).count == 2 && 6.4 < only(patches).worst < 9.6
+    end
+
+    trapezoid = PolylineShape([(0., 0.), (1., 0.), (4., 10.), (0., 10.)], [(1, 2), (2, 3), (3, 4), (4, 1)])
+    gaps(c) = _geometry_findings(_screen(trapezoid; options = GeometryOptions(opposing_cosine = c)), :fluid_gap)
+    @test any(f -> f.severity == :warning, gaps(0.9))
+    @test isempty(gaps(0.99))
+
+    unit_box = Cuboid((0f0, 0f0, 0f0), (1f0, 1f0, 1f0))
+    @test isempty(_geometry_findings(_screen(unit_box, (1, 1, 1f0 / 50), 0.1), :small_patch))
+
+    skinny = _screen_box((0., 0., 0.), (128., 1., 1.), 0)
+    limited = _screen(skinny)
+    @test limited.coverage.samples < 20_000
+    @test limited.coverage.status == :sampling_limited
+    @test !isempty(_geometry_findings(limited, :sampling_limit))
+end
+
+@testset "Ray origin and corner ties" begin
+    for (T, endpoint) in ((Float64, (8, 6)), (Float32, (14, 4)))
+        mesh = PolylineShape{T}([(0, 0), endpoint, (0, 50)], [(1, 2), (2, 3), (3, 1)])
+        origin = Space{2, T}(endpoint) / 2
+        outward = HyperCloudCore._face_normal(mesh, 1)
+        @test HyperCloudCore._first_surface_hit(mesh, origin, outward, T(60)) === nothing
+        @test HyperCloudCore._first_surface_hit(mesh, origin, -outward, T(60)).normal_sign == 1
+    end
+    square = _screen_rect(Float64, (-1., -1.), (1., 1.))
+    ray = normalize(SVector(1., 1.))
+    hit = HyperCloudCore._first_surface_hit(square, SVector(-2., 0.), ray, 4.)
+    @test hit.normal_sign == sign(dot(HyperCloudCore._face_normal(square, hit.facet), ray))
+    @test HyperCloudCore._first_surface_hit(square, SVector(-2., 0.), ray, 4.; after = hit.distance) === nothing
+end

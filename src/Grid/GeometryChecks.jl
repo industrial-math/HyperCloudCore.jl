@@ -191,24 +191,36 @@ function _geometry_ray_hit(leaves, origin, direction, limit, after, tol, source,
     for leaf in leaves
         frame = leaf.frame
         skip = leaf.id == source ? facet : 0
-        hit = _first_surface_hit(leaf.shape, world_to_body(frame, origin), frame.R' * direction, limit;
+        local_origin = world_to_body(frame, origin)
+        hit = _first_surface_hit(leaf.shape, local_origin, frame.R' * direction, limit;
                                  after, skip, tol, stack)
         hit === nothing && continue
         if best === nothing || hit.distance < best.distance
-            normal = frame.R * _geometry_normal(leaf.shape, hit.facet)
-            best = (; hit..., leaf = leaf.id, normal, leaf_tag = _geometry_tag(leaf.shape, hit.facet))
+            local_normal = _geometry_normal(leaf.shape, hit.facet)
+            normal = frame.R * local_normal
+            best = (; hit..., leaf = leaf.id, normal, local_normal, leaf_tag = _geometry_tag(leaf.shape, hit.facet))
             limit = hit.distance
         end
     end
     return best
 end
 
-# Sign of the surface normal relative to the fluid. Zero for hidden faces
-# and tangencies, where neither side probe changes material.
-function _exposure(shape, x, direction, δ)
-    minus = _inside(shape, x - δ * direction)
-    plus = _inside(shape, x + δ * direction)
-    return Int(minus) - Int(plus)
+# Bound coordinate and pose roundoff projected onto the facet normal.
+# Translation in a tangential coordinate does not enter an axis-aligned probe.
+function _geometry_plane_tol(frame, x::Space{D, T}, local_point, local_normal, scale) where {D, T}
+    world_scale = abs.(x) + abs.(frame.c)
+    body_scale = abs.(local_point) + abs.(frame.R') * world_scale
+    return 8eps(T) * max(dot(abs.(local_normal), body_scale), scale)
+end
+
+# Sign of the normal relative to the fluid. Zero for hidden faces and grazing
+# contacts. A probe that cannot stay local is represented separately.
+function _exposure(shape, x, direction, δ, maxprobe)
+    0 < δ <= maxprobe || return nothing
+    displacement = δ * direction
+    a, b = x - displacement, x + displacement
+    dot(x - a, direction) >= δ / 2 && dot(b - x, direction) >= δ / 2 || return nothing
+    return Int(_inside(shape, a)) - Int(_inside(shape, b))
 end
 
 function _seam_limit(geom, origin, direction, limit)
@@ -224,51 +236,81 @@ function _opposing_surface(geom, shape, leaves, x, n, solid, source, f, limits, 
     direction = solid ? n : -n
     limit = _seam_limit(geom, x, direction, limits.width)
     after = tol
-    while after < limit + tol
-        hit = _geometry_ray_hit(leaves, x, direction, limit, after, tol, source.id, f, stack)
+    range_tol = max(tol, 8eps(eltype(x)) * limits.width)
+    while after < limit + range_tol
+        hit = _geometry_ray_hit(leaves, x, direction, limit, after, range_tol, source.id, f, stack)
         hit === nothing && return nothing
         # Probe along the ray at the target, so hitting the edge of a facet
         # without actually crossing the composed domain does not end the ray.
         p = x + hit.distance * direction
-        δ = 4tol
-        side = _exposure(shape, p, direction, δ)
+        frame = leaves[hit.leaf].frame
+        target_tol = _geometry_plane_tol(frame, p, world_to_body(frame, p), hit.local_normal, hit.distance)
+        # Plane error is a length in the target normal direction. Convert it
+        # to a distance along this ray for the material test and width comparison.
+        ray_tol = target_tol / abs(dot(direction, hit.normal))
+        δ = 4max(tol, ray_tol)
+        side = _exposure(shape, p, direction, δ, limits.maxprobe)
+        side === nothing && return δ
         if side != 0
             # An incident or oblique exposed hit ends the ray without a width.
             hit.leaf == source.id && _incident_facets(source.shape, f, hit.facet) && return nothing
             side == (solid ? -1 : 1) || return nothing
             dot(n, side * hit.normal_sign * hit.normal) <= -limits.cosine + 8eps(eltype(x)) || return nothing
             tag = _checked_tag(boundary_tag(shape, p + side * δ * direction), p)
-            return (; hit.distance, hit.leaf, hit.facet, hit.leaf_tag, final_tag = tag)
+            return (; hit.distance, hit.leaf, hit.facet, hit.leaf_tag, final_tag = tag, tol = tol + ray_tol)
         end
         after = hit.distance + tol
     end
     return nothing
 end
 
-# Equal-measure subsegment and subtriangle centroids. The parent centroid also
-# gets a probe when it is off this lattice, with zero quadrature weight.
-function _facet_samples(visit, s::PolylineShape{T}, f, pitch) where {T}
+# The sample cells partition each facet. Pass previously visited cells that
+# share a side, so a hidden cell or a different tag breaks a patch.
+function _facet_samples(visit, s::PolylineShape{T}, f, pitch, cells, edges) where {T}
     a, b = _surface_vertices(s, f)
     edge = b - a
     len = norm(edge)
     n = ceil(Int, len / pitch) | 1
+    first_cell = previous = 0
     for i in 1:n
-        visit(a + (T(i) - T(0.5)) / T(n) * edge, len / T(n))
+        previous = visit(a + (T(i) - T(0.5)) / T(n) * edge, len / T(n), (previous,))
+        i == 1 && (first_cell = previous)
     end
+    append!(edges, (first_cell, previous))
+    return nothing
 end
 
-function _facet_samples(visit, s::TriangleSurface{T}, f, pitch) where {T}
+const _TRIANGLE_SAMPLE_SUBDIVISIONS = 32
+
+function _facet_samples(visit, s::TriangleSurface{T}, f, pitch, cells, edges) where {T}
     a, b, c = _surface_vertices(s, f)
     u, v = b - a, c - a
-    n = max(1, ceil(Int, max(norm(u), norm(v), norm(c - b)) / pitch))
+    subdivisions = max(norm(u), norm(v), norm(c - b)) / pitch
+    n = max(1, ceil(Int, min(subdivisions, T(_TRIANGLE_SAMPLE_SUBDIVISIONS))))
     sn = T(n)
     weight = norm(cross(u, v)) / (2sn^2)
+    resize!(cells, n^2)
+    start = length(edges)
+    resize!(edges, start + 3n)
     for i in 0:(n - 1), j in 0:(n - 1 - i)
-        visit(a + (i + inv(T(3))) / sn * u + (j + inv(T(3))) / sn * v, weight)
-        i + j + 1 < n && visit(a + (i + T(2) / 3) / sn * u + (j + T(2) / 3) / sn * v, weight)
+        k = i * n + j + 1
+        left = i == 0 ? 0 : cells[k - n]
+        below = j == 0 ? 0 : cells[k - 1]
+        point = a + (i + inv(T(3))) / sn * u + (j + inv(T(3))) / sn * v
+        cell = visit(point, weight, (left, below))
+        # Cells along ab, bc, ca, in the directed order of the triangle.
+        j == 0 && (edges[start + i + 1] = cell)
+        i + j == n - 1 && (edges[start + n + j + 1] = cell)
+        i == 0 && (edges[start + 3n - j] = cell)
+        if i + j + 1 < n
+            point = a + (i + T(2) / 3) / sn * u + (j + T(2) / 3) / sn * v
+            cells[k] = visit(point, weight, (cell,))
+        end
     end
-    n % 3 == 0 && visit(a + (u + v) / 3, zero(T))
-    return nothing
+    # The parent centroid also gets a probe when off the lattice, with
+    # zero quadrature weight and no role in patch connectivity.
+    n % 3 == 0 && visit(a + (u + v) / 3, zero(T), ())
+    return subdivisions > _TRIANGLE_SAMPLE_SUBDIVISIONS ? subdivisions : nothing
 end
 
 function _box_screen_bounds(s::Cuboid{D, T}, geom, frame) where {D, T}
@@ -282,15 +324,18 @@ function _box_screen_bounds(s::Cuboid{D, T}, geom, frame) where {D, T}
     return lo, hi
 end
 
-function _box_facet_samples(visit, f, lo::Space{D, T}, hi::Space{D, T}, pitch) where {D, T}
+function _box_facet_samples(visit, f, lo::Space{D, T}, hi::Space{D, T}, pitch, cells) where {D, T}
     axis = cld(f, 2)
     lengths = hi - lo
     ns = ntuple(d -> d == axis ? 1 : ceil(Int, lengths[d] / pitch) | 1, Val(D))
     weight = prod(ntuple(d -> d == axis ? one(T) : lengths[d] / T(ns[d]), Val(D)))
-    for i in CartesianIndices(ns)
+    resize!(cells, prod(ns))
+    strides = ntuple(d -> prod(ns[1:(d - 1)]), Val(D))
+    for (cell, i) in enumerate(CartesianIndices(ns))
         x = Space{D, T}(ntuple(d -> d == axis ? (isodd(f) ? lo[d] : hi[d]) :
                                    lo[d] + (T(i[d]) - T(0.5)) / T(ns[d]) * lengths[d], Val(D)))
-        visit(x, weight)
+        prior = ntuple(d -> i[d] == 1 ? 0 : cells[cell - strides[d]], Val(D))
+        cells[cell] = visit(x, weight, prior)
     end
 end
 
@@ -335,6 +380,7 @@ struct _ScreenLimits{T}
     patch::T
     curvature_radius::T
     sag::T
+    maxprobe::T
 end
 
 # Keep representative locations for the worst measurements and retain their
@@ -366,11 +412,16 @@ end
 
 function _record_widths!(groups, geom, shape, leaves, x, n, leaf, tag, final_tag, f, limits, tol, stack)
     # n points out of the fluid. Along +n the intervening material is solid.
+    unresolved = nothing
     for solid in (false, true)
         hit = _opposing_surface(geom, shape, leaves, x, n, solid, leaf, f, limits, tol, stack)
         hit === nothing && continue
+        if hit isa eltype(x)
+            unresolved = unresolved === nothing ? hit : max(unresolved, hit)
+            continue
+        end
         loc = _GeometryLocation(x, f, hit.leaf, hit.facet, hit.leaf_tag, hit.final_tag)
-        direct = hit.distance <= limits.radius + tol
+        direct = hit.distance <= limits.radius + hit.tol
         if solid
             _record_geometry!(groups, :info, :thin_solid, leaf.id, tag, final_tag, hit.distance, limits.width, :length, loc)
             direct && _record_geometry!(groups, :warning, :thin_solid_direct, leaf.id, tag, final_tag,
@@ -380,13 +431,14 @@ function _record_widths!(groups, geom, shape, leaves, x, n, leaf, tag, final_tag
                               hit.distance, direct ? limits.radius : limits.width, :length, loc)
         end
     end
+    return unresolved
 end
 
 function _record_facet_metrics!(groups, s::_SurfaceMesh, leaf, tag, f, exposed, limits)
     len, κ, sag, aspect = _curvature_metrics(s, f)
     T = typeof(len)
     radius = iszero(κ) ? T(Inf) : inv(κ)
-    for (final_tag, (_, loc)) in exposed
+    for (final_tag, loc) in exposed
         _record_geometry!(groups, :info, :longest_edge, leaf, tag, final_tag,
                           len / limits.h, nothing, :edge_over_h, loc; high = true)
         if radius < limits.curvature_radius && !_distance_tie(radius, limits.curvature_radius, limits.h)
@@ -404,37 +456,117 @@ function _record_facet_metrics!(groups, s::_SurfaceMesh, leaf, tag, f, exposed, 
 end
 _record_facet_metrics!(groups, ::Cuboid, leaf, tag, f, exposed, limits) = nothing
 
-function _record_small_patches!(groups, s, leaf, parts, limit::T, units) where {T}
-    visited = Set{Tuple{Int, Int}}()
-    for f in eachindex(parts)
-        for (final_tag, (_, loc)) in parts[f]
-            (f, final_tag) in visited && continue
-            tag = _geometry_tag(s, f)
-            area = zero(T)
-            queue = [f]
-            push!(visited, (f, final_tag))
-            while !isempty(queue)
-                current = pop!(queue)
-                area += parts[current][final_tag][1]
-                for neighbor in _geometry_neighbors(s, current)
-                    key = (Int(neighbor), final_tag)
-                    if _geometry_tag(s, neighbor) == tag && haskey(parts[neighbor], final_tag) && key ∉ visited
-                        push!(visited, key)
-                        push!(queue, neighbor)
-                    end
-                end
+mutable struct _GeometryPatch{D, T}
+    parent::Int
+    size::Int
+    final_tag::Int
+    area::T
+    correction::T
+    loc::_GeometryLocation{D, T}
+end
+
+function _patch_root!(patches, i)
+    while patches[i].parent != i
+        patches[i].parent = patches[patches[i].parent].parent
+        i = patches[i].parent
+    end
+    return i
+end
+
+# Neumaier summation also preserves a small subpatch joined to a larger one.
+function _add_patch_area!(patch, area)
+    total = patch.area + area
+    patch.correction += abs(patch.area) >= abs(area) ? (patch.area - total) + area : (area - total) + patch.area
+    patch.area = total
+    return nothing
+end
+
+function _join_patches!(patches, a, b)
+    (a == 0 || b == 0 || patches[a].final_tag != patches[b].final_tag) && return
+    a, b = _patch_root!(patches, a), _patch_root!(patches, b)
+    a == b && return
+    if patches[a].size < patches[b].size
+        a, b = b, a
+    end
+    patches[b].parent = a
+    patches[a].size += patches[b].size
+    _add_patch_area!(patches[a], patches[b].area)
+    _add_patch_area!(patches[a], patches[b].correction)
+    return nothing
+end
+
+# Check the shared boundary itself for composed or periodic domains. The
+# bisector probes both incident facets even at a crease.
+function _shared_patch(geom, shape, leaf, s, f, other, point, final_tag, limits)
+    shape === s && !any(geom.is_periodic) && return true
+    x = body_to_world(leaf.frame, point)
+    all(d -> !geom.is_periodic[d] || geom.mins[d] <= x[d] <= geom.maxs[d], eachindex(x)) || return false
+    n = _geometry_normal(s, f) + _geometry_normal(s, other)
+    len = norm(n)
+    len > 8eps(eltype(x)) || return false
+    local_normal = n / len
+    normal = leaf.frame.R * local_normal
+    δ = 4 * _geometry_plane_tol(leaf.frame, x, point, local_normal, min(limits.pitch, limits.radius))
+    side = _exposure(shape, x, normal, δ, limits.maxprobe)
+    return side !== nothing && side != 0 && boundary_tag(shape, x + (side * δ) * normal) == final_tag
+end
+
+function _join_mesh_edges!(patches, edges, offsets, geom, shape, leaf, s::PolylineShape, f, limits)
+    for (edge, other) in enumerate(_geometry_neighbors(s, f))
+        other < f && _geometry_tag(s, other) == _geometry_tag(s, f) || continue
+        a = edges[offsets[f] + edge]
+        b = edges[offsets[other] + 3 - edge]
+        a != 0 && b != 0 && patches[a].final_tag == patches[b].final_tag || continue
+        point = _surface_vertices(s, f)[edge]
+        _shared_patch(geom, shape, leaf, s, f, other, point, patches[a].final_tag, limits) &&
+            _join_patches!(patches, a, b)
+    end
+end
+
+function _join_mesh_edges!(patches, edges, offsets, geom, shape, leaf, s::TriangleSurface{T}, f, limits) where {T}
+    n = (length(edges) - offsets[f]) ÷ 3
+    for (edge, other) in enumerate(_geometry_neighbors(s, f))
+        other < f && _geometry_tag(s, other) == _geometry_tag(s, f) || continue
+        other_edge = findfirst(==(f), _geometry_neighbors(s, other))
+        m = (offsets[other + 1] - offsets[other]) ÷ 3
+        first_current = offsets[f] + (edge - 1) * n
+        first_other = offsets[other] + (other_edge - 1) * m
+        u, v = _surface_vertices(s, f)[edge], _surface_vertices(s, f)[mod1(edge + 1, 3)]
+        i = j = 1
+        while i <= n && j <= m
+            # Adjacent facets traverse the shared edge in opposite directions.
+            a, b = edges[first_current + i], edges[first_other + m + 1 - j]
+            left, right = max((i - 1) * m, (j - 1) * n), min(i * m, j * n)
+            if a != 0 && b != 0 && patches[a].final_tag == patches[b].final_tag
+                point = u + (T(left + right) / T(2n * m)) * (v - u)
+                _shared_patch(geom, shape, leaf, s, f, other, point, patches[a].final_tag, limits) &&
+                    _join_patches!(patches, a, b)
             end
-            area < limit && !_distance_tie(area, limit, limit) &&
-                _record_geometry!(groups, :info, :small_patch, leaf, tag, final_tag, area, limit, units, loc)
+            i, j = i + (i * m <= j * n), j + (j * n <= i * m)
         end
+    end
+end
+
+function _record_small_patches!(groups, s, leaf, patches, limit::T, units) where {T}
+    for (i, patch) in enumerate(patches)
+        patch.parent == i || continue
+        area = patch.area + patch.correction
+        area < limit && !_distance_tie(area, limit, limit) || continue
+        _record_geometry!(groups, :info, :small_patch, leaf, _geometry_tag(s, patch.loc.facet),
+                          patch.final_tag, area, limit, units, patch.loc)
     end
 end
 
 function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, limits::_ScreenLimits{T}, stack) where {T}
     D = length(geom.mins)
     nfacets = s isa Cuboid ? 2D : length(_surface_elements(s))
-    parts = [Dict{Int, Tuple{T, _GeometryLocation{D, T}}}() for _ in 1:nfacets]
-    samples, exposed_samples, facets = 0, 0, 0
+    patches = _GeometryPatch{D, T}[]
+    cells, edges, offsets = Int[], Int[], Int[]
+    exposed = Dict{Int, _GeometryLocation{D, T}}()
+    samples, exposed_samples = Ref(0), Ref(0)
+    unresolved, unresolved_width = Ref(false), Ref(false)
+    facets, exposed_facets = 0, 0
+    sampling_limited = false
     bounds = s isa Cuboid ? _box_screen_bounds(s, geom, leaf.frame) : nothing
     for f in 1:nfacets
         if s isa Cuboid
@@ -443,37 +575,65 @@ function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, l
         end
         facets += 1
         tag = _geometry_tag(s, f)
-        normal = leaf.frame.R * _geometry_normal(s, f)
-        exposed = parts[f]
-        function visit(local_point, measure)
+        local_normal = _geometry_normal(s, f)
+        normal = leaf.frame.R * local_normal
+        empty!(exposed)
+        function visit(local_point, measure, prior)
             x = body_to_world(leaf.frame, local_point)
             # Ignore open-wall samples outside the original periodic window.
-            all(d -> !geom.is_periodic[d] || geom.mins[d] <= x[d] <= geom.maxs[d], 1:D) || return
-            samples += 1
-            tol = 8eps(T) * max(maximum(abs, x), maximum(abs, local_point), limits.width, limits.h)
+            all(d -> !geom.is_periodic[d] || geom.mins[d] <= x[d] <= geom.maxs[d], 1:D) || return 0
+            samples[] += 1
+            tol = _geometry_plane_tol(leaf.frame, x, local_point, local_normal, min(limits.pitch, limits.radius))
             δ = 4tol
-            side = _exposure(shape, x, normal, δ)
-            side == 0 && return
-            exposed_samples += 1
+            side = _exposure(shape, x, normal, δ, limits.maxprobe)
+            loc = _GeometryLocation(x, f)
+            if side === nothing
+                unresolved[] = true
+                _record_geometry!(groups, :info, :unresolved_probe, leaf.id, tag, 0, δ, limits.maxprobe, :length, loc; high = true)
+                return 0
+            end
+            side == 0 && return 0
+            exposed_samples[] += 1
             n = side * normal
             final_tag = _checked_tag(boundary_tag(shape, x + δ * n), x)
-            area, loc = get(exposed, final_tag, (zero(T), _GeometryLocation(x, f)))
-            exposed[final_tag] = (area + measure, loc)
-            isempty(ray_leaves) || _record_widths!(groups, geom, shape, ray_leaves, x, n, leaf, tag, final_tag, f,
-                                                    limits, tol, stack)
-            return nothing
+            get!(exposed, final_tag, loc)
+            if !isempty(ray_leaves)
+                missed_probe = _record_widths!(groups, geom, shape, ray_leaves, x, n, leaf, tag, final_tag, f, limits, tol, stack)
+                if missed_probe !== nothing
+                    unresolved_width[] = true
+                    _record_geometry!(groups, :info, :unresolved_probe, leaf.id, tag, final_tag,
+                                      missed_probe, limits.maxprobe, :length, loc; high = true)
+                end
+            end
+            iszero(measure) && return 0
+            cell = length(patches) + 1
+            push!(patches, _GeometryPatch(cell, 1, final_tag, measure, zero(T), loc))
+            for neighbor in prior
+                _join_patches!(patches, cell, neighbor)
+            end
+            return cell
         end
         if s isa Cuboid
-            _box_facet_samples(visit, f, bounds..., limits.pitch)
+            _box_facet_samples(visit, f, bounds..., limits.pitch, cells)
         else
-            _facet_samples(visit, s, f, limits.pitch)
+            push!(offsets, length(edges))
+            subdivisions = _facet_samples(visit, s, f, limits.pitch, cells, edges)
+            if subdivisions !== nothing
+                sampling_limited = true
+                a, b, c = _surface_vertices(s, f)
+                loc = _GeometryLocation(body_to_world(leaf.frame, a + ((b - a) + (c - a)) / 3), f)
+                _record_geometry!(groups, :info, :sampling_limit, leaf.id, tag, 0, subdivisions,
+                                  T(_TRIANGLE_SAMPLE_SUBDIVISIONS), :subdivisions, loc; high = true)
+            end
+            _join_mesh_edges!(patches, edges, offsets, geom, shape, leaf, s, f, limits)
         end
+        exposed_facets += !isempty(exposed)
         union!(exposed_tags, keys(exposed))
         _record_facet_metrics!(groups, s, leaf.id, tag, f, exposed, limits)
     end
     units = D == 1 ? :count : D == 2 ? :length : :area
-    _record_small_patches!(groups, s, leaf.id, parts, limits.patch, units)
-    return facets, count(!isempty, parts), samples, exposed_samples
+    _record_small_patches!(groups, s, leaf.id, patches, limits.patch, units)
+    return (facets, exposed_facets, samples[], exposed_samples[]), unresolved[], unresolved_width[], sampling_limited
 end
 
 function _positive_geometry_input(::Type{T}, x, name) where {T}
@@ -488,11 +648,12 @@ end
 
 Screen the exposed geometry at time zero with scalar or per-axis tuple spacing
 `dx` and support radius `R`. Both must be positive and finite. This host-only
-query samples mesh and box facets at the finest spacing and compares measured
+query targets the finest spacing when sampling mesh and box facets and compares measured
 widths, patch measures, curvature and tessellation to the coarsest spacing
 or support radius. It returns a report silently and leaves the domain untouched.
 
 Other leaf types are listed as unscreened and disable width measurements.
+Coverage identifies unresolved probes and triangle sampling limits.
 Rays stop at periodic seams. Surface findings identify candidate hazards.
 Grid checks for carried tags, crossing links and boundary fit rank are pending.
 """
@@ -505,7 +666,8 @@ function check_geometry(geom::GeometricDomain{GEO, D, T}, dx, R; options::Geomet
     scaled(v, x, name) = _positive_geometry_input(T, T(v) * x, name)
     limits = _ScreenLimits(minimum(spacing), h, radius, scaled(options.width_ratio, radius, "ray limit"),
                            T(options.opposing_cosine), scaled(options.patch_ratio, h^(D - 1), "patch limit"),
-                           scaled(options.radius_ratio, h, "curvature radius limit"), scaled(options.sag_ratio, h, "sag limit"))
+                           scaled(options.radius_ratio, h, "curvature radius limit"), scaled(options.sag_ratio, h, "sag limit"),
+                           min(minimum(spacing), radius) / 8)
 
     shape = geom.shape === nothing ? nothing : at_time(geom.shape, zero(T))
     frame = RigidMotion(Val(D), T)
@@ -527,20 +689,39 @@ function check_geometry(geom::GeometricDomain{GEO, D, T}, dx, R; options::Geomet
     end
 
     totals = (0, 0, 0, 0)
+    unresolved, unresolved_width, sampling_limited = false, false, false
     stack = Int[]
     exposed_tags = Set{Int}()
     for leaf in supported
-        counts = _sample_leaf!(groups, exposed_tags, geom, shape, leaf, leaf.shape, ray_leaves, limits, stack)
+        counts, leaf_unresolved, width_unresolved, leaf_limited =
+            _sample_leaf!(groups, exposed_tags, geom, shape, leaf, leaf.shape, ray_leaves, limits, stack)
         totals = totals .+ counts
+        unresolved |= leaf_unresolved
+        unresolved_width |= width_unresolved
+        sampling_limited |= leaf_limited
     end
     for ((severity, code, leaf, tag, final_tag), g) in groups
-        detail = code === :float32_conditioning ? "Float32 constructor limit for triangle conditioning" : ""
+        detail = if code === :float32_conditioning
+            "Float32 constructor limit for triangle conditioning"
+        elseif code === :sampling_limit
+            "triangle sample pitch exceeds the requested spacing"
+        elseif code === :unresolved_probe
+            "local material probe could not be resolved"
+        else
+            ""
+        end
         push!(findings, _GeometryFinding{D, T}(severity, code, leaf, tag, final_tag, g.count, first(g.examples)[1],
                                               g.limit, g.units, last.(g.examples), detail))
     end
     sort!(findings; by = _finding_key)
-    width_status = !complete ? :not_screened : any(geom.is_periodic) ? :within_periodic_window : :screened
-    coverage = _GeometryCoverage(complete ? :screened : :not_screened, width_status, :pending,
+    surface_status = !complete ? :not_screened : unresolved ? :unresolved : sampling_limited ? :sampling_limited : :screened
+    width_status = surface_status
+    if complete && unresolved_width
+        width_status = :unresolved
+    elseif width_status === :screened && any(geom.is_periodic)
+        width_status = :within_periodic_window
+    end
+    coverage = _GeometryCoverage(surface_status, width_status, :pending,
                                  length(leaves), length(supported), totals..., sort!(collect(exposed_tags)))
     return GeometryReport(spacing, radius, coverage, findings)
 end

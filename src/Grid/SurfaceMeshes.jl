@@ -1246,11 +1246,12 @@ function _on_ray_facet(m::TriangleSurface, f, origin, direction, distance, tol)
     return true
 end
 
-# Direction is unit length. Ignore the origin, tangencies and the optional
-# originating facet. Equal hits use input facet order. The sign is negative
-# for a ray entering the oriented mesh, positive for a ray leaving it.
+# Direction is unit length. Skip the optional facet and intersections
+# indistinguishable from the origin or parallel to the facet plane.
+# Equal hits use input facet order. The sign is sign(dot(normal, direction))
+# for the selected facet, including at a grazing edge or vertex.
 function _first_surface_hit(m::_SurfaceMesh, origin::Space{D, T}, direction::Space{D, T}, limit::T;
-                            after = zero(T), skip = 0, tol = 8eps(T) * max(maximum(abs, origin), limit),
+                            after = zero(T), skip = 0, tol = 8eps(T) * max(dot(abs.(origin), abs.(direction)), limit),
                             stack = Int[]) where {D, T}
     tree = m.bvh
     empty!(stack)
@@ -1279,8 +1280,10 @@ function _first_surface_hit(m::_SurfaceMesh, origin::Space{D, T}, direction::Spa
             normal_dot = dot(n, direction)
             abs(normal_dot) > 8eps(T) || continue
             a = m.vertices[first(_surface_elements(m)[f])]
-            distance = dot(n, a - origin) / normal_dot
-            after < distance <= best || continue
+            offset = a - origin
+            distance = dot(n, offset) / normal_dot
+            origin_error = 8eps(T) * dot(abs.(n), abs.(offset)) / abs(normal_dot)
+            max(after, origin_error) < distance <= best || continue
             distance == best && 0 < facet < f && continue
             _on_ray_facet(m, f, origin, direction, distance, tol) || continue
             best, facet, normal_sign = distance, f, normal_dot < 0 ? -1 : 1
