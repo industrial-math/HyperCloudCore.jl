@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## 0.12.2 (2026-12-20)
+
 ### Added
 
 - Streamed MUSCL can project its linear divergence weights on a fixed cloud with
