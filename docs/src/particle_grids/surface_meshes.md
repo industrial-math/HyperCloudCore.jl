@@ -1,7 +1,7 @@
 # Surface Meshes
 
 A region bounded by a tagged surface mesh, typically exported from CAD (a converter writes the triangles, one tag per
-CAD face, and optionally the CAD normals and curvatures at the vertices), is a shape like any other: a
+CAD face, and optionally the CAD normals and curvatures at the vertices or the curvatures at the element corners), is a shape like any other: a
 [`TriangleSurface`](@ref) in 3-D, a [`PolylineShape`](@ref) in 2-D. Both are built from plain arrays; reading files is
 left to the physics package. They are leaves of the CSG tree, so they combine with the analytic shapes, move and
 become free bodies as those do:
@@ -27,7 +27,7 @@ with counts and up to five locations each.
 | closed and consistently oriented | two triangles per edge, one in each direction, and one connected link per used vertex | each used vertex ends one segment and starts one |
 | component orientation | triangles face out of solids and into cavities, alternating with nesting depth | outer loops run counter-clockwise, cavity loops clockwise, alternating with nesting depth |
 | valid elements | distinct triangles with distinct vertices and adequate area | distinct segments of nonzero length |
-| valid coordinates, tags and CAD data | finite vertices, positive integer tags, finite nonzero CAD normals and finite symmetric curvature matrices | same, with scalar curvatures |
+| valid coordinates, tags and CAD data | finite vertices, positive integer tags, finite nonzero CAD normals and finite symmetric curvature matrices (one per vertex or one per triangle corner, not both) | same, with scalar curvatures (per vertex or per segment end) |
 
 A triangle's edge cross product must have norm greater than `sqrt(32eps(T))` times the squared length of its longest
 edge. This limits the longest edge to less than 512 times its corresponding altitude in Float32, including
@@ -87,6 +87,18 @@ because neighbours can otherwise cross the wall.
   length at smooth ends and borrows the other end's curvature at a feature vertex without usable CAD data,
   with zero when neither end has a sample. The test spheres and tori had median mean-curvature errors of
   1–3 %. With `smooth_normals = false` the curvature stays in the facet or segment tangent basis.
+- **Curvature per element corner** (`corner_curvatures`, instead of `curvatures`): one value per triangle corner (a
+  symmetric matrix, corner `c` of triangle `f` at `3(f - 1) + c`) or per segment end (a number, `2s - 1` the start and
+  `2s` the end of segment `s`), each evaluated on the element's own CAD face. The element interpolates its own corners
+  everywhere (the crease angle, the CAD normals and `smooth_normals` don't change that), so a vertex on a tangent seam
+  carries one value per side. One value per vertex can't: where a flat face meets a fillet, it puts curvature on the
+  flat face or removes it from the fillet. On CAD meshes of a cylinder with filleted rims and of a bracket with fillets
+  (gmsh and OCC tessellations, 1–4 mm elements) the 95th percentile of the relative curvature error on curved faces
+  went from 2.5–194 % with the vertex values to 0.5–4 %, and the false curvature on the flat faces next to the fillets
+  (95th percentile up to 0.16 /mm, the fillets have 0.33 /mm) is gone where the closest triangle lies on the flat face. The CAD normals stay per vertex: they are continuous
+  across a tangent seam. At a crease the vertex has one normal per fan (the triangles between two sharp edges; in 2-D
+  each segment): a fan keeps the supplied vertex normal if it lies within the crease angle of every facet normal in
+  that fan, and otherwise uses the angle-weighted average of its facet normals (in 2-D the segment's own normal).
   At a convex corner, a separated ghost uses the selected face when its reflection along that normal
   has positive distance beyond round-off.
 - **Volume, centroid, inertia** are those of the polyhedron (polygon), used by [`shape_volume`](@ref), the domain
