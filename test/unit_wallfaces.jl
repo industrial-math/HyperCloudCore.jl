@@ -553,27 +553,31 @@ end
 
     @testset "Oppositely sorted slots share one density" begin
         wall = MirrorBC(EmitWall(true))
-        bc = Dict{Int, AbstractBoundaryCondition}(3 => wall, 4 => wall)
+        bc = Dict{Int, AbstractBoundaryCondition}(tag => wall for tag in 1:4)
         for T in (Float32, Float64)
             eq = DiscreteTransport(Val(4), [(0, -2), (0, -1), (0, 1), (0, 2)]; T)
-            geom = get_rectangular_domain(T, (0, 0), (1, 1); bc_map = bc, is_periodic = (true, false))
+            geom = get_rectangular_domain(T, (0, 0), (1, 1); bc_map = bc)
             dx = T(1 / 8)
             pg = ParticleGrid(geom, (dx, dx), ExponentialWeightFunction(one(T), T(2.5) * dx), 4)
             w = wall_faces(AlignedRusanovFlux(), eq, pg; shared_wall_tags = (4,))
             sc = MUSCL(T, 2, 4, 1, NoLimiter(), w)
-            p = argmax(p -> last(pg.core.positions[p]), interior_indices(pg))
+            p = argmin(p -> sum(abs2, pg.core.positions[p] .- (0, 1)), interior_indices(pg))
             nb = filter(k -> HCC._closing_tag(w, pg, pg.neighbor.indices[k]) == 4, pg.neighbor.ranges[p])[1:2]
+            other = first(k for k in pg.neighbor.ranges[p] if HCC._closing_tag(w, pg, pg.neighbor.indices[k]) == 1)
+            scan = [nb[1], other, nb[2]]
             HCC.ensure_capacity!(w.half, pg.meta.N)
             HCC.ensure_capacity!(sc.dweights, length(pg.neighbor.indices))
-            w.half[p] = SVector{4, T}(0, 0, 2, -1)
-            w.ehalf[4] = SVector{4, T}(0, 0, 1, -1)
+            # Both states carry tangential half fluxes. The signed y-only sums are 2.25 and -1.25.
+            w.half[p] = SVector{4, T}(3, -2, 2, -1)
+            w.ehalf[4] = SVector{4, T}(5, -4, 1, -1)
             sc.dweights[nb[1]] = SVector{2, T}(1, 1)
             sc.dweights[nb[2]] = SVector{2, T}(1, -0.25)
+            sc.dweights[other] = SVector{2, T}(0, 4)   # The other face would change the ratio if included.
             how, group = HCC.CachedWeights(), HCC._wall_group(w)
             for k in nb
                 c = sc.dweights[k]
                 dir = HCC._dissipation_direction(w.inner, c, HCC.get_distances(pg)[k], true)
-                _, density, open, _, group = HCC._wall_slot_closure(how, w, sc, pg, p, 4, nb, c, dir, group, true)
+                _, density, open, _, group = HCC._wall_slot_closure(how, w, sc, pg, p, 4, scan, c, dir, group, true)
                 @test only(density) == T(1.8)
                 @test iszero(open)
             end
@@ -652,6 +656,24 @@ end
             I = interior_indices(pg)
             rhs!(true)
             initial = K[I]
+            if !matching && order == 2
+                @testset "Unclipped emission returns the booked mass" begin
+                    w = sc.flux
+                    layer = filter(p -> w.role[p] == 0x02, I)
+                    factors = [only(w.mu[p]) for p in layer]
+                    @test all(μ -> -1 < μ < w.cap, factors)
+                    @test any(μ -> abs(μ) > 1e-6, factors)
+                    booked = sum(only(w.resid[p]) for p in I if w.role[p] != 0x00)
+                    z = zero(eltype(pg.rhos))
+                    increment = fill(z, pg.meta.N)
+                    for p in layer
+                        HCC._wall_emit_body!(p, eq, increment, w, sc, pg, Val(:all), z)
+                    end
+                    emitted = sum(pg.core.volumes[p] * only(wall_mass(eq, increment[p])) for p in layer)
+                    @test abs(booked) > 1e-8
+                    @test emitted ≈ booked atol=1e-14 rtol=0
+                end
+            end
             if !matching
                 p = argmin(p -> sum(abs2, pg.core.positions[p] .- (0.5, 0.875)), I)
                 nb = pg.neighbor.ranges[p]
@@ -707,5 +729,26 @@ end
         expected = 2box.core.volumes[p] * wall_mass(eq, tangent)
         @test abs(only(expected)) > 1e-8
         @test r ≈ expected                   # all groups accepted, so only tangential flux enters the residual
+
+        @testset "An unselected tag keeps its pairwise closure" begin
+            pairwise = wall_faces(f, eq, box)
+            top_only = wall_faces(f, eq, box; shared_wall_tags = (4,))
+            pairwise_scheme, top_scheme = scheme(pairwise), scheme(top_only)
+            channel_rhs!(box, eq, pairwise_scheme, true)
+            channel_rhs!(box, eq, top_scheme, true)
+            a_left, r_left, out_left = HCC._wall_pair_slots(how, pairwise, pairwise_scheme, eq, box.rhos, p, left, box, z)
+            a_top, r_top, out_top = HCC._wall_pair_slots(how, w, sc, eq, box.rhos, p, top, box, z)
+            a, r, out = HCC._wall_pair_slots(how, top_only, top_scheme, eq, box.rhos, p, interleaved, box, z)
+            @test a ≈ a_left + a_top atol=1e-14 rtol=0
+            @test r ≈ r_left + r_top atol=1e-14 rtol=0
+            @test out ≈ out_left + out_top atol=1e-14 rtol=0
+
+            # Fix the common particle factor to isolate the emission rule for each face.
+            pairwise.mu[p] = top_only.mu[p] = w.mu[p] = SVector(0.25)
+            emit_left = HCC._wall_emit_slots(how, pairwise, pairwise_scheme, eq, p, left, box, first(z))
+            emit_top = HCC._wall_emit_slots(how, w, sc, eq, p, top, box, first(z))
+            emit = HCC._wall_emit_slots(how, top_only, top_scheme, eq, p, interleaved, box, first(z))
+            @test emit ≈ emit_left + emit_top atol=1e-14 rtol=0
+        end
     end
 end
