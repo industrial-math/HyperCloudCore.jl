@@ -254,7 +254,18 @@ factors still apply. In the 40² aligned disc the MUSCL2 run retained 132 flags 
 was $4.4\cdot10^{-16}$ with either weight set. Across seven closed-vessel cases, with and without MOOD, the
 projected runs stayed within $2.3\cdot10^{-15}$ in Float64 and $5.9\cdot10^{-9}$ in Float32.
 On a jittered 32² BGK cavity with the pairwise wall rule, the relative drift over 100 MOODk steps went from
-$+2.29\cdot10^{-6}$ to $-1.39\cdot10^{-13}$. The projection also works with a shared wall density.
+$+2.29\cdot10^{-6}$ to $-1.39\cdot10^{-13}$.
+
+In a 16×64 Couette channel with 20 % jitter at $t=60$, the projection reduced the relative mass drift while
+preserving the gas speed in the layer closest to the lid. Both setups used streamed MUSCL2 and stationary wall geometry.
+
+| Wall density | Relative mass drift, off → on | Near-lid speed divided by lid speed, off → on |
+|:--|:--|:--|
+| Pairwise | `-2.59e-2 → -1.56e-11` | `0.70421 → 0.70442` |
+| Shared | `-3.62e-2 → -1.79e-11` | `0.98347 → 0.98382` |
+
+For four warm repetitions on one CPU thread, median projected geometry setup took 1.2, 2.8, 12.2 and 36.9 ms
+on jittered 24², 32², 48² and 64² cavity clouds, respectively.
 
 The closure of a moving wall's pair in the frame of the wall replaced, in 0.9, a closure in the physics package with the
 velocities split at 0 and the flux of the wall's motion subtracted. The two differ only for velocity nodes between 0 and
