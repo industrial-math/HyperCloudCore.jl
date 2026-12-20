@@ -7,6 +7,12 @@ break.
 
 ## Unreleased
 
+- Opt in to shared wall emission density on selected fixed box faces with `shared_wall_tags`. The shared closure requires MUSCL.
+  In an 8 × 32 jittered Couette channel, the near-lid gas speed rose from 0.703 to 0.980 times the lid speed and
+  the fitted slope from 0.707 to 1.046. Relative MLS mass change at `t = 60` went from −2.004 % to −2.905 %
+  despite a balanced wall budget. The conservative plain weights option removes the plain-pair defect behind
+  the drift for supported cached fits (see the option's documentation). Sharing can activate the existing emission
+  clamp (8 of 22 evaluations in a two-species test, with a peak absolute mass-rate gap of 0.01754).
 - New keyword `corner_curvatures` for `TriangleSurface` (a symmetric matrix per triangle corner) and `PolylineShape`
   (a number per segment end): CAD curvature on each element's own face, so flat faces next to fillets no longer get
   false curvature (on CAD test parts the 95th percentile of the curvature error fell from up to 194 % to below 4 %).

@@ -12,6 +12,14 @@ changelog.
 
 ### Added
 
+- Experimental `wall_faces(...; shared_wall_tags = (...,))` shares a normal emission density per particle, face and species on selected fixed Cuboid faces. A shared selection requires MUSCL. When a group falls back to pairwise closure, a non-finite or zero density leaves that pair open.
+  In an 8 × 32 Couette channel with 20 % jitter (seed 42), sharing tags `(3, 4)` raised the near-lid gas speed
+  from 0.703 to 0.980 times the lid speed and the fitted slope from 0.707 to 1.046 (ghost-wall references 0.970
+  and 1.013). At `t = 60`, the relative MLS mass change went from −2.004 % to −2.905 % with sharing alone.
+  The wall budget balanced, while plain interior pair defects caused the drift. The conservative plain weights
+  option removes that defect for supported cached fits (see the option's documentation). Sharing can activate
+  the existing emission clamp. In a jittered two-species box with tags `(1, 4)`, 8 of 22 evaluations clipped
+  and the peak absolute gap between the booked and emitted mass rates was 0.01754.
 - `TriangleSurface` and `PolylineShape` take the CAD curvature per element corner: `corner_curvatures`, one symmetric
   `3 × 3` matrix per triangle corner (corner `c` of triangle `f` at `3(f - 1) + c`, or a `3 × nt` matrix of matrices)
   or one number per segment end (`2s - 1` the start, `2s` the end of segment `s`, or a `2 × ns` matrix), each
