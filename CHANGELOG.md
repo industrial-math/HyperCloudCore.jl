@@ -10,6 +10,13 @@ changelog.
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: the Wall Faces page documents a known limit and two optional fixes. A moving diffusive conservative wall
+  on a jittered cloud with the pairwise closure drives the adjacent gas to about 0.70 of the wall speed.
+  `shared_wall_tags` fixes the speed, and `conservative_plain_weights` brings the mass drift to round-off. The page
+  gives their measured costs and when to enable them. Defaults are unchanged: both options are off.
+
 ## 0.12.2 (2026-12-20)
 
 ### Added

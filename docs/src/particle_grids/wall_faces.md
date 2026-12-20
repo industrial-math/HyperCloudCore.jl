@@ -91,6 +91,43 @@ cached fits (see the option's documentation). MOOD order drops can change the de
 pairs and where the plain interior meets the outer ring. Local return can perturb a matching state
 on jittered clouds. At a corner each diagonal slot uses the single face tag stored on its ghost.
 
+## Known limit: moving diffusive walls on jittered clouds
+
+Both options below are off by default, and the defaults are unchanged. A conservative diffuse wall that moves
+along its own face (a lid: a wall at rest with a tangential wall velocity) on a **jittered** cloud with the
+default pairwise closure drives the adjacent gas to only about 0.70 of the wall speed. On lattices, and with
+ghost-state walls, the gas next to the wall reaches about 0.95 to 1.0 of the wall speed. In an 8 × 32 Couette
+channel the near-wall gas speed was 0.703 of the wall speed (fitted slope 0.707).
+
+## Optional fixes
+
+**Option 1: `shared_wall_tags`** (fixed box faces, MUSCL; see [Experimental shared wall density](@ref)) fixes the
+wall speed: 0.980 of the wall speed in the same Couette channel (fitted slope 0.707 → 1.046). Alone it makes the
+mass drift on jittered clouds worse: a relative drift of magnitude 3.6e-2 in a 16 × 64 Couette channel, and from
+−2.4e-2 to −6.1e-2 in a 128² lid-driven cavity at Re 400 on a V100. On a device the dynamic wall-pair kernel goes
+from 254 to 255 registers and from 136 B to 216 B of stack (NVPTX probe; not yet profiled on a GPU). The step
+time grows by about 3 to 5 %.
+
+**Option 2: `conservative_plain_weights`** (static clouds, streamed MUSCL with a linear divergence fit, the MUSCL2
+family; see [Conservative plain-pair weights](@ref)) brings the mass drift to round-off. Higher-degree fits
+(MUSCL3 and up), moving grids and moving wall geometry, and particle adaptivity are refused, and the option needs
+`streamed = true`. In the 128² cavity at Re 400 on a V100 the drift went from −6.05e-2 to −9e-10 together with
+option 1. With option 2 alone the drift is at round-off and the lid speed is unchanged. Warm setup took 1.2, 2.8,
+12.2 and 36.9 ms at 24², 32², 48² and 64² in 2-D. A 32³ cloud in 3-D took 130 s and 2.75 GB (CG), so setup in 3-D
+beyond 16³ is slow. Peak device memory was unchanged in the 2-D V100 runs (442 MiB at 128²); it was not measured
+in 3-D. The step time grows by about 2 to 5 %.
+
+**Both together** (V100, cavity at Re 100, 128²): the mass drift went from −3.0e-2 to −2.2e-10, the gas next to
+the lid moves at 0.98 to 1.0 of the lid speed, and the centreline error against Ghia et al. went from 0.245 to
+0.092 U (Re 400, 128²: from 0.352 to 0.273 U). The options do **not** remove the remaining error against Ghia
+et al.: that error is numerical viscosity (under investigation), not the walls.
+
+**Guidance.** Do not enable the options by default. Enable option 1 when the speed of a moving diffusive wall
+matters, option 2 when round-off mass conservation matters in a closed domain on a static MUSCL2 cloud, and both
+for a cavity-type case. Ghost-state walls ([`MirrorBC`](@ref), [`ExtrapolationBC`](@ref); see [Boundary Conditions](@ref) for where
+each applies) are an alternative where mass conservation is not critical: at Re 100 their centreline error was 0.064 U at 128² and 0.0165 U at
+256².
+
 ## Moving walls
 
 The walls may move ([Moving Boundaries](@ref), [Free bodies](@ref)); the interior cloud stays where it is. Three things change for a wall that moves with the velocity $w$:
