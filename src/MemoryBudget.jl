@@ -58,16 +58,24 @@ particle_buffers(m::MUSCL, moving::Bool) = (m.gradients, particle_buffers(m.grad
     (m.div_weights === m.grad_weights ? () : particle_buffers(m.div_weights, moving))..., particle_buffers(m.flux, moving)...)
 slot_buffers(m::MUSCL) = (m.dweights, (_moment_active(m) ? (m.mweights,) : ())..., slot_buffers(m.flux)...)
 # Wall faces (the scheme's flux, `WallFaces`): the roles, the residuals and the factors per particle, the partners' face
-# vectors per slot. The factors that every stage's right-hand side holds are made by `_prepare_budget!` of the stepper;
-# the residuals of a launch's blocks are the block stepper's (`_Blocked`).
-particle_buffers(w::WallFaces, ::Bool) = (w.role, w.wtag, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
-slot_buffers(w::WallFaces) = (w.rev,)
+# vectors per slot of the three wall rings. The factors that every stage's right-hand side holds are made by
+# `_prepare_budget!` of the stepper; the residuals of a launch's blocks are the block stepper's (`_Blocked`).
+particle_buffers(w::WallFaces, ::Bool) =
+    (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
+struct _WallSlots{G <: Growable}
+    g::G
+    used::Int
+end
+slot_buffers(w::WallFaces) = (_WallSlots(w.rev, w.host.rev_slots),)
+_element_bytes(b::_WallSlots) = _element_bytes(b.g)
 _wall_budget!(::Any, K_stages) = nothing
 _wall_budget!(w::WallFaces, K_stages) = foreach(i -> _wall_applied!(w, UInt(i), 0), eachindex(K_stages))
 
 # `_prepare_budget!(x, pg)`: makes the buffers of `x` that the run on `pg` will need but that are created lazily (before
 # `memory_estimate` prices and `reserve!` freezes them)
 _prepare_budget!(::Any, pg) = nothing
+_prepare_budget!(m::MUSCL, pg) = _prepare_budget!(m.flux, pg)
+_prepare_budget!(w::WallFaces, pg) = _prepare_wall_rows!(w, pg)
 _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
     (_body_scratch!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
 
@@ -171,9 +179,13 @@ _held_bytes(x) = 0                                          # (a geometry versio
 _element_bytes(b::_Blocked) = b.nb * _element_bytes(b.g)
 
 _buffer(g::Growable) = g
-_buffer(b::Union{_Blocked, _GhostShare, _GhostFitWeights}) = b.g
+_buffer(b::Union{_Blocked, _GhostShare, _GhostFitWeights, _WallSlots}) = b.g
 _capacity(::Growable, n) = n
 _capacity(b::_Blocked, n) = b.nb * n
+_budget_slot_capacity(b, slots, layout) = _capacity(b, slots)
+_budget_slot_capacity(b::_WallSlots, slots, ::Nothing) = b.used
+# With changing geometry any row can enter a wall ring. Its reverse layout is bounded by the neighbour capacity.
+_budget_slot_capacity(b::_WallSlots, slots, layout) = slots
 _capacity(b::_GhostShare, n) = max(b.nb * cld(n * b.ng, b.N), 1)
 _particle_capacity(b, n, slots, layout) = _capacity(b, n)
 _particle_capacity(b::_GhostFitWeights, n, slots, ::Nothing) = clamp(b.rows, 0, n) * b.stride
@@ -209,10 +221,11 @@ end
 Prices registered grid, stepper and interpolator buffers for the current layout. Supplying `particles`
 or `slots` prices a reservation of those capacities. Ghost-fit scratch prices the largest launch
 that uses each array. For growable reservations, every particle may be in one such launch and
-use the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
-describe the current stencil and ghost share. The total `bytes` prices the integer ghost rows and, for a
-reservation, the full stencil allowance. It includes `fixed` bytes for such arrays as the cell list and
-per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
+use the largest stencil the reservation can hold. The wall-face reverse cache prices the slots in the
+current three wall rings, or all slots for a growable reservation. The reported `per_particle` rate
+includes the current ghost share and `per_slot` prices a slot with every registered slot array. The
+total `bytes` uses each array's capacity, including the compact wall cache and the integer ghost rows.
+It includes `fixed` bytes for such arrays as the cell list and per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
@@ -261,7 +274,7 @@ end
 function _budget_bytes(budget, n, slots, layout, exact::Bool)
     priced(g, count) = ceil(BigInt, count * _growth(g, exact)) * _element_bytes(g)
     particle_bytes = sum(b -> priced(_buffer(b), _particle_capacity(b, n, slots, layout)), budget.particles; init = 0)
-    slot_bytes = sum(b -> priced(_buffer(b), _capacity(b, slots)), budget.slots; init = 0)
+    slot_bytes = sum(b -> priced(_buffer(b), _budget_slot_capacity(b, slots, layout)), budget.slots; init = 0)
     # `fixed` already includes the extra range sentinel.
     range_bytes = priced(budget.ranges, n + 1) - _element_bytes(budget.ranges)
     return budget.fixed + particle_bytes + slot_bytes + range_bytes
@@ -332,7 +345,9 @@ and the new array at the same time). Call it on the objects of the run that live
 after construction and before the first step. `slots_per_particle` defaults to what the current
 neighbour lists occupy (the host grid's search is the "CPU pretest" of the run); raise it for a moving or
 adaptive run whose neighbourhoods grow. Reserve again before stepping after a change of boundary
-operators that requires more ghost-fit scratch. Throws an `ArgumentError` if the current particle count or
+operators that requires more ghost-fit scratch or adds wall rings. On an exact-sized static run the wall-face reverse
+cache reserves the existing wall rows. A growable run reserves space for any slot to enter the wall cache.
+Throws an `ArgumentError` if the current particle count or
 neighbour lists do not fit the limit. Returns `(; particles, slots, bytes, limit)`: the reserved
 capacities and the bytes the buffers occupy.
 
@@ -381,7 +396,7 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
         _reserve!(_buffer(b), Int(_particle_capacity(b, big(particles), big(slots), layout)))
     end
     for b in budget.slots
-        _reserve!(_buffer(b), _capacity(b, slots))
+        _reserve!(_buffer(b), _budget_slot_capacity(b, slots, layout))
     end
     for (g, n) in budget.buffers
         _reserve!(g, n)

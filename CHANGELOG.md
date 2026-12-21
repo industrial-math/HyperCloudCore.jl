@@ -10,6 +10,12 @@ changelog.
 
 ## [Unreleased]
 
+### Changed
+
+- Conservative wall faces store reverse vectors only for the layer, band and outer ring, in the same slot order and
+  precision. The live memory estimate and exact-sized static reservations price those rows. Growable reservations
+  allow every neighbour slot to enter the wall cache after a geometry change.
+
 ## 0.12.3 (2026-12-21)
 
 ### Added

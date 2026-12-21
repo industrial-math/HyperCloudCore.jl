@@ -7,6 +7,9 @@ break.
 
 ## Unreleased
 
+- Conservative wall faces use less memory by packing reverse vectors for the three wall rings.
+  The live estimate and static block reservations account for the compact cache.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
