@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+## 0.12.3 (2026-12-21)
+
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
   The report identifies unresolved probes and facets where triangle sampling reached its cap.
   Mesh-grid builds default to `geometry_check = :warn`, adding a host preflight to existing CAD
