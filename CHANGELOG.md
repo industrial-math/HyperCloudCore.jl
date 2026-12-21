@@ -10,6 +10,23 @@ changelog.
 
 ## [Unreleased]
 
+### Added
+
+- `check_geometry(geom, dx, R)` screens exposed mesh and box boundaries for thin solids, fluid gaps, small patches,
+  smooth curvature and coarse tessellation before building a cloud. The silent report includes final tags, coverage
+  and representative world coordinates. Width thresholds follow the measured rib and slot cases documented in
+  Geometry Preflight. Probe tolerances follow the facet normal, and coverage reports unresolved probes and
+  capped triangle sampling. Shorten probes that step across nearby parallel faces, and use the same
+  length tolerance for the width search and warning cutoff. Clip box sampling ranges to the domain window
+  before allocating. Patch measures follow connected exposed sample regions and use compensated sums.
+
+- `check_geometry(pg)` checks the snapped cloud for exposed tags without active ghosts, links crossing opposed walls,
+  and rank loss or degree fallback in suspect mirror fits. Direct links are counted once per pair and
+  checked from either endpoint. Unresolved probes warn and stop strict setup. Mesh-grid construction
+  defaults to `:warn` and runs this host pass on existing CAD configurations.
+  `geometry_check = :strict` stops on warnings and `:off` skips the check. The grid builder saves the report before
+  device transfer.
+
 ### Changed
 
 - Docs: the Wall Faces page documents a known limit and two optional fixes. A moving diffusive conservative wall
