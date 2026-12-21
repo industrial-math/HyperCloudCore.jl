@@ -326,7 +326,10 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     else
         loc = Growable{Bool}(AT); lhalf = Growable{Bool}(AT)
     end
-    mtab = blocks ? _mass_table(eq, facev[first(tags)], Val(M), T) : Tuple{State{M, T}, Int}[]
+    first_tag = first(tags)
+    # Use the same sample as the flux check when this tag's emission needs a local face.
+    sample = loctag[first_tag] ? q0 : nothing
+    mtab = blocks ? _mass_table(eq, facev[first_tag], Val(M), T, sample) : Tuple{State{M, T}, Int}[]
     return WallFaces{typeof(flux), shared, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, ehalf), adapt(AT, motion),
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
@@ -338,11 +341,11 @@ end
 # physics package's functions: those take the block's velocity weights and species from the equation at a run-time index,
 # and a device kernel copies its whole argument tuple to local memory for an index into it (3.6 kB per work-item of the
 # flux pass next to the walls of the He–Ar lid cavity). Checked on the emission of a wall.
-function _mass_table(eq, face, ::Val{M}, ::Type{T}) where {M, T}
+function _mass_table(eq, face, ::Val{M}, ::Type{T}, local_face) where {M, T}
     tab = map(1:num_blocks(eq)) do b
         e = BlockOf(eq, b)
         m = State{M, T}(ntuple(j -> T(wall_mass(e, State{M, T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))), Val(M)))
-        E = wall_emission(face, e, nothing)
+        E = wall_emission(face, e, local_face)
         (!all(isfinite, E) || abs(_tab_mass(m, E) - wall_mass(e, E)) <= sqrt(eps(T)) * max(sum(abs, E) * maximum(abs, m), floatmin(T))) ||
             throw(ArgumentError("wall_faces: `wall_mass` of block $b is not linear in the state (checked on the emission of a wall)"))
         (m, Int(wall_block_species(eq, b)))

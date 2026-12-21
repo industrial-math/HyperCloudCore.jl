@@ -198,7 +198,7 @@ no side effects.
 A split `BlockDevices` state runs moving boundary pieces and free bodies on every part in lockstep. It supports
 pairwise conservative wall faces with prescribed static faces. The `_wall_pack_body!` and `_wall_unpack_body!`
 kernels in `TimeStepping/BlockDevices.jl` transfer compact lists of half fluxes, band residuals and emission factors
-between device arrays and the part-ordered host exchange. The first part computes the correction once per stage.
+between device arrays and the part-ordered host exchange. The first part computes one correction per right-hand-side evaluation.
 Active MOOD diagnostics require a single stepper. When MOOD is off, the diagnostics flag creates no recorder and is accepted. Adaptivity and reordering
 are single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. See
 [Block state](@ref "A state split over devices") for the supported reductions, movers and restart behavior.

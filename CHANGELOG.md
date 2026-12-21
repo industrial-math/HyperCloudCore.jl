@@ -14,6 +14,10 @@ changelog.
 
 - Split block steppers support pairwise conservative wall faces with prescribed static faces. They exchange compact layer half fluxes and per-species band residuals in part order and share a single emission correction.
 
+### Fixed
+
+- The block mass-table check uses the local emission sample when the first conservative wall tag needs a local face.
+
 ## 0.12.3 (2026-12-21)
 
 ### Added
