@@ -253,8 +253,12 @@ receive buffers and an accumulator. The per-stepper memory estimate excludes thi
 
 For domains without moving pieces, the admissible split grid movers are static, prescribed and Lagrangian,
 including scaled Lagrangian for an equation with moments and a fluid-velocity finalizer. Every part must use
-the same mover type and parameters. Split stepping refuses conservative wall faces and active MOOD
-diagnostics, and a grid mover together with moving pieces, as on one device. The particle adaptivity and reordering events are available on the single
+the same mover type and parameters. Pairwise conservative wall faces with prescribed static faces work across parts.
+Build separate `wall_faces(...; first_block = first(blocks))` on each part. Every part contributes the layer's incident
+half fluxes and the band's per-species residuals. The sums are formed on the host in block-range order. The first
+part computes the emission correction and shares its factors with the other parts. Moving and gas-dependent faces
+and `shared_wall_tags` require one part. Split stepping excludes active MOOD diagnostics and a grid mover together
+with moving pieces. The particle adaptivity and reordering events are available on the single
 stepper only. The block pipeline refuses the whole-state MOOD criteria `MOODsmin`, `MOODsprod`, `ShockOnly`,
 `OnComponents` and `MOODNAD(; primitive = true)`, including when wrapped in `BeforeImplicit`.
 

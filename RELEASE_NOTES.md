@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Pairwise conservative wall faces with prescribed static faces work across `BlockDevices` parts.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.

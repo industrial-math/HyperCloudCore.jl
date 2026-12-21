@@ -231,6 +231,41 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         @test dev < 1e-12 && abs(cf) < 1e-12 && abs(cb) < 1e-12
     end
 
+    @testset "Conservative faces share halves and band correction across block parts" begin
+        tb = RK3_SSP_Tableau(Float64)
+        function part(blocks, mood; first_block = first(blocks), pg = grid(2, true))
+            walls = wall_faces(RusanovFlux(), eq_b, pg; first_block)
+            ts = BlockTimeStepper(eq_b, scheme(2, walls), mood, (), tb; blocks)
+            bs = BlockState(eq_b, pg; blocks)
+            set_block_states!((x, b) -> State{2, Float64}(ic(x[1], 2b - 1), ic(x[1], 2b)), bs, pg)
+            return BlockPart(pg, ts, bs)
+        end
+        core = HyperCloudCore
+        plain = MOOD(NoMOOD())
+        @test_throws "first_block = 2" BlockDevices(eq_b, [part(1:1, plain), part(2:4, plain; first_block = 1)])
+        for md in (plain, MOOD(EPD1(), MOODu1(1e-3)))
+            whole = part(1:4, md)
+            expected = BlockDevices(eq_b, [whole])
+            split = BlockDevices(eq_b, [part(1:1, md), part(2:3, md), part(4:4, md)])
+            init = content(whole.pg, whole.bs)
+            for step in 1:5
+                t = (step - 1) * dt
+                expected(t, dt)
+                split(t, dt)
+                @test maximum(u -> maximum(abs, u), host_state(split) - host_state(expected)) < 1e-12
+            end
+            p1, p2 = split.parts
+            w, w1, w2 = core._part_wall_faces(whole), core._part_wall_faces(p1), core._part_wall_faces(p2)
+            @test abs(sum(content(pt.pg, pt.bs) for pt in split.parts) / init - 1) < 1e-12
+            @test w1.host.passes == w.host.passes && w2.host.passes == 0
+            md === plain || @test w1.host.passes > 5 * size(tb.a, 1)
+            layer = findall(==(0x02), Array(w.role))
+            @test all(p -> w1.half[p] ≈ w.half[p] && w1.half[p] == w2.half[p], layer)
+            @test all(p -> isapprox(w1.mu[p], w.mu[p]; atol = 1e-13) && w1.mu[p] == w2.mu[p], layer)
+            @test any(p -> !iszero(w1.mu[p]), layer)
+        end
+    end
+
     @testset "The KernelAbstractions CPU backend runs the same kernels" begin
         function run(backend)
             set_backend!(backend)
