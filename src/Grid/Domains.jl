@@ -387,7 +387,7 @@ end
         # The jitter carried an interior lattice point (e.g. one on a wall) across the wall: it is reflected
         # back inside instead of becoming a ghost that sits almost on the wall. Such ghosts (about half of a
         # jittered wall row, down to 1e-3 dx outside) are slaved to the interior next to them every stage;
-        # with them MirrorBC did not converge (channel along a wall, N = 20/40/80: max error 0.32/0.62/0.35)
+        # with them MirrorBC did not converge (channel along a wall, N = 20/40/80: max error 0.32/0.32/0.35)
         # and OutflowBC lost accuracy (0.23 at N = 80), without them both converge (0.28/0.062/0.023 and
         # 0.032, exact ghosts 0.026).
         return _reflect_inside(geom, pos, lattice, wrap), _LATTICE_INTERIOR

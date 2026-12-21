@@ -3,10 +3,18 @@ using Test, HyperCloudCore, StaticArrays, LinearAlgebra, Random, Serialization, 
 function _threaded_grid_snapshot(geom, dx::NTuple{D, T}, jitter, rng) where {D, T}
     H = HyperCloudCore
     cd = H.ComputationalDomain(geom, dx, T(2.5))
-    @test H._threaded_grid_queries(geom, 20_000) == (Threads.nthreads() > 1)
+    empty!(_grid_query_worker_counts)
     points_rng = copy(rng)
     points = H.get_points(cd, geom; nominal_dx = dx, interp_range_factor = T(2.5),
                          randomness = jitter, rng = points_rng)
+    @testset "$pass workers" for pass in (H._classify_lattice!, H._tag_and_wall!)
+        counts = get(_grid_query_worker_counts, pass, Int[])
+        if Threads.nthreads() > 1
+            @test all(>(0), counts) && any(>(1), counts)
+        else
+            @test isempty(counts)
+        end
+    end
     report = Ref{GeometryReport{D, T}}()
     pg = with_logger(NullLogger()) do
         ParticleGrid(geom, dx, ExponentialWeightFunction(one(T), T(2.5) * maximum(dx)), 1;
@@ -43,6 +51,28 @@ function _threaded_grid_fixtures()
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
+    const _grid_query_worker_counts = Dict{Function, Vector{Int}}()
+
+    # Instrument just these two launches in the snapshot subprocess. Use the real
+    # ThreadsBackend and record which tasks actually ran the query body.
+    function HyperCloudCore.foreach_particle(
+        body::Union{typeof(HyperCloudCore._classify_lattice!), typeof(HyperCloudCore._tag_and_wall!)},
+        backend::ThreadsBackend, n::Int, args::Tuple
+    )
+        caller = current_task()
+        tasks = Vector{Task}(undef, n)
+        function record_task(i, args...)
+            tasks[i] = current_task()
+            return body(i, args...)
+        end
+        invoke(HyperCloudCore.foreach_particle, Tuple{Any, ThreadsBackend, Int, Tuple},
+               record_task, backend, n, args)
+        workers = Set(tasks)
+        delete!(workers, caller)
+        push!(get!(Vector{Int}, _grid_query_worker_counts, body), length(workers))
+        return nothing
+    end
+
     fixtures = _threaded_grid_fixtures()
     serialize(only(ARGS), fixtures)
 else

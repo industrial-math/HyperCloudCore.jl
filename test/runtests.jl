@@ -90,6 +90,8 @@ _backend_cases(cases) = TEST_GROUP == "backends-a" ? cases[1:4] : TEST_GROUP == 
 function run_group(name; label = name)
     @testset "$label" begin
         for file in Dict(TEST_GROUPS)[name]
+            # With no group selected, backends-a already ran all the parity cases.
+            TEST_GROUP == "" && name == "backends-b" && file == "unit_backends.jl" && continue
             include(file)
         end
     end
@@ -146,7 +148,6 @@ if TEST_GROUP != ""
 elseif TEST_JOBS <= 1 || GPU_BACKEND != ""
     @testset "HyperCloudCore" begin
         for name in unique(first.(TEST_GROUPS))
-            name == "backends-b" && continue            # `backends-a` runs every case in one process
             run_group(name; label = name == "backends-a" ? "backends" : name)
         end
         GPU_BACKEND == "amdgpu" && include("gpu_tests.jl")
