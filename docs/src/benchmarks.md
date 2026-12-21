@@ -7,6 +7,25 @@ features link here. The accuracy and conservation results are on the [Verificati
 `benchmark/step.jl` measures one time step (see the `BENCH_*` variables in the file); HyperCloud.jl's
 `benchmark/runners.jl` whole runs on the CPU against the GPU.
 
+## Host grid construction
+
+Run `bash scripts/benchmark_grid_queries.sh [inverse_spacing [mesh.txt]]` from the repository root in an
+instantiated package environment. It measures domain construction and particle-grid builds, with geometry checks
+off and on, at 1, 4 and 16 Julia threads. Set `GRID_QUERY_THREADS` and `GRID_QUERY_MODES` to select the runs.
+The default mesh is a 2,760-triangle channel.
+
+A custom mesh is plain text with whitespace-separated values and the following rows in order.
+
+1. A header such as `Float64 4 4 false false` gives the precision (`Float32` or `Float64`), vertex count,
+   triangle count, and whether vertex normals and vertex curvatures are present.
+2. One `x y z` row per vertex.
+3. One `i j k tag` row per triangle, with one-based vertex indices and a positive tag.
+4. If normals are present, one `nx ny nz` row per vertex.
+5. If curvatures are present, one row of nine values per vertex, with the entries of the symmetric
+   curvature matrix in column-major order.
+
+The mesh is passed to [`TriangleSurface`](@ref), which checks the boundary and any supplied CAD data.
+
 ## Step throughput
 
 `benchmark/step.jl`, 2026-10-15: one RK3 step of linear advection with MUSCL3 on a uniform periodic

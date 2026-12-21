@@ -1,4 +1,4 @@
-using Test, HyperCloudCore, StaticArrays, LinearAlgebra, Random, Serialization, Logging
+using Test, HyperCloudCore, StaticArrays, Random
 
 function _threaded_grid_snapshot(geom, dx::NTuple{D, T}, jitter, rng) where {D, T}
     H = HyperCloudCore
@@ -16,7 +16,7 @@ function _threaded_grid_snapshot(geom, dx::NTuple{D, T}, jitter, rng) where {D, 
         end
     end
     report = Ref{GeometryReport{D, T}}()
-    pg = with_logger(NullLogger()) do
+    pg = H.Logging.with_logger(H.Logging.NullLogger()) do
         ParticleGrid(geom, dx, ExponentialWeightFunction(one(T), T(2.5) * maximum(dx)), 1;
                      randomness = jitter, rng, geometry_check = :warn,
                      geometry_report_sink = r -> (report[] = r))
@@ -50,6 +50,40 @@ function _threaded_grid_fixtures()
     return (; sections, mesh)
 end
 
+# The parent compares these files byte for byte. Write numeric arrays directly,
+# and walk report and RNG fields to avoid padding, object addresses and Dict order.
+_write_grid_snapshot(io, x::Number) = write(io, x)
+_write_grid_snapshot(io, x::BigInt) = _write_grid_snapshot(io, string(x))
+_write_grid_snapshot(io, x::AbstractString) = write(io, ncodeunits(x), x)
+_write_grid_snapshot(io, x::Symbol) = _write_grid_snapshot(io, String(x))
+_write_grid_snapshot(io, ::Nothing) = write(io, false)
+_write_grid_snapshot(io, x::Union{Float32, Float64}) = write(io, true, x)
+_write_grid_snapshot(io, x::SVector) = foreach(y -> write(io, y), x)
+_write_grid_snapshot(io, x::Union{Tuple, NamedTuple}) =
+    foreach(y -> _write_grid_snapshot(io, y), x)
+_write_grid_snapshot(io, x::Vector{<:Union{Number, SVector}}) = write(io, length(x), x)
+
+function _write_grid_snapshot(io, x::Vector)
+    write(io, length(x))
+    foreach(y -> _write_grid_snapshot(io, y), x)
+end
+
+function _write_grid_snapshot(io, x::Dict)
+    write(io, length(x))
+    for key in sort!(collect(keys(x)))
+        _write_grid_snapshot(io, (key, x[key]))
+    end
+end
+
+function _write_grid_snapshot(io, x::Union{
+    GeometryReport, HyperCloudCore._GeometryCoverage, HyperCloudCore._GeometryFinding,
+    HyperCloudCore._GeometryLocation, MersenneTwister, Random.DSFMT.DSFMT_state, Xoshiro,
+})
+    for field in fieldnames(typeof(x))
+        _write_grid_snapshot(io, getfield(x, field))
+    end
+end
+
 if abspath(PROGRAM_FILE) == @__FILE__
     const _grid_query_worker_counts = Dict{Function, Vector{Int}}()
 
@@ -74,12 +108,14 @@ if abspath(PROGRAM_FILE) == @__FILE__
     end
 
     fixtures = _threaded_grid_fixtures()
-    serialize(only(ARGS), fixtures)
+    open(only(ARGS), "w") do io
+        _write_grid_snapshot(io, fixtures)
+    end
 else
     @testset "Seeded host queries at one and four threads" begin
         mktempdir() do dir
             snapshots = map((1, 4)) do n
-                out = joinpath(dir, "grid-$n.jls")
+                out = joinpath(dir, "grid-$n.bin")
                 run(`$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=$n $(@__FILE__) $out`)
                 read(out)
             end

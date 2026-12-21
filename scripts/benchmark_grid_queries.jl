@@ -1,7 +1,6 @@
-using HyperCloudCore, StaticArrays, LinearAlgebra, Random, Serialization, Statistics
+using HyperCloudCore, StaticArrays, LinearAlgebra, Random
 
 # A 4 × 1 × 1 channel with a through-cylinder of radius 1/8, bounded by 2760 triangles.
-# The optional serialized input uses the same constructor fields as channel_mesh().
 function channel_mesh()
     corners = (SVector(0., 0.), SVector(4., 0.), SVector(4., 1.), SVector(0., 1.))
     center = SVector(1., 0.5)
@@ -25,13 +24,43 @@ function channel_mesh()
     return (; vertices, triangles, tags, normals = nothing, curvatures = nothing)
 end
 
+function mesh_row(io, ::Type{T}, ::Val{N}) where {T, N}
+    row = split(readline(io))
+    length(row) == N || error("Expected $N values in mesh row, got $(length(row))")
+    return ntuple(i -> parse(T, row[i]), Val(N))
+end
+
+function read_mesh(path)
+    return open(path) do io
+        header = split(readline(io))
+        length(header) == 5 || error("Expected mesh header: precision vertices triangles normals curvatures")
+        precision, vertices, triangles, normals, curvatures = header
+        T = precision == "Float32" ? Float32 : precision == "Float64" ? Float64 :
+            error("Mesh precision must be Float32 or Float64")
+        return read_mesh(io, T, parse(Int, vertices), parse(Int, triangles),
+                         parse(Bool, normals), parse(Bool, curvatures))
+    end
+end
+
+function read_mesh(io, ::Type{T}, nv, nf, has_normals, has_curvatures) where {T}
+    vertices = [SVector(mesh_row(io, T, Val(3))) for _ in 1:nv]
+    faces = [mesh_row(io, Int, Val(4)) for _ in 1:nf]
+    triangles = [(a, b, c) for (a, b, c, _) in faces]
+    tags = last.(faces)
+    normals = has_normals ? [SVector(mesh_row(io, T, Val(3))) for _ in 1:nv] : nothing
+    curvatures = has_curvatures ? [SMatrix{3, 3}(mesh_row(io, T, Val(9))) for _ in 1:nv] : nothing
+    all(line -> isempty(strip(line)), eachline(io)) || error("Unexpected data after mesh rows")
+    return (; vertices, triangles, tags, normals, curvatures)
+end
+
 function make_domain(mesh)
     return GeometricDomain(TriangleSurface(mesh.vertices, mesh.triangles;
                            mesh.tags, mesh.normals, mesh.curvatures))
 end
 
-function build_grid(geom, h, mode)
-    weights = ExponentialWeightFunction(1., 2.5h)
+function build_grid(geom::GeometricDomain{G, D, T}, spacing, mode) where {G, D, T}
+    h = T(spacing)
+    weights = ExponentialWeightFunction(one(T), T(2.5) * h)
     args = (geom, (h, h, h), weights, 1)
     rng = MersenneTwister(732)
     if isdefined(HyperCloudCore, :check_geometry)
@@ -46,7 +75,7 @@ function warm_median(f)
         GC.gc()
         @elapsed f()
     end
-    return median(elapsed)
+    return sort!(elapsed)[2]
 end
 
 function benchmark_grid_queries(n, mode, mesh)
@@ -71,5 +100,5 @@ end
 
 n = parse(Int, ARGS[1])
 mode = Symbol(ARGS[2])
-mesh = length(ARGS) == 3 ? deserialize(ARGS[3]) : channel_mesh()
+mesh = length(ARGS) == 3 ? read_mesh(ARGS[3]) : channel_mesh()
 benchmark_grid_queries(n, mode, mesh)

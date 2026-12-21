@@ -4,9 +4,11 @@
 # each revision. To benchmark main before preflight, set GRID_QUERY_MODES=off
 # and copy both benchmark files there. Allow for the host neighbour buffers.
 #
-# Usage: bash scripts/benchmark_grid_queries.sh [inverse spacing [mesh.jls]]
-# A custom .jls file contains a Julia-serialized named tuple with vertices,
-# triangles, tags, normals and curvatures, as returned by channel_mesh().
+# Usage: bash scripts/benchmark_grid_queries.sh [inverse spacing [mesh.txt]]
+# The optional whitespace-delimited mesh starts with
+# Float64|Float32 nv nf has_normals has_curvatures (true/false flags).
+# Follow with nv x y z rows, nf i j k tag rows, then nv normal triples
+# and nv column-major curvature matrices (nine values) for enabled blocks.
 set -euo pipefail
 
 resolution=${1:-136}
