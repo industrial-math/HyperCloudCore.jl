@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## 0.12.3 (2026-12-21)
+
 ### Added
 
 - `check_geometry(geom, dx, R)` screens exposed mesh and box boundaries for thin solids, fluid gaps, small patches,
