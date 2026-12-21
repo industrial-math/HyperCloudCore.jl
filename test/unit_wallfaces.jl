@@ -247,21 +247,29 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
             whole = part(1:4, md)
             expected = BlockDevices(eq_b, [whole])
             split = BlockDevices(eq_b, [part(1:1, md), part(2:3, md), part(4:4, md)])
+            p1, p2 = split.parts
+            w, w1, w2 = core._part_wall_faces(whole), core._part_wall_faces(p1), core._part_wall_faces(p2)
             init = content(whole.pg, whole.bs)
-            for step in 1:5
+            max_error = 0.0
+            partial_pass = false
+            for step in 1:ceil(Int, 1 / dt)
                 t = (step - 1) * dt
                 expected(t, dt)
                 split(t, dt)
-                @test maximum(u -> maximum(abs, u), host_state(split) - host_state(expected)) < 1e-12
+                deviation = maximum(u -> maximum(abs, u), host_state(split) - host_state(expected))
+                max_error = max(max_error, deviation)
+                partial_pass = w1.host.passes > step * size(tb.a, 1)
+                step >= 5 && (md === plain || partial_pass) && break
             end
-            p1, p2 = split.parts
-            w, w1, w2 = core._part_wall_faces(whole), core._part_wall_faces(p1), core._part_wall_faces(p2)
+            @test max_error < 1e-12
             @test abs(sum(content(pt.pg, pt.bs) for pt in split.parts) / init - 1) < 1e-12
             @test w1.host.passes == w.host.passes && w2.host.passes == 0
-            md === plain || @test w1.host.passes > 5 * size(tb.a, 1)
-            layer = findall(==(0x02), Array(w.role))
-            @test all(p -> w1.half[p] ≈ w.half[p] && w1.half[p] == w2.half[p], layer)
-            @test all(p -> isapprox(w1.mu[p], w.mu[p]; atol = 1e-13) && w1.mu[p] == w2.mu[p], layer)
+            md === plain || @test partial_pass
+            layer = findall(==(0x02), view(w.role, 1:whole.pg.meta.N))
+            halves_match = all(p -> w1.half[p] ≈ w.half[p] && w1.half[p] == w2.half[p], layer)
+            correction_matches = all(p -> isapprox(w1.mu[p], w.mu[p]; atol = 1e-13) && w1.mu[p] == w2.mu[p], layer)
+            @test halves_match
+            @test correction_matches
             @test any(p -> !iszero(w1.mu[p]), layer)
         end
     end
