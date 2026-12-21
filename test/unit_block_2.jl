@@ -423,6 +423,61 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         @test isempty(tsf.ghost_geom.wt_w) && tsf.ghost_geom.wt_w.fixed
     end
 
+    @testset "Static block ghost fits survive stages and rebuild after restore" begin
+        hc = HyperCloudCore
+        eq = DiscreteTransport(Val(2), [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)])
+        function build_fit_test(criterion = NoMOOD(); exact = true)
+            bc = Dict{Int, AbstractBoundaryCondition}(1 => ExtrapolationBC(2), 2 => MirrorBC(WallSumOp()))
+            pg = block_pg_1d(40, 2; bc, jitter = 0.05)
+            exact && hc._exact_sizes!(pg)
+            bs = BlockState(eq, pg)
+            set_block_states!((x, b) -> State{2, Float64}(1 + 0.2 * sinpi(x[1]) + 0.1b, 1 + 0.3 * cospi(x[1]) + 0.2b), bs, pg)
+            sc = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+            ts = BlockTimeStepper(eq, sc, MOOD(EPD1(), criterion), (), RK2_SSP_Tableau(Float64))
+            return (; ts, pg, bs, sc)
+        end
+        function fit_step(run, t)
+            GHOST_GEOMETRY_LAUNCHES[] = 0
+            run.ts(eq, run.pg, run.bs, t, 0.01)
+            return GHOST_GEOMETRY_LAUNCHES[]
+        end
+        state_bits(r) = reinterpret(UInt64, checkpoint_state(r.pg, r.bs).blocks)
+        same_state(a, b) = state_bits(a) == state_bits(b)
+        backend = get_backend()
+        reuse = hc._REUSE_GHOST_FITS[]
+        set_backend!(CountingBackend())
+        try
+            hc._REUSE_GHOST_FITS[] = true
+            run = build_fit_test()
+            ref = build_fit_test()
+            objs = (run.pg, run.ts, run.bs, run.sc)
+            bytes = memory_estimate(objs...).bytes
+            reserve!(objs...; limit = bytes, tolerance = 0)
+            @test length(run.ts.ghost_geom.wt) == run.pg.meta.N_ghost * (run.pg.meta.max_nb + 1)
+            @test fit_step(run, 0.0) == 2
+            ck = checkpoint_state(run.pg, run.bs)
+            @test fit_step(run, 0.01) == 0
+            hc._REUSE_GHOST_FITS[] = false
+            @test fit_step(ref, 0.0) == fit_step(ref, 0.01) == 6
+            @test same_state(run, ref)
+            hc._REUSE_GHOST_FITS[] = true
+            restore_checkpoint!(run.pg, run.bs, ck)
+            @test fit_step(run, 0.01) == 2
+            @test same_state(run, ref)
+            @test fit_step(run, 0.02) == 0
+            run.pg.neighbor(run.pg; wrap = false)
+            @test fit_step(run, 0.03) == 2
+            # Replacing a boundary condition keeps the geometry version but changes the fitted points or degree.
+            run.pg.geometry.bc_map[1] = MirrorBC(; degree = 2)
+            @test fit_step(run, 0.04) == 2
+            @test fit_step(build_fit_test(; exact = false), 0.0) == 6
+            @test fit_step(build_fit_test(MOODu1(1e-3)), 0.0) >= 6
+        finally
+            hc._REUSE_GHOST_FITS[] = reuse
+            set_backend!(backend)
+        end
+    end
+
     @testset "One launch per pass over the (particle, block) pairs: launch counts, chunks, the package's conditions" begin
         sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
         eq8 = DiscreteTransport(Val(8), sym)

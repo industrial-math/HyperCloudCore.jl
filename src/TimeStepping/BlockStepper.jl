@@ -772,6 +772,17 @@ mutable struct _GhostListHost
 end
 _GhostListHost() = _GhostListHost(-1, Bool[], Int[], Int[])
 
+# Host metadata only. Each fitted boundary list owns a disjoint span of the stepper's weight rows.
+mutable struct _GhostFitCache
+    meta::Union{Nothing, GridMetadata}
+    version::Int
+    backend::Union{Nothing, ExecutionBackend}
+    conditions::Dict{Int, Tuple{AbstractBoundaryCondition, Bool, Bool}}
+    offsets::IdDict{Any, Tuple{Int, Int}}
+    rows::Tuple{Int, Int}
+end
+_GhostFitCache() = _GhostFitCache(nothing, -1, nothing, Dict(), IdDict(), (0, 0))
+
 """
     BlockTimeStepper(eq, div_interp, mood, sources::Tuple, tableau; storage = Array, kwargs...)
     BlockTimeStepper(eq, div_interp, sources::Tuple, tableau; kwargs...)
@@ -849,12 +860,13 @@ struct BlockTimeStepper{D, W, T, EQ <: HyperbolicPDE{D, W, T}, SB <: StageBuffer
     u2_ranges::GS                   # the global range per block of a launch (the plateau test of MOODu2)
     grad_scratch::GG                # the scheme's gradient cache for the blocks of a launch (`nothing`: none)
     ghost_geom::GF                  # the per-ghost geometry of the ghost fits (sized once a tag has a fitted condition)
+    ghost_fit_cache::_GhostFitCache
     blocks::UnitRange{Int}          # the blocks the stepper runs (all of the equation, or the range of a part)
     ghost_lists::Dict{Union{Int, Tuple}, Tuple{Int, GI, Int, Int}}     # per boundary tag (or group of tags): its ghosts as a list of particle indices (`_tag_list!`)
     ghost_list_host::_GhostListHost
     ghost_map::GI                   # the row of every boundary particle in the ghost scratch (`_ghost_rows!`, per particle)
     ghost_rows::Base.RefValue{NTuple{4, Int}}   # (geometry version, N, ghost count, fit stencil `max_nb + 1`) the map was made for
-    ghost_fit_rows::Base.RefValue{Tuple{Int, Int}}   # largest target and wall-point fit launches for the memory budget
+    ghost_fit_rows::Base.RefValue{Tuple{Int, Int}}   # target and wall-point weight rows for the memory budget
     block_table::BT                 # the transport speeds of every block on the stepper's storage (`nothing`: the equation has none)
     kernel_pde::KEQ                 # the equation as its kernels get it (`kernel_tables`: its tables on the stepper's storage)
 end
@@ -905,7 +917,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     keq = kernel_tables(AT, eq)
     return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi),
                             typeof(gg), typeof(gf), typeof(bt), typeof(keq)}(
-        eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, blocks,
+        eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, _GhostFitCache(), blocks,
         Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), Ref((-1, -1)), bt, keq)
 end
 
@@ -1175,13 +1187,13 @@ function _block_bc!(::OutflowBC, ts::BlockTimeStepper, pg, stage, tag::Int, eq, 
 end
 function _block_bc!(::ExtrapolationBC{Q}, ts::BlockTimeStepper, pg, stage, tag::Int, eq, t, N::Int, nb::Int) where {Q}
     _launch_ghost_fit_blocks!(pg, stage, stage, tag, _keq(ts, eq), t, Val(Q), nothing, Val(false), Val(false), 1:nb, ts.ghost_geom;
-                              block_offset = _block_offset(ts), list = _tag_list!(ts, pg, tag))
+                              block_offset = _block_offset(ts), list = _tag_list!(ts, pg, tag), cache = _ghost_fit_cache(ts, pg))
     return nothing
 end
 function _block_bc!(bc::MirrorBC{Q, F, B}, ts::BlockTimeStepper, pg, stage, tag::Int, eq, t, N::Int, nb::Int) where {Q, F, B}
     # (an operator without a reduction, applied to every block's mirrored state with `BlockOf(eq, b)`)
     _launch_ghost_fit_blocks!(pg, stage, stage, tag, _keq(ts, eq), t, Val(Q), _WallOp(_kop(ts, bc)), Val(true), Val(B), 1:nb, ts.ghost_geom;
-                              block_offset = _block_offset(ts), list = _tag_list!(ts, pg, tag))
+                              block_offset = _block_offset(ts), list = _tag_list!(ts, pg, tag), cache = _ghost_fit_cache(ts, pg))
     return nothing
 end
 function _block_bc!(bc, ts::BlockTimeStepper, pg, stage, tag::Int, eq, t, N::Int, nb::Int)
@@ -1206,7 +1218,8 @@ function _launch_wall_fit!(ts::BlockTimeStepper, bc::MirrorBC{Q, F, B}, pg, stag
         out_w = PerBlockRows(ts.ghost_scratch_w, gmap, ng)
     end
     _launch_ghost_fit_blocks!(pg, stage, PerBlockRows(ts.ghost_scratch, gmap, ng), _body_tag(tag), _keq(ts, eq), t, Val(Q), _WallOp(nothing),
-                              Val(true), Val(B), 1:nb, ts.ghost_geom; block_offset = _block_offset(ts), out_w, list = _tag_list!(ts, pg, tag))
+                              Val(true), Val(B), 1:nb, ts.ghost_geom; block_offset = _block_offset(ts), out_w,
+                              list = _tag_list!(ts, pg, tag), cache = _ghost_fit_cache(ts, pg))
     return nothing
 end
 # The row of every boundary particle in the ghost scratches (0 for an interior one) and the number of them, made from host
@@ -1258,6 +1271,51 @@ function _wall_group(geom, tag::Int, bc)
 end
 # Whether a condition runs in the pipeline's wall passes (a `MirrorBC` whose operator reduces over the blocks)
 _is_block_wall(bc, eq) = bc isa MirrorBC && bc.op !== nothing && wall_reduction_type(bc.op, eq) !== nothing
+
+# MOOD can lower the fit degree between stages. In its absence the built-in schemes either leave orders alone
+# or (MUSCL) cap the order by the neighbour count. A donor already has sufficient interior support for the
+# chosen degree, so MUSCL's cap cannot lower it below that degree + 1. Custom conditions/schemes may change orders.
+const _REUSE_GHOST_FITS = Ref(true)  # uncached reference path for verification
+function _reuse_ghost_fits(ts::BlockTimeStepper, pg)
+    _REUSE_GHOST_FITS[] && _exact_run(pg) && !_is_moving(pg) && ts.stages.mood.criterion isa NoMOOD &&
+        ts.stages.divergence_interpolator isa Union{MUSCL, CentralDivergence, UpwindDivergence, WENO} &&
+        pg.neighbor.weight_func isa Union{ExponentialWeightFunction, InverseWeightFunction} &&
+        all(bc -> bc isa Union{FixedDirichlet, OutflowBC, ExtrapolationBC, MirrorBC}, values(pg.geometry.bc_map))
+end
+
+_ghost_condition(bc, eq) = (bc, _is_block_wall(bc, eq), bc isa MirrorBC && uses_wall_state(bc.op))
+
+function _prepare_ghost_fit_cache!(ts::BlockTimeStepper, pg, eq)
+    cache = ts.ghost_fit_cache
+    if eq !== ts.pde || !_reuse_ghost_fits(ts, pg)
+        cache.version = -1
+        return nothing
+    end
+    backend = get_backend()
+    bcs = pg.geometry.bc_map
+    if cache.meta === pg.meta && cache.version == pg.meta.geometry_version && cache.backend === backend &&
+            length(cache.conditions) == length(bcs) &&
+            all(((tag, bc),) -> get(cache.conditions, tag, nothing) === _ghost_condition(bc, eq), bcs)
+        return nothing
+    end
+    # Searches, remaps, adaptivity and checkpoint restores all publish a new geometry version.
+    cache.version = -1
+    empty!(cache.offsets)
+    cache.rows = (0, 0)
+    empty!(cache.conditions)
+    for (tag, bc) in bcs
+        cache.conditions[tag] = _ghost_condition(bc, eq)
+    end
+    cache.meta = pg.meta
+    cache.backend = backend
+    cache.version = pg.meta.geometry_version
+    return nothing
+end
+
+function _ghost_fit_cache(ts, pg)
+    cache = ts.ghost_fit_cache
+    return cache.meta === pg.meta && cache.version == pg.meta.geometry_version ? cache : nothing
+end
 
 # The implicit stage solve and its right-hand side, and the explicit evaluation of an implicit source, from the
 # source's reduced parameters (`src.params`), over the (particle, block) pairs
@@ -1451,6 +1509,7 @@ function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockStat
     ensure_capacity!(ts.donors, N)
     ensure_capacity!(ts.u2_ranges, nb)                     # (one launch over all blocks when the scheme has no gradient cache)
     _begin_step!(stages, pg, parent(bs.data), nb * N, moving)
+    _prepare_ghost_fit_cache!(ts, pg, eq)
     stages.work.diagnostics === nothing || (stages.work.diagnostics.block_offset[] = _block_offset(ts))
     return nothing
 end

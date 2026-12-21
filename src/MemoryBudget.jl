@@ -80,20 +80,21 @@ function _prepare_budget!(ts::BlockTimeStepper, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
     _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
     _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)
-    # The scratch is reused across launches. A block wall can fit a group of tags in one launch.
-    # A count of −1 means no condition uses this buffer, including on a cloud that grows.
-    target_rows, wall_rows = -1, -1
+    # Cached fits keep all their rows. Other runs reuse the largest span of each buffer.
+    reuse = _reuse_ghost_fits(ts, pg)
+    target_rows, wall_rows = -1, -1       # −1: no condition needs the buffer
     for (tag, bc) in pg.geometry.bc_map
         bc isa Union{ExtrapolationBC, MirrorBC} || continue
         _, n = _tag_list!(ts, pg, tag)
         if _is_block_wall(bc, ts.pde)
             _wall_params!(ts, bc, tag, ts.pde)
             group = _wall_group(pg.geometry, tag, bc)
+            tag == first(group) || continue
             length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group))
         end
-        target_rows = max(target_rows, n)
+        target_rows = reuse ? max(target_rows, 0) + n : max(target_rows, n)
         if bc isa MirrorBC && uses_wall_state(bc.op)
-            wall_rows = max(wall_rows, n)
+            wall_rows = reuse ? max(wall_rows, 0) + n : max(wall_rows, n)
             ensure_capacity!(ts.ghost_scratch_w, 1)
         end
     end

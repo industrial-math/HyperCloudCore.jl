@@ -7,6 +7,9 @@ break.
 
 ## Unreleased
 
+- Static block runs with MOOD disabled can reuse ghost-fit geometry across steps, avoiding repeated
+  donor searches and MLS fits.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
