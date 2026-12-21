@@ -1,0 +1,80 @@
+using Test, HyperCloudCore, StaticArrays, LinearAlgebra, Random, Serialization, Logging
+
+function _threaded_grid_snapshot(geom, dx::NTuple{D, T}, jitter, rng) where {D, T}
+    H = HyperCloudCore
+    cd = H.ComputationalDomain(geom, dx, T(2.5))
+    @test H._threaded_grid_queries(geom, 20_000) == (Threads.nthreads() > 1)
+    points_rng = copy(rng)
+    points = H.get_points(cd, geom; nominal_dx = dx, interp_range_factor = T(2.5),
+                         randomness = jitter, rng = points_rng)
+    report = Ref{GeometryReport{D, T}}()
+    pg = with_logger(NullLogger()) do
+        ParticleGrid(geom, dx, ExponentialWeightFunction(one(T), T(2.5) * maximum(dx)), 1;
+                     randomness = jitter, rng, geometry_check = :warn,
+                     geometry_report_sink = r -> (report[] = r))
+    end
+    n = 1:pg.meta.N
+    core = pg.core
+    grid = map(a -> collect(view(a, n)), (core.positions, core.tags, core.is_boundary, core.volumes,
+                                         core.normals, core.wall_distances, core.wall_curvatures))
+    return (; points, grid, report = report[], points_rng, grid_rng = copy(rng))
+end
+
+function _threaded_grid_fixtures()
+    # Two periodic channels with an off-lattice obstacle, enough points to exercise
+    # multiple chunks. The two RNGs cover jitter and draws with zero jitter amplitude.
+    sections = map((Float32, Float64)) do T
+        h = inv(T(128))
+        vertices = [SVector{2, T}(0.37 + 0.17cospi(k / 8), 0.51 + 0.17sinpi(k / 8)) for k in 0:15]
+        part = PolylineShape(vertices, [(k, mod1(k + 1, 16)) for k in 1:16]; tags = fill(5, 16))
+        box = Cuboid{2, T}((0, 0), (1, 1); open = (true, false))
+        geom = GeometricDomain(box - part; mins = (0, 0), maxs = (1, 1), is_periodic = (true, false),
+                               volume = one(T) - HyperCloudCore.shape_volume(part))
+        Random.seed!(732)
+        rng = T === Float32 ? MersenneTwister(732) : Random.default_rng()
+        _threaded_grid_snapshot(geom, (h, h), T === Float32 ? (h / 4, h / 4) : (zero(T), zero(T)), rng)
+    end
+    vertices = [(0.23, 0.27, 0.29), (0.73, 0.27, 0.29), (0.23, 0.73, 0.29), (0.23, 0.27, 0.73)]
+    part = TriangleSurface(vertices, [(1, 3, 2), (1, 2, 4), (1, 4, 3), (2, 3, 4)]; tags = 7:10)
+    box = Cuboid((0., 0., 0.), (1., 1., 1.))
+    geom = GeometricDomain(box - part; volume = 1 - HyperCloudCore.shape_volume(part))
+    mesh = _threaded_grid_snapshot(geom, (1/24, 1/24, 1/24), (1/96, 1/96, 1/96), MersenneTwister(732))
+    return (; sections, mesh)
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    fixtures = _threaded_grid_fixtures()
+    serialize(only(ARGS), fixtures)
+else
+    @testset "Seeded host queries at one and four threads" begin
+        mktempdir() do dir
+            snapshots = map((1, 4)) do n
+                out = joinpath(dir, "grid-$n.jls")
+                run(`$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=$n $(@__FILE__) $out`)
+                read(out)
+            end
+            @test first(snapshots) == last(snapshots)
+        end
+    end
+
+    @testset "Grid callbacks run on the calling task" begin
+        H = HyperCloudCore
+        owner = current_task()
+        inside(x) = (current_task() === owner || error("interior callback left caller"); all(0 .<= x .<= 1))
+        tag(x) = (current_task() === owner || error("tag callback left caller"); inside(x) ? 0 : 1)
+        lo, hi = SVector(0., 0.), SVector(1., 1.)
+        bc = Dict{Int, AbstractBoundaryCondition}()
+        callback = GeometricDomain(Val(:callback), lo, hi, SVector(false, false), inside, tag, bc)
+        retag = Tagged(Cuboid(Tuple(lo), Tuple(hi)), _ ->
+            (current_task() === owner || error("tag map left caller"); 1))
+        for geom in (callback, GeometricDomain(retag))
+            @test !H._threaded_grid_queries(geom, 20_000)
+            dx = (1/64, 1/64)
+            cd = H.ComputationalDomain(geom, dx, 2.5)
+            _, boundary, tags = H.get_points(cd, geom; nominal_dx = dx, interp_range_factor = 2.5,
+                                             rng = MersenneTwister(44))
+            @test any(boundary)
+            @test all(==(1), tags[boundary])
+        end
+    end
+end

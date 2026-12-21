@@ -29,6 +29,13 @@ changelog.
 
 ### Changed
 
+- Grid construction threads lattice classification and the final tag and wall queries on large, read-only built-in
+  shape trees. Jitter draws, lattice order and snap conflicts follow the serial build, and user geometry callbacks
+  run on the calling task. On the 202,796-particle channel mesh (2,760 triangles), the four-thread build took
+  0.76 s with geometry checks off and 1.05 s with checks on, versus 1.15 s on main with checks off
+  (Ryzen 9950X3D2, Float64, spacing 1/32, median of three warm runs). At spacing 1/74 (1,974,086 particles), the
+  respective times were 5.56 s, 5.95 s and 10.52 s, with peak process memory below 8 GB.
+
 - Docs: the Wall Faces page documents a known limit and two optional fixes. A moving diffusive conservative wall
   on a jittered cloud with the pairwise closure drives the adjacent gas to about 0.70 of the wall speed.
   `shared_wall_tags` fixes the speed, and `conservative_plain_weights` brings the mass drift to round-off. The page
