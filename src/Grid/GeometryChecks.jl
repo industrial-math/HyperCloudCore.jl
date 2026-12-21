@@ -293,6 +293,31 @@ function _exposure(shape, x, direction, δ, maxprobe, wrap = identity)
     return Int(_inside(shape, wrap(a))) - Int(_inside(shape, wrap(b)))
 end
 
+# Equal membership can also mean the normal probe crossed a second wall.
+# When a parallel face lies inside the probe, retry between the faces if
+# the shorter step clears the source plane's roundoff bound.
+function _surface_exposure(shape, leaves, x, direction, tol, maxprobe, source, facet, stack)
+    δ = 4tol
+    side = _exposure(shape, x, direction, δ, maxprobe)
+    side == 0 || return side, δ
+    isempty(leaves) && return side, δ
+    clearance = δ
+    T = eltype(x)
+    for sign in (-1, 1)
+        hit = _geometry_ray_hit(leaves, x, sign * direction, δ, zero(T), zero(T), source, facet, stack;
+                                include_origin = true)
+        hit === nothing && continue
+        abs(dot(direction, hit.normal)) >= T(0.9) || continue
+        clearance = min(clearance, hit.distance)
+    end
+    clearance == δ && return side, δ
+    tol < clearance / 2 || return nothing, δ
+    side = _exposure(shape, x, direction, tol, maxprobe)
+    return (side == 0 ? nothing : side), tol
+end
+
+_geometry_width_tol(scale) = 8eps(typeof(scale)) * scale
+
 function _seam_limit(geom, origin, direction, limit)
     for d in eachindex(origin)
         geom.is_periodic[d] && !iszero(direction[d]) || continue
@@ -305,8 +330,8 @@ end
 function _opposing_surface(geom, shape, leaves, x, n, solid, source, f, limits, tol, stack)
     direction = solid ? n : -n
     limit = _seam_limit(geom, x, direction, limits.width)
-    after = tol
-    range_tol = max(tol, 8eps(eltype(x)) * limits.width)
+    after = zero(eltype(x))
+    range_tol = _geometry_width_tol(limit)
     while after < limit + range_tol
         hit = _geometry_ray_hit(leaves, x, direction, limit, after, range_tol, source.id, f, stack)
         hit === nothing && return nothing
@@ -318,8 +343,15 @@ function _opposing_surface(geom, shape, leaves, x, n, solid, source, f, limits, 
         # Plane error is a length in the target normal direction. Convert it
         # to a distance along this ray for the material test and width comparison.
         ray_tol = target_tol / abs(dot(direction, hit.normal))
-        δ = 4max(tol, ray_tol)
-        side = _exposure(shape, p, direction, δ, limits.maxprobe)
+        probe_tol = max(tol, ray_tol)
+        maxprobe = min(limits.maxprobe, hit.distance / 2)
+        side, δ = _surface_exposure(shape, leaves, p, direction, probe_tol, maxprobe, hit.leaf, hit.facet, stack)
+        if side === nothing && probe_tol <= maxprobe && maxprobe < 4probe_tol
+            # The roundoff bound fits between the walls even when the usual
+            # fourfold step does not.
+            δ = probe_tol
+            side = _exposure(shape, p, direction, δ, maxprobe)
+        end
         side === nothing && return δ
         if side != 0
             # An incident or oblique exposed hit ends the ray without a width.
@@ -327,9 +359,9 @@ function _opposing_surface(geom, shape, leaves, x, n, solid, source, f, limits, 
             side == (solid ? -1 : 1) || return nothing
             dot(n, side * hit.normal_sign * hit.normal) <= -limits.cosine + 8eps(eltype(x)) || return nothing
             tag = _checked_tag(boundary_tag(shape, p + side * δ * direction), p)
-            return (; hit.distance, hit.leaf, hit.facet, hit.leaf_tag, final_tag = tag, tol = tol + ray_tol)
+            return (; hit.distance, hit.leaf, hit.facet, hit.leaf_tag, final_tag = tag)
         end
-        after = hit.distance + tol
+        after = hit.distance
     end
     return nothing
 end
@@ -384,25 +416,30 @@ function _facet_samples(visit, s::TriangleSurface{T}, f, pitch, cells, edges) wh
 end
 
 function _box_screen_bounds(s::Cuboid{D, T}, geom, frame) where {D, T}
-    # The window matters only along open axes. Transform its conservative
-    # axis-aligned bounds once, keeping the closed axis limits of the cuboid.
+    # Clip the tangential sampling ranges to the domain window in body
+    # coordinates. The transformed AABB also bounds rotated boxes.
     half_extent = (geom.maxs - geom.mins) / 2
     center = world_to_body(frame, geom.mins + half_extent)
     extent = abs.(frame.R') * half_extent
-    lo = ifelse.(s.open .| .!isfinite.(s.mins), center - extent, s.mins)
-    hi = ifelse.(s.open .| .!isfinite.(s.maxs), center + extent, s.maxs)
+    lo = ifelse.(s.open, center - extent, max.(s.mins, center - extent))
+    hi = ifelse.(s.open, center + extent, min.(s.maxs, center + extent))
     return lo, hi
 end
 
-function _box_facet_samples(visit, f, lo::Space{D, T}, hi::Space{D, T}, pitch, cells) where {D, T}
+function _box_facet_samples(visit, s::Cuboid{D, T}, f, lo, hi, pitch, cells) where {D, T}
     axis = cld(f, 2)
+    plane = isodd(f) ? s.mins[axis] : s.maxs[axis]
+    # The box still lies on its original plane, which can miss the window.
     lengths = hi - lo
+    tol = 8eps(T) * max(abs(plane), abs(lo[axis]), abs(hi[axis]), pitch)
+    lo[axis] - tol <= plane <= hi[axis] + tol || return
+    any(d -> d != axis && lengths[d] <= 0, 1:D) && return
     ns = ntuple(d -> d == axis ? 1 : ceil(Int, lengths[d] / pitch) | 1, Val(D))
     weight = prod(ntuple(d -> d == axis ? one(T) : lengths[d] / T(ns[d]), Val(D)))
     resize!(cells, prod(ns))
     strides = ntuple(d -> prod(ns[1:(d - 1)]), Val(D))
     for (cell, i) in enumerate(CartesianIndices(ns))
-        x = Space{D, T}(ntuple(d -> d == axis ? (isodd(f) ? lo[d] : hi[d]) :
+        x = Space{D, T}(ntuple(d -> d == axis ? plane :
                                    lo[d] + (T(i[d]) - T(0.5)) / T(ns[d]) * lengths[d], Val(D)))
         prior = ntuple(d -> i[d] == 1 ? 0 : cells[cell - strides[d]], Val(D))
         cells[cell] = visit(x, weight, prior)
@@ -491,7 +528,7 @@ function _record_widths!(groups, geom, shape, leaves, x, n, leaf, tag, final_tag
             continue
         end
         loc = _GeometryLocation(x, f, hit.leaf, hit.facet, hit.leaf_tag, hit.final_tag)
-        direct = hit.distance <= limits.radius + hit.tol
+        direct = hit.distance <= limits.radius + _geometry_width_tol(limits.radius)
         width_visit === nothing || width_visit(x, final_tag, solid, direct)
         if solid
             _record_geometry!(groups, :info, :thin_solid, leaf.id, tag, final_tag, hit.distance, limits.width, :length, loc)
@@ -657,12 +694,11 @@ function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, l
             all(d -> !geom.is_periodic[d] || geom.mins[d] <= x[d] <= geom.maxs[d], 1:D) || return 0
             samples[] += 1
             tol = _geometry_plane_tol(leaf.frame, x, local_point, local_normal, min(limits.pitch, limits.radius))
-            δ = 4tol
-            side = _exposure(shape, x, normal, δ, limits.maxprobe)
+            side, δ = _surface_exposure(shape, ray_leaves, x, normal, tol, limits.maxprobe, leaf.id, f, stack)
             loc = _GeometryLocation(x, f)
             if side === nothing
                 unresolved[] = true
-                _record_geometry!(groups, :info, :unresolved_probe, leaf.id, tag, 0, δ, limits.maxprobe, :length, loc; high = true)
+                _record_geometry!(groups, :warning, :unresolved_probe, leaf.id, tag, 0, δ, limits.maxprobe, :length, loc; high = true)
                 return 0
             end
             side == 0 && return 0
@@ -675,7 +711,7 @@ function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, l
                                                limits, tol, stack, width_visit)
                 if missed_probe !== nothing
                     unresolved_width[] = true
-                    _record_geometry!(groups, :info, :unresolved_probe, leaf.id, tag, final_tag,
+                    _record_geometry!(groups, :warning, :unresolved_probe, leaf.id, tag, final_tag,
                                       missed_probe, limits.maxprobe, :length, loc; high = true)
                 end
             end
@@ -691,7 +727,7 @@ function _sample_leaf!(groups, exposed_tags, geom, shape, leaf, s, ray_leaves, l
             return cell
         end
         if s isa Cuboid
-            _box_facet_samples(visit, f, bounds..., limits.pitch, cells)
+            _box_facet_samples(visit, s, f, bounds..., limits.pitch, cells)
         else
             push!(offsets, length(edges))
             subdivisions = _facet_samples(visit, s, f, limits.pitch, cells, edges)

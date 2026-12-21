@@ -232,3 +232,40 @@ end
     @test hit.normal_sign == sign(dot(HyperCloudCore._face_normal(square, hit.facet), ray))
     @test HyperCloudCore._first_surface_hit(square, SVector(-2., 0.), ray, 4.; after = hit.distance) === nothing
 end
+
+@testset "Translated probe clearance and width limits" begin
+    for (T, shift) in ((Float32, 1f4), (Float64, 5e12))
+        for x in (zero(T), shift)
+            rib = _screen_rect(T, (x + T(0.25), -5), (x + T(0.3125), 5); tags = 5:8)
+            canvas = Cuboid{2, T}((x - 10, -12), (x + 10, 12))
+            report = check_geometry(GeometricDomain(canvas - rib; volume = 479.375), 1, 2.5)
+            @test all(in(report.coverage.exposed_tags), (6, 8))
+            @test all(tag -> any(f -> f.final_tag == tag && f.worst == T(0.0625),
+                                 _geometry_findings(report, :thin_solid_direct)), (6, 8))
+
+            gap = _screen_rect(T, (x, -5), (x + T(2.53125), 5))
+            widths = _geometry_findings(_screen(gap, 1, 2.5), :fluid_gap)
+            @test length(widths) == 2 && all(f -> f.worst == T(2.53125) && f.severity === :info, widths)
+            @test isempty(_geometry_findings(_screen(gap, 1, 2.5; options = GeometryOptions(width_ratio = 1)), :fluid_gap))
+        end
+    end
+end
+
+@testset "Containing boxes respect the sampling window" begin
+    mesh = _screen_box((-5., -5., -5.), (5., 5., 5.), 10)
+    report = check_geometry(GeometricDomain(mesh), 1., 2.5)
+    for extent in (6., 50., 1e5)
+        box = Cuboid(ntuple(_ -> -extent, 3), ntuple(_ -> extent, 3))
+        geom = GeometricDomain(intersect(mesh, box); volume = 1000.)
+        H = HyperCloudCore
+        lo, hi = H._box_screen_bounds(box, geom, H.RigidMotion(Val(3), Float64))
+        clipped = all(hi - lo .<= 10.)
+        @test clipped
+        # Keep the regression safe even when the box allocation bug is present.
+        if clipped || extent <= 50
+            r = check_geometry(geom, 1., 2.5)
+            @test r.coverage.samples == report.coverage.samples
+            @test r.coverage.exposed_samples == report.coverage.exposed_samples
+        end
+    end
+end

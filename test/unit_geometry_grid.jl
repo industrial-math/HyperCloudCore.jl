@@ -193,3 +193,66 @@ end
     @test parent(pg.core.positions) isa _GeometryTestStorage
     @test_throws ArgumentError check_geometry(pg)
 end
+
+@testset "Strict mode stops on unresolved exposure" begin
+    x = 1f4
+    hole = _screen_rect(Float32, (x + 0.25f0, x + 0.25f0), (x + 0.265625f0, x + 0.265625f0); tags = 5:8)
+    canvas = Cuboid((x - 10, x - 12), (x + 10, x + 12))
+    geom = GeometricDomain(canvas - hole; volume = 480 - 1 / 4096,
+                           bc_map = Dict{Int, AbstractBoundaryCondition}(t => OutflowBC() for t in 1:8))
+    r = check_geometry(geom, 1f0, 2.5f0)
+    @test r.coverage.status === :unresolved
+    @test Set(f.leaf_tag for f in _geometry_findings(r, :unresolved_probe)) == Set(5:8)
+    @test_throws GeometryCheckError ParticleGrid(geom, (1f0, 1f0), ExponentialWeightFunction(1f0, 2.5f0), 1;
+                                                 geometry_check = :strict)
+end
+
+_direct_link_count(r) = sum(f.count for f in _geometry_findings(r, :direct_solid_link); init = 0)
+
+@testset "Direct crossings beside either outer wall" begin
+    counts = Int[]
+    for x in (1., 19.)
+        lo, hi = (x - 0.5, 3.125), (x + 0.5, 16.875)
+        rib = _screen_rect(Float64, lo, hi; tags = 5:8)
+        geom = GeometricDomain(Cuboid((0., 0.), (20., 20.)) - rib; volume = 386.25)
+        pg = ParticleGrid(geom, (1., 1.), ExponentialWeightFunction(1., 2.5), 1; geometry_check = :off)
+        c, nb = pg.core, pg.neighbor
+        # Count each segment through both long sides analytically from its
+        # intersections with the two vertical planes. Include outer-wall
+        # endpoints, where the ray also encounters a face at distance zero.
+        expected = 0
+        for i in 1:pg.meta.N
+            a = c.positions[i]
+            (c.is_boundary[i] || a[1] >= lo[1]) && continue
+            for k in nb.ranges[i]
+                j = nb.indices[k]
+                b = c.positions[j]
+                (c.is_boundary[j] || b[1] <= hi[1]) && continue
+                at(plane) = a[2] + (plane - a[1]) * (b[2] - a[2]) / (b[1] - a[1])
+                expected += lo[2] < at(lo[1]) < hi[2] && lo[2] < at(hi[1]) < hi[2]
+            end
+        end
+        push!(counts, expected)
+        @test expected > 30
+        @test _direct_link_count(check_geometry(pg)) == expected
+    end
+    @test counts[1] == counts[2]
+end
+
+@testset "Translated periodic grid probes" begin
+    for y in (0f0, 1f5, 1f6)
+        canvas = Cuboid((-12f0, y - 16), (12f0, y + 16); open = (false, true))
+        rib = _screen_rect(Float32, (-1f0, y - 20), (1f0, y + 20); tags = 5:8)
+        geom = GeometricDomain(canvas - rib; volume = 704, mins = (-12f0, y - 16),
+                               maxs = (12f0, y + 16), is_periodic = (false, true))
+        pg = ParticleGrid(geom, (1f0, 1f0), ExponentialWeightFunction(1f0, 2.5f0), 1; geometry_check = :off)
+        report = check_geometry(pg)
+        if y <= 1f5
+            @test report.coverage.grid_pass === :screened
+            @test _direct_link_count(report) == 96
+        else
+            @test report.coverage.grid_pass === :unresolved
+            @test any(f -> f.severity === :warning, _geometry_findings(report, :unresolved_grid_probe))
+        end
+    end
+end

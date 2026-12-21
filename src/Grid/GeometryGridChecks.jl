@@ -41,6 +41,7 @@ end
 # seam crossings. The input displacement already uses the minimum image.
 function _first_grid_hit(geom, shape, leaves, x::Space{D, T}, direction, len, after, tol, stack;
                          maxprobe = len / 8) where {D, T}
+    tol <= maxprobe || return tol
     wrap(point) = _geometry_wrap(geom, point)
     start = zero(T)
     for _ in 0:D
@@ -50,21 +51,23 @@ function _first_grid_hit(geom, shape, leaves, x::Space{D, T}, direction, len, af
         finish = _seam_limit(geom, origin, direction, len)
         while after < finish + tol
             hit = _geometry_ray_hit(leaves, origin, direction, finish, after, tol, 0, 0, stack;
-                                     include_origin = after < zero(T))
+                                     include_origin = true)
             hit === nothing && break
             point = origin + hit.distance * direction
             frame = leaves[hit.leaf].frame
             plane_tol = _geometry_plane_tol(frame, point, world_to_body(frame, point), hit.local_normal, len)
-            δ = 4max(tol, plane_tol / abs(dot(direction, hit.normal)))
+            # Segment slack also covers tangential coordinate rounding. Only
+            # the plane error needs the extra margin for a two-sided probe.
+            δ = max(tol, 4plane_tol / abs(dot(direction, hit.normal)))
             side = _exposure(shape, point, direction, δ, maxprobe, wrap)
-            side === nothing && return nothing
+            side === nothing && return δ
             if side != 0
                 normal = side * hit.normal_sign * hit.normal
                 exterior = wrap(point + side * δ * direction)
                 tag = _checked_tag(boundary_tag(shape, exterior), exterior)
                 return (; hit.distance, hit.facet, hit.leaf, hit.leaf_tag, tag, normal, point, side)
             end
-            after = hit.distance + tol
+            after = hit.distance
         end
         finish >= len && break
         start = finish
@@ -78,17 +81,54 @@ _geometry_segment_tol(x, direction, len, h) =
     8eps(eltype(x)) * max(dot(abs.(x), abs.(direction)), len, h)
 _geometry_probe_limit(pg) = min(minimum(pg.meta.dx), pg.meta.R) / 8
 
+function _unresolved_grid_probe!(groups, x, i, j, probe, maxprobe)
+    loc = _GeometryLocation(x, 0, 0, 0, 0, 0, i, j)
+    _record_geometry!(groups, :warning, :unresolved_grid_probe, 0, 0, 0, probe, maxprobe, :length, loc; high = true)
+end
+
+function _solid_crossing(geom, shape, leaves, x, direction, len, tol, maxprobe, cosine, stack)
+    entrance = nothing
+    after = -tol
+    while true
+        hit = _first_grid_hit(geom, shape, leaves, x, direction, len, after, tol, stack; maxprobe)
+        (hit === nothing || hit isa eltype(x)) && return hit
+        if hit.side == 1
+            entrance = hit
+        else
+            if entrance !== nothing && dot(entrance.normal, hit.normal) <= -cosine
+                return entrance, hit
+            end
+            entrance = nothing
+        end
+        after = hit.distance
+    end
+end
+
 function _direct_geometry_link!(groups, geom, shape, leaves, pg, i, j, v, cosine, stack)
-    x = pg.core.positions[i]
     len = norm(v)
     iszero(len) && return
+    x, y = pg.core.positions[i], pg.core.positions[j]
+    # Choose the same traversal order for the physical pair after reindexing.
+    if Tuple(y) < Tuple(x)
+        x, y, i, j, v = y, x, j, i, -v
+    end
     direction = v / len
-    tol = _geometry_segment_tol(x, direction, len, pg.meta.max_dx)
+    h = pg.meta.max_dx
     maxprobe = _geometry_probe_limit(pg)
-    a = _first_grid_hit(geom, shape, leaves, x, direction, len, -tol, tol, stack; maxprobe)
-    (a === nothing || a.side != 1) && return
-    b = _first_grid_hit(geom, shape, leaves, x, direction, len, a.distance + tol, tol, stack; maxprobe)
-    (b === nothing || b.side != -1 || dot(a.normal, b.normal) > -cosine) && return
+    crossing = _solid_crossing(geom, shape, leaves, x, direction, len,
+                               _geometry_segment_tol(x, direction, len, h), maxprobe, cosine, stack)
+    if !(crossing isa Tuple)
+        reverse_hit = _solid_crossing(geom, shape, leaves, y, -direction, len,
+                                      _geometry_segment_tol(y, direction, len, h), maxprobe, cosine, stack)
+        if reverse_hit isa Tuple
+            crossing, i, j = reverse_hit, j, i
+        else
+            probe = max(something(crossing, zero(len)), something(reverse_hit, zero(len)))
+            iszero(probe) || _unresolved_grid_probe!(groups, x, i, j, probe, maxprobe)
+            return
+        end
+    end
+    a, b = crossing
     loc = _GeometryLocation(a.point, a.facet, b.leaf, b.facet, b.leaf_tag, b.tag, i, j)
     _record_geometry!(groups, :warning, :direct_solid_link, a.leaf, a.leaf_tag, a.tag,
                       b.distance - a.distance, pg.meta.R, :length, loc)
@@ -114,8 +154,12 @@ function _ghost_geometry_links!(groups, geom, shape, leaves, pg, i, near_thin_so
         direction = v / len
         tol = _geometry_segment_tol(x, direction, len, h)
         hit = _first_grid_hit(geom, shape, leaves, x, direction, len, -tol, tol, stack; maxprobe)
-        if hit !== nothing && hit.side == 1 && hit.distance <= tol
+        if hit isa NamedTuple && hit.side == 1 && hit.distance <= tol
             hit = _first_grid_hit(geom, shape, leaves, x, direction, len, tol, tol, stack; maxprobe)
+        end
+        if hit isa eltype(x)
+            _unresolved_grid_probe!(groups, x, i, j, hit, maxprobe)
+            continue
         end
         (hit === nothing || hit.side != -1 || dot(n, hit.normal) > -cosine) && continue
         marginal = len + tol >= R - oftype(h, 0.01) * h
@@ -133,7 +177,12 @@ function _mirror_geometry_link!(groups, geom, shape, leaves, pg, i, wall, v, cos
     iszero(len) && return false
     direction = v / len
     tol = _geometry_segment_tol(wall, direction, len, pg.meta.max_dx)
-    hit = _first_grid_hit(geom, shape, leaves, wall, direction, len, 4tol, tol, stack; maxprobe = _geometry_probe_limit(pg))
+    maxprobe = _geometry_probe_limit(pg)
+    hit = _first_grid_hit(geom, shape, leaves, wall, direction, len, 4tol, tol, stack; maxprobe)
+    if hit isa eltype(wall)
+        _unresolved_grid_probe!(groups, wall, i, 0, hit, maxprobe)
+        return true
+    end
     n = pg.core.normals[i]
     (hit === nothing || hit.side != 1 || dot(n, hit.normal) > -cosine) && return false
     # A target on the far face has not overshot it.
@@ -325,7 +374,9 @@ function _check_grid_geometry(pg::ParticleGrid{D, M, T}, options, labels) where 
     end
     sort!(findings; by = _finding_key)
     c = surface.coverage
-    coverage = _GeometryCoverage(c.status, c.width_pass, isempty(leaves) ? :tags_only : :screened, c.leaves,
+    grid_status = isempty(leaves) ? :tags_only :
+                  any(f -> f.code === :unresolved_grid_probe, findings) ? :unresolved : :screened
+    coverage = _GeometryCoverage(c.status, c.width_pass, grid_status, c.leaves,
                                  c.screened_leaves, c.facets, c.exposed_facets, c.samples, c.exposed_samples, exposed)
     names = labels === nothing ? Dict{Int, String}() : copy(labels)
     return GeometryReport(surface.spacing, surface.radius, coverage, findings, counts, names)

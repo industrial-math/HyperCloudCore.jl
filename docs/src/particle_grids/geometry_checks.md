@@ -33,7 +33,7 @@ findings include wider potential hazards and shape or tessellation measurements.
 | `chord_sag` | Estimated sag > 0.1h, info | The tolerance is a heuristic. The estimator uses the edge-direction curvature times chord length squared divided by eight. A polygon of radius 10h with 16, 24 and 32 sides has exact sag of about 0.192h, 0.086h and 0.048h. |
 | `longest_edge` | Reports longest edge/h, info | A long flat edge can represent a plane exactly. |
 | `sampling_limit` | At most 32 subdivisions per triangle edge, info | Caps the number of quadrature samples at 1,024 per triangle, plus a centroid probe when needed. Affected facets can have sampling pitch larger than requested. |
-| `unresolved_probe` | Probe step ≤ one eighth of the smaller of the finest spacing and R, info | A local two-sided material test must also move a representable distance in the probe direction. |
+| `unresolved_probe` | Probe step ≤ one eighth of the smaller of the finest spacing and R, warning | A two-sided probe must move a representable distance and distinguish the face from nearby walls. |
 | `float32_conditioning` | Reports longest edge / altitude in Float32, info | The mesh constructor's existing limit is 1/√(32eps(T)). At Float32 the limit is 512. The tested bracket reached 526 and was rejected, while the channel reached 433 and the vessel 32. |
 
 The ray starts from each exposed sample along the outward fluid normal and
@@ -57,7 +57,8 @@ and the snapped cloud produces advisory information.
 
 | Code | What the grid measured |
 |:--|:--|
-| `direct_solid_link` | An interior neighbour segment enters and leaves solid through opposing exposed faces. |
+| `direct_solid_link` | An interior neighbour segment enters and leaves solid through opposing exposed faces. The check can trace the segment from either endpoint. |
+| `unresolved_grid_probe` | A segment tolerance or exposure probe exceeds the local resolution. The grid pass reports `unresolved` and strict setup raises an error. |
 | `shared_ghost` | A ghost-to-fluid link exits a face opposing the ghost's stored outward normal. Links within 0.01h of the support cutoff give `shared_ghost_marginal` advice. This tolerance is a heuristic. |
 | `mirror_crossing` | A mirror target overshoots an opposing wall. |
 | `mirror_rank` | The donor and its interior neighbours lack full polynomial rank at the requested degree. The check uses per-axis spacing and pivoted QR with relative tolerance `max(samples, terms) * eps(T)`. |
@@ -73,10 +74,11 @@ the boundary condition. The degree diagnostic uses the direct boundary fit
 with the wall state requested by the boundary operator. Block reconstruction
 can check reproduction at the wall as well.
 
-`ParticleGrid` checks mesh trees by default and logs one summary if there are
-warnings. Pass `geometry_check = :strict` to stop with a
-[`GeometryCheckError`](@ref) containing the report, or `geometry_check = :off`
-to skip the diagnostics. Pass `geometry_options = GeometryOptions(...)` to
+`ParticleGrid` defaults to `geometry_check = :warn` for mesh trees. Every CAD
+grid build runs the host preflight, including existing configurations, and
+logs one summary if there are warnings. Set `geometry_check = :off` to skip
+the additional setup time. Use `geometry_check = :strict` to stop with a
+[`GeometryCheckError`](@ref) on warnings, including unresolved probes. Pass `geometry_options = GeometryOptions(...)` to
 change thresholds. [`build_particle_grid`](@ref) stores the report under
 `context[:GeometryReport]` before device transfer. The check runs on host arrays.
 
@@ -88,7 +90,8 @@ finding counts are directed sample hits. Curvature, sag, edge and conditioning
 counts are facets, while patch counts are connected patches. Examples are
 ordered from worst measurement and contain world-space coordinates, leaf IDs
 in tree traversal order, and input facet IDs. A box uses its axis-face tag as
-its facet ID.
+its facet ID. The domain window bounds box-face sampling, including for boxes
+used to clip another shape.
 
 Unsupported leaves mark the geometry as not screened and disable width
 measurements because unknown surfaces can interrupt the rays. The report can
@@ -105,9 +108,12 @@ samples can still change the inferred connectivity.
 
 Curvature and tessellation metrics describe the whole facet when any part of
 it is sampled as exposed. Probe size accounts for roundoff in the facet
-normal direction. Coverage reports `unresolved` when a local probe cannot
-reliably be placed, and `sampling_limited` when a triangle reaches the
-subdivision cap.
+normal direction. When the initial probe steps across a nearby opposite
+face, the check tries a shorter representable step. Coverage reports
+`unresolved` when it cannot reliably place the probe. Moving the geometry
+closer to the origin or using higher precision can help when coordinate
+roundoff limits the probe. Coverage reports `sampling_limited` when a
+triangle reaches the subdivision cap.
 Geometry already lost during CAD conversion is invisible to this check.
 Mesh constructors retain their topology, orientation and conditioning checks
 and assume the input is free of self-intersections. They catch some
