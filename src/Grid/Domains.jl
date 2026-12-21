@@ -337,6 +337,97 @@ function _check_static_periodic_seams(geom::GeometricDomain{GEO, D, T}, dx) wher
     return nothing
 end
 
+# Only known read-only shapes go through the threaded host loops. A tag map can be a
+# user callback even in an otherwise built-in tree, and a Moving can call a user pose.
+_threadsafe_grid_shape(::Any) = false
+_threadsafe_grid_shape(::Union{Cuboid, Ball, HalfSpace, Cylinder, PolylineShape, TriangleSurface}) = true
+_threadsafe_grid_shape(s::Union{ComplementShape, Translated, Rotated, Extruded}) = _threadsafe_grid_shape(s.shape)
+_threadsafe_grid_shape(s::Tagged) = s.tag isa Int && _threadsafe_grid_shape(s.shape)
+_threadsafe_grid_shape(s::Union{UnionShape, IntersectionShape}) = all(_threadsafe_grid_shape, s.shapes)
+
+function _threaded_grid_queries(geom::GeometricDomain{GEO, D, T}, n) where {GEO, D, T}
+    return Threads.nthreads() > 1 && n >= 4096 && T <: Union{Float32, Float64} && !has_moving_pieces(geom) &&
+           geom.is_interior isa _ShapeInside && geom.is_interior.shape === geom.shape &&
+           geom.get_tag isa _ShapeTag && geom.get_tag.shape === geom.shape &&
+           _threadsafe_grid_shape(geom.shape)
+end
+
+function _foreach_grid_query(body, n, args)
+    # Creating Julia tasks advances the caller's RNG state used to seed child
+    # tasks, even though it leaves the caller's own random stream alone.
+    rng = Random.default_rng()
+    state = copy(rng)
+    try
+        foreach_particle(body, ThreadsBackend(), n, args)
+    finally
+        copy!(rng, state)
+    end
+    return nothing
+end
+
+@inline function _tag_and_wall!(i, positions, tags, is_boundary, normals, distances, curvatures, geom, n_inner)
+    pos = positions[i]
+    tag = geom.get_tag(pos)
+    tags[i] = tag
+    is_boundary[i] = tag != 0
+    # Without a shape the independently supplied tag and interior callbacks must agree.
+    (geom.shape === nothing && (tag == 0) != (i <= n_inner)) &&
+        throw(ArgumentError("GeometricDomain: get_tag($pos) = $tag, but is_interior($pos) = $(i <= n_inner): the tag " *
+                            "function must return 0 exactly at interior points and a boundary tag ≥ 1 everywhere else"))
+    normals[i], distances[i], curvatures[i] = _ghost_geometry_curv(geom, pos)
+    return nothing
+end
+
+@enum _LatticeClass::UInt8 _LATTICE_INTERIOR _LATTICE_NEAR_WALL _LATTICE_GHOST
+
+@inline function _classify_lattice(geom, wrap, lattice, jitter, h_snap)
+    pos = wrap(lattice + jitter)
+    geom.is_interior(pos) && return pos, _LATTICE_INTERIOR
+    if !iszero(jitter) && geom.is_interior(lattice)
+        # The jitter carried an interior lattice point (e.g. one on a wall) across the wall: it is reflected
+        # back inside instead of becoming a ghost that sits almost on the wall. Such ghosts (about half of a
+        # jittered wall row, down to 1e-3 dx outside) are slaved to the interior next to them every stage;
+        # with them MirrorBC did not converge (channel along a wall, N = 20/40/80: max error 0.32/0.32/0.35)
+        # and OutflowBC lost accuracy (0.23 at N = 80), without them both converge (0.28/0.062/0.023 and
+        # 0.032, exact ghosts 0.026).
+        return _reflect_inside(geom, pos, lattice, wrap), _LATTICE_INTERIOR
+    end
+    # The signed distance can be a lower bound outside a combined shape.
+    geom.shape !== nothing && signed_distance(geom.shape, pos) < h_snap && return pos, _LATTICE_NEAR_WALL
+    return pos, _LATTICE_GHOST
+end
+
+@inline _lattice_jitter(rng, rand_f::Space{D, T}) where {D, T} =
+    Space{D, T}(ntuple(@inline(d -> rand_f[d] * (rand(rng, T) * 2 - 1)), Val(D)))
+
+@inline function _classify_lattice!(i, positions, classes, jitters, indices, offset, lattice_at, geom, wrap, h_snap)
+    positions[i], classes[i] = _classify_lattice(geom, wrap, lattice_at(indices[offset + i]), jitters[i], h_snap)
+    return nothing
+end
+
+function _classify_lattice_chunks!(inner, near_wall, ghosts, indices, lattice_at, geom, wrap, h_snap, rng, rand_f)
+    # Bound scratch independently of the canvas size. Draw even zero-amplitude jitters
+    # on the caller's task and compact in the original Cartesian order after each launch.
+    chunk_size = min(length(indices), 16_384)
+    positions = similar(inner, chunk_size)
+    classes = Vector{_LatticeClass}(undef, chunk_size)
+    jitters = similar(positions)
+    for offset in 0:chunk_size:(length(indices) - 1)
+        n = min(chunk_size, length(indices) - offset)
+        for i in 1:n
+            jitters[i] = _lattice_jitter(rng, rand_f)
+        end
+        args = (positions, classes, jitters, indices, offset, lattice_at, geom, wrap, h_snap)
+        _foreach_grid_query(_classify_lattice!, n, args)
+        for i in 1:n
+            class = classes[i]
+            target = class === _LATTICE_INTERIOR ? inner : class === _LATTICE_NEAR_WALL ? near_wall : ghosts
+            push!(target, positions[i])
+        end
+    end
+    return nothing
+end
+
 """
     get_points(cd::ComputationalDomain, geom::GeometricDomain; nominal_dx, interp_range_factor, randomness, rng)
 
@@ -383,7 +474,13 @@ function get_points(
     wall_hi = ntuple(d -> cd.is_periodic[d] ? -1 : _wall_index(geom.maxs[d], cd.canvas_mins[d], dxs_f[d]), Val(D))
     # A jittered point that left a periodic axis belongs to the other end: classifying it before wrapping made it
     # a (frozen) boundary particle at the seam.
-    wrap(p) = Space{D, T}(ntuple(d -> cd.is_periodic[d] ? _wrap_periodic(p[d], geom.mins[d], cd.L_wrap[d]) : p[d], Val(D)))
+    @inline wrap(p) = Space{D, T}(ntuple(@inline(d ->
+        cd.is_periodic[d] ? _wrap_periodic(p[d], geom.mins[d], cd.L_wrap[d]) : p[d]), Val(D)))
+    @inline lattice_at(I) = Space{D, T}(ntuple(Val(D)) do d
+        @inline
+        j = I[d] - 1
+        j == wall_lo[d] ? geom.mins[d] : j == wall_hi[d] ? geom.maxs[d] : cd.canvas_mins[d] + j * dxs_f[d]
+    end)
     # Points less than h/2 outside a wall (shape-based domains) are snapped onto it, see `_snap_near_wall!`
     h_snap = minimum(dxs_f) / 2
     near_wall = Space{D, T}[]
@@ -404,31 +501,25 @@ function get_points(
         push!(inner_points, p)
         return nothing
     end
-    for I in CartesianIndices(Ns_total)
-        lattice = Space{D, T}(ntuple(Val(D)) do d
-            j = I[d] - 1
-            j == wall_lo[d] ? geom.mins[d] : j == wall_hi[d] ? geom.maxs[d] : cd.canvas_mins[d] + j * dxs_f[d]
-        end)
-        jitter = Space{D, T}(ntuple(d -> rand_f[d] * (rand(rng, T) * 2 - 1), Val(D)))
-        pos = wrap(lattice + jitter)
-        if geom.is_interior(pos)
-            add_interior!(pos)
-        elseif !iszero(jitter) && geom.is_interior(lattice)
-            # The jitter carried an interior lattice point (e.g. one on a wall) across the wall: it is reflected
-            # back inside instead of becoming a ghost that sits almost on the wall. Such ghosts (about half of a
-            # jittered wall row, down to 1e-3 dx outside) are slaved to the interior next to them every stage;
-            # with them MirrorBC did not converge (channel along a wall, N = 20/40/80: max error 0.32/0.32/0.35)
-            # and OutflowBC lost accuracy (0.23 at N = 80), without them both converge (0.28/0.062/0.023 and
-            # 0.032, exact ghosts 0.026).
-            add_interior!(_reflect_inside(geom, pos, lattice, wrap))     # (a reflected point can land within h/2 of a moving piece)
-        elseif geom.shape !== nothing && signed_distance(geom.shape, pos) < h_snap
-            # (the signed distance is a lower bound of the wall distance outside a combined shape)
-            push!(near_wall, pos)
-        else
-            push!(ghost_candidates, pos)
+    indices = CartesianIndices(Ns_total)
+    if _threaded_grid_queries(geom, length(indices))
+        _classify_lattice_chunks!(inner_points, near_wall, ghost_candidates, indices, lattice_at, geom, wrap,
+                                  h_snap, rng, rand_f)
+    else
+        for I in indices
+            lattice = lattice_at(I)
+            jitter = _lattice_jitter(rng, rand_f)
+            pos, class = _classify_lattice(geom, wrap, lattice, jitter, h_snap)
+            if class === _LATTICE_INTERIOR
+                add_interior!(pos)
+            elseif class === _LATTICE_NEAR_WALL
+                push!(near_wall, pos)
+            else
+                push!(ghost_candidates, pos)
+            end
         end
     end
-    
+
     _snap_near_wall!(inner_points, ghost_candidates, near_wall, geom, h_snap, wrap)
     # (the region must end inside the box on the non-periodic axes, see `_check_closed_box`)
     for p in inner_points, d in 1:D
@@ -443,25 +534,20 @@ function get_points(
     positions = vcat(inner_points, surviving_ghosts)
     N = length(positions)
     
-    is_boundary = zeros(Bool, N)
+    is_boundary = zeros(Bool, N)  # one byte per particle for independent threaded writes
     tags = zeros(Int, N)
     volumes = fill(prod(dxs_f), N)
     normals = Vector{Space{D, T}}(undef, N)
     wall_distances = Vector{T}(undef, N)
     wall_curvatures = Vector{Space{D, T}}(undef, N)
 
-    n_inner = length(inner_points)
-    for i in 1:N
-        pos = positions[i]
-        tag = geom.get_tag(pos)
-        tags[i] = tag
-        is_boundary[i] = (tag != 0)
-        # A domain without a shape decides interior particles by its tag function: it must agree with `is_interior`
-        # (the shape path guarantees it, `_checked_tag`). A tag 0 at a ghost-band corner made outside points interior.
-        (geom.shape === nothing && (tag == 0) != (i <= n_inner)) &&
-            throw(ArgumentError("GeometricDomain: get_tag($pos) = $tag, but is_interior($pos) = $(i <= n_inner): the tag " *
-                                "function must return 0 exactly at interior points and a boundary tag ≥ 1 everywhere else"))
-        normals[i], wall_distances[i], wall_curvatures[i] = _ghost_geometry_curv(geom, pos)
+    args = (positions, tags, is_boundary, normals, wall_distances, wall_curvatures, geom, length(inner_points))
+    if _threaded_grid_queries(geom, N)
+        _foreach_grid_query(_tag_and_wall!, N, args)
+    else
+        for i in 1:N
+            _tag_and_wall!(i, args...)
+        end
     end
     return positions, is_boundary, tags, volumes, Tuple(dxs_f), normals, wall_distances, wall_curvatures
 end

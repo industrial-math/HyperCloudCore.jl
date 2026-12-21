@@ -13,6 +13,8 @@ break.
   setups. Set `geometry_check = :off` to skip that cost or `:strict` to stop on warnings,
   including unresolved surface or grid probes.
 
+- Large grids on built-in shapes now use Julia threads during construction while preserving the seeded cloud.
+
 ## 0.12.2 (2026-12-20)
 
 - Set `conservative_plain_weights = true` for streamed MUSCL with a linear divergence fit on fixed clouds to
