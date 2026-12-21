@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Static weighted linear fits can precompute their geometric weights for HyperCloud’s lagged open-flow boundaries.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.

@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+- The body-load fitting code can precompute weighted linear rows for repeated queries on a static cloud.
+
 ## 0.12.3 (2026-12-21)
 
 ### Added

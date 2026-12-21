@@ -599,8 +599,7 @@ _keep_all(i) = true
     u = clamp((s - T(_FIT_S0)) / T(_FIT_S1 - _FIT_S0), zero(T), one(T))
     return u * u * (3 - 2u)
 end
-function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}}, x::Space{D, T}, r::T, degree::Int,
-                 keep::F = _keep_all) where {D, T, K, F}
+function _fit_support(bins::_PointBins{D, T}, pos, x::Space{D, T}, r::T, keep) where {D, T}
     ranges = ntuple(Val(D)) do d
         c = floor(Int, x[d] / bins.h[d])
         nr = ceil(Int, r / bins.h[d])
@@ -625,6 +624,13 @@ function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}
             push!(idx, i); push!(ws, w)
         end
     end
+    return idx, ws
+end
+
+function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}}, x::Space{D, T}, r::T, degree::Int,
+                 keep::F = _keep_all) where {D, T, K, F}
+    idx, ws = _fit_support(bins, pos, x, r, keep)
+    r2 = r * r
     isempty(idx) && return nothing
     sw = sum(ws)
     s0 = zero(SVector{K, T}); b1 = zero(Space{D, T})
@@ -649,6 +655,31 @@ function _fit_at(bins::_PointBins{D, T}, pos, vals::AbstractVector{SVector{K, T}
         G += (φ / E.values[k]) * (v * (v' * (B / sw)))
     end
     return mean - (G' * xb), sw
+end
+
+# The same fit as a row of a linear operator, for a static stencil used repeatedly. Precompute only the
+# geometric factors: sum(coefficients[k] * values[indices[k]]) applies the fit to any scalar or vector field.
+function _fit_row(bins::_PointBins{D, T}, pos, x::Space{D, T}, r::T, keep = _keep_all) where {D, T}
+    idx, ws = _fit_support(bins, pos, x, r, keep)
+    isempty(idx) && return nothing
+    sw = sum(ws)
+    offsets = [_wrapped_diff(pos[i], x, bins.L, bins.invL) for i in idx]
+    xb = sum(w * dx for (w, dx) in zip(ws, offsets)) / sw
+    centered = [dx - xb for dx in offsets]
+    C = sum(w * (dx * dx') for (w, dx) in zip(ws, centered)) / sw
+    E = eigen(Symmetric(C))
+    lever = sum(abs2, xb) + T(_FIT_KAPPA) * r * r
+    direction = zero(Space{D, T})
+    for k in 1:D
+        φ = _fit_ramp(E.values[k] / lever)
+        φ > zero(T) || continue
+        v = E.vectors[:, k]
+        direction += (φ / E.values[k]) * (v' * xb) * v
+    end
+    # The fit of the gradient subtracts the mean of the values before forming the cross-covariance.
+    correction = sum(w * (direction' * dx) for (w, dx) in zip(ws, centered)) / sw
+    weights = [(w / sw) * (one(T) - direction' * dx + correction) for (w, dx) in zip(ws, centered)]
+    return idx, weights, sw
 end
 
 """
