@@ -10,6 +10,17 @@ changelog.
 
 ## [Unreleased]
 
+### Changed
+
+- Conservative plain-weight setup checks Cholesky fill before forming numeric factors. Large components
+  using the conjugate-gradient fallback split the normal-operator sweep over host threads and preserve
+  the order of additions within each row. Serial and threaded sweeps share the compiled edge correction
+  and produce identical bytes for the same inputs and build, in every supported dimension and for any
+  partition count and backend. Comparisons with the previous release matched byte for byte with default
+  compiler settings. The previous release could round differently under `--inline=no`.
+- Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
+  In the 72×72 diffuse BGK disc and static cylinder controls on KA CPU, the load
+  downloads fell by over 94% and forces and torques matched the full-cloud fit bit for bit.
 - The body-load fitting code can precompute weighted linear rows for repeated queries on a static cloud.
 ### Added
 
@@ -55,6 +66,10 @@ changelog.
   per particle on the KernelAbstractions CPU backend. The final fields matched bit for bit after five steps.
   Host estimates work with a device backend selected. The default `allocated` estimate includes any retained
   reverse slots from a reservation after a geometry change or when the cache uses only part of its capacity.
+
+### Added
+
+- Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
 
 ## 0.12.3 (2026-12-21)
 
