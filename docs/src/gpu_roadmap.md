@@ -345,3 +345,11 @@ with the Polyester path to round-off (the OpenCL compiler contracts floating-poi
 
 Measured step times on CPUs and GPUs, and the history of the block kernels on NVIDIA GPUs, are on the
 [Benchmarks](@ref) page.
+
+### Static fit rows for external diagnostics
+
+HyperCloud's lagged open-flow runs build compact, indexed fit rows from the same weighted support used
+by the host body-load fit. The host computes the row weights once from the static geometry. HyperCloud
+launches the donor moment gather, fit evaluation and tagged Maxwellian write with `foreach_particle`.
+A single part keeps donor moments on its device. A split exchanges partial moments of the indexed
+donors across parts. Snapshots and checkpoints follow the normal block-run data path.

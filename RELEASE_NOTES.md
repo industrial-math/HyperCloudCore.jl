@@ -7,6 +7,7 @@ break.
 
 ## Unreleased
 
+- Static weighted linear fits can precompute their geometric weights for HyperCloud’s lagged open-flow boundaries.
 - Pairwise conservative wall faces with prescribed static faces work across `BlockDevices` parts. Each part must use
   the same closing tags, face settings and ordered layer and band indices.
 - Construct a split state with `BlockDevices(eq, parts)`. The constructor validates the parts and allocates its

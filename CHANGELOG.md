@@ -10,6 +10,7 @@ changelog.
 
 ## [Unreleased]
 
+- The body-load fitting code can precompute weighted linear rows for repeated queries on a static cloud.
 ### Added
 
 - Split block steppers support pairwise conservative wall faces with prescribed static faces. They exchange compact layer half fluxes and per-species band residuals in part order and share a single emission correction.
