@@ -633,7 +633,8 @@ end
     wall_acc   = _wall_zero(muscl.flux, eq)
     side_i     = _interface_side(strategy, pg, i)     # (what the interface orders of its pairs need of the particle)
 
-    @inbounds for global_idx in nb_slice
+    # The wall pass walks the full neighbour row, so its ordinal also indexes the compact reverse row.
+    @inbounds for (q, global_idx) in enumerate(nb_slice)
         dist_k = dist_all[global_idx]
         j_idx  = nb_indices[global_idx]
         if _wall_skips(muscl.flux, pg, j_idx)       # (the emission pass of `WallFaces`: only the ghosts of its walls)
@@ -669,7 +670,7 @@ end
         # (what the wall faces' residual needs of the pair besides: the cached full-order slot weights, the distance, whether
         # it is below the full order and the sorted fluxes; nothing reads them for another flux. The weights go in as the
         # buffer, read at the slot only by the faces: without the divergence cache `dw` is empty)
-        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, wall_i, wall_k, w_k, dir, F_num, f_L, f_R,
+        wall_acc = _wall_accumulate(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, q, wall_i, wall_k, w_k, dir, F_num, f_L, f_R,
                                     (dw, dist_k, below, F_L, F_R))
 
         dwv = _frame_dw(eq, f_i, fij, fji)                                   # w_ij − w_i (zero outside the Lagrangian frame)
@@ -697,7 +698,7 @@ end
             jump = fji - fij
             diss = (T(0.5) * sum(s_ij .* e_k)) * jump
             acc -= diss
-            wall_acc = _wall_moment(muscl.flux, wall_acc, eq, pg, i, j_idx, global_idx, s_ij, diss, jump, muscl.mweights)
+            wall_acc = _wall_moment(muscl.flux, wall_acc, eq, pg, i, j_idx, q, s_ij, diss, jump, muscl.mweights)
         end
     end
     _store_volume_rate!(eq, i, acc_w)

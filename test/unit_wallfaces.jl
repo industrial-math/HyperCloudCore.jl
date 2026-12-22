@@ -6,6 +6,8 @@
 
 @isdefined(block_pg_1d) || include("block_helpers.jl")      # (the transport, `advance!`, `block_vs_full` of the block tests)
 
+struct ForeignBackend <: HyperCloudCore.KA.Backend end
+
 struct EmitWall
     closing::Bool
     locally::Bool                # the emission made per particle (as for a wall whose face depends on the gas)
@@ -235,10 +237,25 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         function run(backend)
             set_backend!(backend)
             try
+                HC = HyperCloudCore
                 pg = full_grid(true)
-                ts = GeneralRKTimeStepper(eq_f, scheme(8, wall_faces(RusanovFlux(), eq_f, pg)), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+                if backend isa KABackend
+                    nd = HC.with_slot_layout(pg.neighbor, pg.meta.N, HC.SlotMajorSlots)
+                    pg = ParticleGrid(pg.meta, pg.geometry, pg.domain, pg.core, pg.shared, nd, pg.reorder, pg.bins, pg.mover, pg.rhos)
+                end
+                w = wall_faces(RusanovFlux(), eq_f, pg)
+                sc = scheme(8, w)
+                ts = GeneralRKTimeStepper(eq_f, sc, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+                HC._exact_sizes!(pg, sc)
                 m = content(pg)
                 advance!((t, d) -> ts(eq_f, pg, t, d), 0.3, dt)
+                if backend isa KABackend
+                    N = pg.meta.N
+                    active = count(!iszero, @view w.role[1:N])
+                    @test 0 < active < N
+                    @test length(w.rev) == active * pg.meta.max_nb
+                    @test w.host.rev_start[findall(!iszero, @view w.role[1:N])] == 1:active
+                end
                 return [pg.rhos[i] for i in 1:pg.meta.N], content(pg) / m - 1
             finally
                 set_backend!(PolyesterBackend())
@@ -252,6 +269,7 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
 
     @testset "The memory budget counts the faces' arrays; a reserved run stays inside it" begin
         # standard pipeline
+        HC = HyperCloudCore
         pg = full_grid(true)
         sc0 = scheme(8, RusanovFlux())
         w = wall_faces(RusanovFlux(), eq_f, pg)
@@ -262,12 +280,40 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         e1 = memory_estimate(pg, ts, sc; particles = 1000, slots = 5000)
         # role, the tag of the moving wall, the half fluxes, the (empty) half fluxes in a wall's frame and local face, five
         # vectors of one number and one factor array per stage; the partners' face vectors per slot
-        @test e1.per_particle - e0.per_particle == 1 + 4 + 2 * 8 + 1 + 1 + 5 * 8 + 3 * 8
-        @test e1.per_slot - e0.per_slot == 2 * 8
-        reserve!(pg, ts, sc; limit = 2 * memory_estimate(pg, ts, sc).bytes)
+        row_bytes = 1 + 4 + sizeof(Int) + 2 * 8 + 1 + 1 + 5 * 8 + 3 * 8
+        rev_bytes = 2 * 8
+        @test e1.per_particle - e0.per_particle == row_bytes
+        @test e1.per_slot - e0.per_slot == rev_bytes
+        @test e1.bytes - e0.bytes == 1000 * row_bytes + 5000 * rev_bytes
+        N = pg.meta.N
+        active_slots = sum(length(pg.neighbor.ranges[i]) for i in 1:N if !iszero(w.role[i]))
+        @test 0 < active_slots < HC._slots_needed(pg)
+        @test memory_estimate(pg, ts, sc).bytes - memory_estimate(pg, ts0, sc0).bytes == N * row_bytes + active_slots * rev_bytes
+        HC._exact_sizes!(pg, sc)
+        @test (length(w.role), length(w.wtag), length(w.host.rev_start)) == (N, N, N)
+        reservation = reserve!(pg, ts, sc; limit = 2 * memory_estimate(pg, ts, sc).bytes)
+        @test reservation.bytes == memory_estimate(pg, ts, sc; reservation.particles, reservation.slots).bytes
+        @test w.rev.fixed && length(w.rev) == active_slots
+        @test w.host.rev_start.fixed && length(w.host.rev_start) == reservation.particles
+        function row_starts(pg, w)
+            starts = zeros(Int, pg.meta.N)
+            next = 1
+            for i in eachindex(starts)
+                iszero(w.role[i]) && continue
+                starts[i] = next
+                next += length(pg.neighbor.ranges[i])
+            end
+            return starts
+        end
         m = content(pg)
+        @test w.host.rev_start[1:N] == row_starts(pg, w)
         advance!((t, d) -> ts(eq_f, pg, t, d), 0.2, dt)                     # (a fixed buffer that had to grow throws)
         @test abs(content(pg) / m - 1) < 1e-12 && w.role.fixed && w.rev.fixed && all(a -> a.fixed, w.host.applied)
+        w.closing[1] = false
+        pg.neighbor(pg)
+        prepare_geometry!(sc, pg)
+        @test 0 < w.host.rev_slots < active_slots
+        @test w.host.rev_start[1:N] == row_starts(pg, w)
         # block pipeline: the residuals of a launch's blocks as well
         pg_b = grid(2, true)
         bs = BlockState(eq_b, pg_b)
@@ -276,10 +322,34 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         scb = scheme(2, wb)
         ts_b = BlockTimeStepper(eq_b, scb, RK3_SSP_Tableau(Float64))
         eb = memory_estimate(pg_b, ts_b, bs, scb)
-        reserve!(pg_b, ts_b, bs, scb; limit = 2 * eb.bytes)
+        rb = reserve!(pg_b, ts_b, bs, scb; limit = 2 * eb.bytes)
+        @test wb.rev.fixed && length(wb.rev) == rb.slots
         mb = content(pg_b, bs)
         advance!((t, d) -> ts_b(eq_b, pg_b, bs, t, d), 0.2, dt)
         @test abs(content(pg_b, bs) / mb - 1) < 1e-12 && wb.slot.fixed
+    end
+
+    @testset "Host preflight and retained wall-slot capacity" begin
+        HC = HyperCloudCore
+        pg = full_grid(true)
+        w = wall_faces(RusanovFlux(), eq_f, pg)
+        sc = scheme(8, w)
+        ts = GeneralRKTimeStepper(eq_f, sc, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        particles, slots = pg.meta.N, HC._slots_needed(pg)
+        previous = get_backend()
+        e, r = try
+            set_backend!(ForeignBackend())
+            e = memory_estimate(pg, ts, sc)
+            limit = memory_estimate(pg, ts, sc; particles, slots).bytes
+            e, reserve!(pg, ts, sc; limit, tolerance = 0, slots_per_particle = slots // particles)
+        finally
+            set_backend!(previous)
+        end
+        @test (r.particles, r.slots) == (particles, slots)
+        ts(eq_f, pg, 0.0, dt)
+        live = memory_estimate(pg, ts, sc)
+        @test live.bytes == e.bytes < live.allocated == r.bytes
+        @test live.allocated - live.bytes == (length(w.rev) - w.host.rev_slots) * sizeof(eltype(w.rev))
     end
 
     @testset "A wall at rest whose emission is made per particle: the run of the wall at rest" begin
@@ -421,13 +491,14 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
             # Reuse the wall wrapper with a different owner of the cached weights.
             HC = HyperCloudCore
             nb = projected.neighbor
-            outer_pairs = [(i, k, nb.indices[k]) for i in 1:projected.meta.N if w.role[i] == 0x03
-                           for k in nb.ranges[i] if w.rev[k][1] == 1]
+            band = HC._BandFaces(w)
+            outer_pairs = [(i, q, nb.indices[k]) for i in 1:projected.meta.N if w.role[i] == 0x03
+                           for (q, k) in enumerate(nb.ranges[i]) if HC._reverse_face(band, i, q)[1] == 1]
             @test !isempty(outer_pairs)
             function reverse_error(scheme)
-                return maximum(outer_pairs) do (i, k, j)
+                return maximum(outer_pairs) do (i, q, j)
                     kj = HC._reverse_slot(nb.indices, nb.ranges, j, i)
-                    norm(w.rev[k][SVector(2, 3)] - (2 * projected.core.volumes[j]) * scheme.dweights[kj])
+                    norm(HC._reverse_face(band, i, q)[SVector(2, 3)] - (2 * projected.core.volumes[j]) * scheme.dweights[kj])
                 end
             end
             projected_scheme = step.divergence_interpolator
@@ -450,10 +521,12 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         @test all(i -> (role[i] == 0x03) == (!pg.core.is_boundary[i] && role[i] ∉ (0x01, 0x02) && any(j -> role[j] == 0x01, nbr(i))), 1:pg.meta.N)
         # Check the slots of the three rings, where the reverse weights are populated. A stencil cut by the wall
         # gives some tied pairs a transverse face-vector component.
-        dist, rev = HyperCloudCore.get_distances(pg), w.rev
-        near_slots = (k for i in findall(!iszero, role) for k in pg.neighbor.ranges[i])
-        @test any(rev[k][1] > 0 && any(iszero, dist[k]) && abs(rev[k][2 + (iszero(dist[k][1]) ? 0 : 1)]) > 1e-8
-                  for k in near_slots)
+        dist, band = HyperCloudCore.get_distances(pg), HyperCloudCore._BandFaces(w)
+        near_slots = ((i, q, k) for i in findall(!iszero, role) for (q, k) in enumerate(pg.neighbor.ranges[i]))
+        @test any(near_slots) do (i, q, k)
+            rev = HyperCloudCore._reverse_face(band, i, q)
+            return rev[1] > 0 && any(iszero, dist[k]) && abs(rev[2 + (iszero(dist[k][1]) ? 0 : 1)]) > 1e-8
+        end
         # the box
         _, _, _, cb = vessel_run(closed(Tagged(Cuboid((0.1, 0.1), (0.9, 0.9)), 1)))
         @test abs(cb) < 1e-13
@@ -475,7 +548,11 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         slots = pa.neighbor.ranges[p]
         how, ok = HyperCloudCore._dynamic_weights(Val(2), Val(1), ma, slots, pa)
         da = HyperCloudCore.get_distances(pa)
-        @test ok && any(k -> wa.rev[k][1] == 0.5 && any(<(0), ma.dweights[k] .* HyperCloudCore._slot_weight(how, ma, k, da[k], pa)), slots)
+        aligned_band = HyperCloudCore._BandFaces(wa)
+        @test ok && any(enumerate(slots)) do (q, k)
+            return HyperCloudCore._reverse_face(aligned_band, p, q)[1] == 0.5 &&
+                any(<(0), ma.dweights[k] .* HyperCloudCore._slot_weight(how, ma, k, da[k], pa))
+        end
         K = ta.K_E_stages[1]
         HyperCloudCore.compute_explicit_rhs!(ta, eq2, pa, K, ta.K_X_stages[1], ta.K_V_stages[1], ta.V_stages[1], pa.rhos, 0.0, true)
         @test abs(sum(pa.core.volumes[i] * sum(K[i]) for i in 1:pa.meta.N if !pa.core.is_boundary[i])) < 1e-12

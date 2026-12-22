@@ -152,9 +152,14 @@ block-major state array `Y`.
 function wall_local_face end
 
 # Host-side state of the wall faces (not part of the kernel form)
-mutable struct _WallFacesHost
+mutable struct _WallFacesHost{VI <: AbstractVector{Int}}
     moving::Vector{Tuple{Int, Int}}   # (tag, piece) of the closing tags of moving pieces: their motion is refreshed before every pass
-    version::Int                 # the geometry version the roles belong to
+    version::Int                 # the geometry version of the reverse face vectors
+    rows_version::Int            # the geometry version of the role and reverse-row layout
+    rows_owner::WeakRef          # the neighbour ranges that own that layout
+    rev_start::VI                # first reverse slot of each particle (0 outside the three wall rings)
+    rev_slots::Int
+    rev_stride::Int
     volume_version::Int          # the particle volumes used by the reverse face vectors
     weight_owner::WeakRef        # the slot weights used by the reverse face vectors
     applied::Vector{Any}         # per stage: the factor μ that the stage's right-hand side holds (same storage as `mu`)
@@ -190,7 +195,7 @@ struct WallFaces{F <: NumericalFluxFunction, SHARED, LOC, P, L, T, VB <: Abstrac
     motion::VM           # per boundary tag: the rigid motion of the tag's piece at the time of the pass, (v, Ω, c) (zero: at rest)
     wtag::VW             # per band particle: the tag of the wall with local faces next to it (0: none), in whose frame its residual is taken
     role::VU             # per particle: 0, 1 (band), 2 (layer), 3 (the outer ring behind the band)
-    rev::VD              # per neighbour slot of a band particle: σ and the partner's face vector 2 V_j c_ji (σ = 0: the slot does not count)
+    rev::VD              # per neighbour slot of each particle in the three wall rings: σ and the partner's face vector 2 V_j c_ji (σ = 0: the slot does not count)
     half::VH             # per layer particle: the half mass fluxes of its state (`_wall_halves`, before the flux pass)
     lhalf::VQ            # per layer particle next to a wall with local faces: those of its state and of its emission in the wall's frame
     loc::VL              # per layer particle next to a wall with local faces: its local face
@@ -330,7 +335,8 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block,
-                                               _WallFacesHost(moving, -1, -1, WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks))
+                                               _WallFacesHost(moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
+                                                              WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks))
 end
 # The block pipeline's table of the conserved quantity of every block: `wall_mass(BlockOf(eq, b), U)` is linear in `U`, so it
 # is `m_b ⋅ U`, and the species `wall_block_species(eq, b)`. The kernels read them from the table instead of evaluating the
@@ -736,8 +742,8 @@ end
 @inline _wall_particle(::NumericalFluxFunction, eq, pg, U, i) = nothing
 @inline _wall_states(::NumericalFluxFunction, eq, pg, U, i, j, wall_i, fij, fji, c, dir) = (fij, fji, nothing)
 @inline _wall_zero(::NumericalFluxFunction, eq) = nothing
-@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, k, wall_i, wall_k, c, dir, F_num, f_L, f_R, pair) = acc
-@inline _wall_moment(::NumericalFluxFunction, r, eq, pg, i, j, k, s, diss, jump, weights) = r
+@inline _wall_accumulate(::NumericalFluxFunction, acc, eq, pg, i, j, k, q, wall_i, wall_k, c, dir, F_num, f_L, f_R, pair) = acc
+@inline _wall_moment(::NumericalFluxFunction, r, eq, pg, i, j, q, s, diss, jump, weights) = r
 @inline _wall_skips(::NumericalFluxFunction, pg, j) = false
 @inline _wall_store!(::NumericalFluxFunction, eq, i, acc) = nothing
 
@@ -767,11 +773,15 @@ Adapt.adapt_structure(to, p::_PlainFaces) = _PlainFaces(adapt(to, p.inner))
 # the wrapped flux for every interior pair, the slots of the ghosts of closing walls skipped (their pairs are the layer's
 # wall pairs, `_wall_pair_body!`, after the pass), and the residual of the interior pairs as the only accumulator. A
 # work-item carries the tag of the moving wall next to its particle and one residual.
-struct _BandFaces{W <: WallFaces} <: NumericalFluxFunction
+struct _BandFaces{W <: WallFaces, A <: AbstractVector{Int}} <: NumericalFluxFunction
     w::W
+    rev_start::A
+    rev_stride::Int
 end
-Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w))
-@inline _slot_view(b::_BandFaces, off::Int, len::Int) = _BandFaces(_slot_view(b.w, off, len))
+_BandFaces(w::WallFaces) = _BandFaces(w, w.host.rev_start, w.host.rev_stride)
+Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w), adapt(to, b.rev_start), b.rev_stride)
+@inline _slot_view(b::_BandFaces, off::Int, len::Int) = _BandFaces(_slot_view(b.w, off, len), b.rev_start, b.rev_stride)
+@inline _reverse_face(b::_BandFaces, i, q) = @inbounds b.w.rev[b.rev_start[i] + (q - 1) * b.rev_stride]
 @inline (b::_BandFaces)(f_L, f_R, F_L, F_R, eq) = b.w.inner(f_L, f_R, F_L, F_R, eq)
 @inline _aligned_dissipation(b::_BandFaces) = _aligned_dissipation(b.w.inner)
 @inline _dissipation_direction(b::_BandFaces, w_k, dist_k, below::Bool) = _dissipation_direction(b.w.inner, w_k, _untied(dist_k), below)
@@ -788,12 +798,13 @@ Adapt.adapt_structure(to, b::_BandFaces) = _BandFaces(adapt(to, b.w))
 # sorts the actual flux differently after an order drop, the reference terms cancel. At the edge (σ = 1), F_ref uses
 # the ordering of the plain partner at its cached weight. Wherever F_ref and F*_ij agree, combine their coefficients
 # first to retain the arithmetic of the full-order pair defect.
-@inline _wall_accumulate(b::_BandFaces, r, eq, pg, i, j, k, wt, wall_k, c, dir, F_num, f_L, f_R, pair) =
-    _band_residual(b.w, r, eq, eq, pg, i, j, k, wt, c, dir, F_num, f_L, f_R, pair)
+@inline _wall_accumulate(b::_BandFaces, r, eq, pg, i, j, k, q, wt, wall_k, c, dir, F_num, f_L, f_R, pair) =
+    _band_residual(b, r, eq, eq, pg, i, j, k, q, wt, c, dir, F_num, f_L, f_R, pair)
 # (`feq` the equation of the flux pass, `eq` that of the conserved quantities)
-@inline function _band_residual(w::WallFaces, r, feq, eq, pg, i, j, k, wt, c::Space{D, T}, dir, F_num, f_L, f_R, pair) where {D, T}
+@inline function _band_residual(b::_BandFaces, r, feq, eq, pg, i, j, k, q, wt, c::Space{D, T}, dir, F_num, f_L, f_R, pair) where {D, T}
+    w = b.w
     @inbounds if !pg.core.is_boundary[j]
-        rv = w.rev[k]                                               # (σ, 2 V_j c̄_ji): geometry, see `_wall_rev_body!`
+        rv = _reverse_face(b, i, q)                                   # (σ, 2 V_j c̄_ji): geometry, see `_wall_rev_body!`
         σ = rv[1]
         if σ > zero(T)
             dw, dist_k, below, F_L, F_R = pair
@@ -829,19 +840,19 @@ end
 # (with moving walls the stepper takes the moving-grid path with the frame velocity zero, `ALEFrame(eq, 0)`: the pairs
 # are those of the equation itself)
 @inline _wall_zero(b::_BandFaces, eq::ALEFrame) = _wall_zero(b, eq.eq)
-@inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, wt, wall_k, c, dir, F_num, f_L, f_R, pair) =
-    _band_residual(b.w, r, eq, eq.eq, pg, i, j, k, wt, c, dir, F_num, f_L, f_R, pair)
+@inline _wall_accumulate(b::_BandFaces, r, eq::ALEFrame, pg, i, j, k, q, wt, wall_k, c, dir, F_num, f_L, f_R, pair) =
+    _band_residual(b, r, eq, eq.eq, pg, i, j, k, q, wt, c, dir, F_num, f_L, f_R, pair)
 @inline _wall_store!(b::_BandFaces, eq::ALEFrame, i, r) = _wall_store!(b, eq.eq, i, r)
 # The two directed moment terms enter the budget separately. At a plain edge only the near slot is accounted for,
 # so also take the partner's correction. The per-axis maximum speeds are invariant under exchanging the states.
-@inline function _wall_moment(b::_BandFaces, r, eq, pg, i, j, k, s::Space{D, T}, diss, jump, weights) where {D, T}
+@inline function _wall_moment(b::_BandFaces, r, eq, pg, i, j, q, s::Space{D, T}, diss, jump, weights) where {D, T}
     @inbounds begin
         isb = pg.core.is_boundary
         isb[j] && return r
         mass_eq = eq isa ALEFrame ? eq.eq : eq
         v = pg.core.volumes
         r -= (T(2) * v[i]) * _wmass(b.w, mass_eq, diss)
-        if isone(b.w.rev[k][1])
+        if isone(_reverse_face(b, i, q)[1])
             kji = _reverse_slot(pg.neighbor.indices, pg.neighbor.ranges, j, i)
             r += v[j] * sum(s .* weights[kji]) * _wmass(b.w, mass_eq, jump)
         end
@@ -902,8 +913,48 @@ function _warn_discarded_wall_faces(scheme, flux, pg)
     return nothing
 end
 
-# Sizes the per-particle arrays, classifies the particles and tabulates the partners' face vectors of the band's slots
-# (geometry: once per cloud); called before a flux pass (`prepare_geometry!`, after the scheme's slot weights `dw`)
+_wall_row_buffers(w::WallFaces) = (w.role, w.wtag, w.host.rev_start)
+
+# Classify the particles and pack the reverse rows when their geometry version or ranges owner changes.
+# In slot-major storage successive active rows are contiguous at a fixed neighbour ordinal.
+function _prepare_wall_rows!(w::WallFaces, pg::ParticleGrid, backend = get_backend())
+    N, host = pg.meta.N, w.host
+    ranges = pg.neighbor.ranges
+    if host.rows_version == pg.meta.geometry_version && host.rows_owner.value === ranges
+        return nothing
+    end
+    host.rows_version = -1
+    host.version = -1
+    host.layer = nothing
+    host.split = nothing
+    for a in _wall_row_buffers(w)
+        ensure_capacity!(a, N)
+    end
+    rings = (pg.core.is_boundary, pg.neighbor.indices, ranges)
+    args = (w.role, w.closing, pg.core.is_boundary, pg.core.tags, pg.neighbor.indices, ranges)
+    foreach_particle(_wall_layer_body!, backend, N, args)
+    # Use the tag buffer as scratch before local tags are written. Each pass reads the previous roles from a separate buffer.
+    foreach_particle(_wall_ring_body!, backend, N, (w.wtag, w.role, rings..., 0x02, 0x01))
+    foreach_particle(_wall_ring_body!, backend, N, (w.role, w.wtag, rings..., 0x01, 0x03))
+    _wall_tags!(w, pg, backend, N)
+    role = Array(view(parent(w.role), 1:N))
+    counts = eltype(ranges) === RowMajorSlots ? Array(view(parent(pg.neighbor.counts), 1:N)) : nothing
+    starts = zeros(Int, N)
+    used = 0
+    for i in eachindex(role)
+        iszero(role[i]) && continue
+        starts[i] = used + 1
+        used += counts === nothing ? 1 : counts[i]
+    end
+    N == 0 || copyto!(host.rev_start, 1, starts, 1, N)
+    host.rev_stride = counts === nothing ? used : 1
+    host.rev_slots = counts === nothing ? used * pg.meta.max_nb : used
+    host.rows_owner = WeakRef(ranges)
+    host.rows_version = pg.meta.geometry_version
+    return nothing
+end
+
+# Fill the compact reverse table with the current cached weights and particle volumes.
 _prepare_wall_faces!(::Any, pg, dw) = nothing
 _prepare_projected_weights!(::Any, pg, dw, ok) = _project_plain_weights!(dw, ok, pg, nothing)
 _prepare_projected_weights!(w::WallFaces, pg, dw, ok) = _prepare_wall_faces!(w, pg, dw, ok)
@@ -911,24 +962,19 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     N = pg.meta.N
     host = w.host
     _refresh_wall_motion!(w, pg)
+    _prepare_wall_rows!(w, pg)
     if fit === nothing && host.version == pg.meta.geometry_version && host.volume_version == pg.meta.volume_version &&
-       host.weight_owner.value === dw && length(w.role) >= N
+       host.weight_owner.value === dw
         return nothing
     end
-    for a in (w.role, w.wtag, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu)
+    for a in (w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu)
         ensure_capacity!(a, N)
     end
-    ensure_capacity!(w.rev, length(pg.neighbor.indices))
+    ensure_capacity!(w.rev, host.rev_slots)
     backend = get_backend()
-    args = (w.role, w.closing, pg.core.is_boundary, pg.core.tags, pg.neighbor.indices, pg.neighbor.ranges)
-    foreach_particle(_wall_layer_body!, backend, N, args)
-    # Use the tag buffer as scratch before local tags are written. Each pass reads the previous roles from a separate buffer.
-    rings = (pg.core.is_boundary, pg.neighbor.indices, pg.neighbor.ranges)
-    foreach_particle(_wall_ring_body!, backend, N, (w.wtag, w.role, rings..., 0x02, 0x01))
-    foreach_particle(_wall_ring_body!, backend, N, (w.role, w.wtag, rings..., 0x01, 0x03))
-    _wall_tags!(w, pg, backend, N)
     fit === nothing || _project_plain_weights!(dw, fit, pg, w.role)
-    foreach_particle(_wall_rev_body!, backend, N, (w.rev, w.role, pg.core.is_boundary, pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
+    foreach_particle(_wall_rev_body!, backend, N, (w.rev, host.rev_start, host.rev_stride, w.role, pg.core.is_boundary,
+                                                  pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
     fill!(view(parent(w.resid), 1:N), zero(eltype(w.resid))); fill!(view(parent(w.out), 1:N), zero(eltype(w.out)))
     fill!(view(parent(w.mu), 1:N), zero(eltype(w.mu)))
     foreach(g -> fill!(parent(g), zero(eltype(g))), host.applied)     # (the factors the stages' right-hand sides hold: none on a new cloud)
@@ -987,15 +1033,16 @@ end
 end
 # (σ, 2 V_j c̄_ji) of every slot of the three rings: σ = ½ where both particles contribute their own residual,
 # 1 at the outer edge against a plain particle, 0 for a ghost or a one-sided pair. The table uses cached slot weights.
-@inline function _wall_rev_body!(p, rev::AbstractVector{SVector{N1, T}}, role, is_boundary, V, indices, ranges, dw) where {N1, T}
+@inline function _wall_rev_body!(p, rev::AbstractVector{SVector{N1, T}}, starts, stride, role, is_boundary, V, indices, ranges, dw) where {N1, T}
     @inbounds begin
-        role[p] == 0x00 && return nothing
-        for k in ranges[p]
+        start = starts[p]
+        start == 0 && return nothing
+        for (q, k) in enumerate(ranges[p])
             j = indices[k]
             kji = is_boundary[j] ? 0 : _reverse_slot(indices, ranges, j, p)
             σ = kji == 0 ? zero(T) : role[j] == 0x00 ? one(T) : T(0.5)
             c = kji == 0 ? zero(eltype(dw)) : (T(2) * V[j]) * dw[kji]
-            rev[k] = SVector{N1, T}(ntuple(@inline(a -> a == 1 ? σ : c[a - 1]), Val(N1)))
+            rev[start + (q - 1) * stride] = SVector{N1, T}(ntuple(@inline(a -> a == 1 ? σ : c[a - 1]), Val(N1)))
         end
     end
     return nothing

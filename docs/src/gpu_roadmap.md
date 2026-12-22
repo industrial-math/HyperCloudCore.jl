@@ -113,7 +113,7 @@ r = reserve!(dg, ts, interp; limit = 12 * 2^30)   # (; particles, slots, bytes, 
 ```
 
 `memory_estimate` prepares any lazily created buffers needed to price the run. This can allocate,
-for example when a fresh block stepper needs particle tag lists or wall parameter buffers.
+for example when a fresh block stepper needs particle tag lists, wall parameter buffers or the reverse-row map.
 
 Without a reservation a buffer that grows takes the headroom `GROWTH_HEADROOM` (25 %) beyond the request, so that a
 growing run does not reallocate at every step. HyperCloud's block runner marks static grids without adaptivity
@@ -219,6 +219,13 @@ layouts, selected by the element type of `neighbor.ranges`:
 Kernel bodies only iterate `ranges[i]`, so they serve both; `device_grid` converts between the
 layouts on host arrays, and the search writes whichever layout the grid has. On a GPU the neighbour gather and flux passes run more than twice as fast slot-major
 ([Benchmarks](@ref "Slot layout and neighbour views")).
+
+`WallFaces` keeps a separate reverse-vector cache. A host layout packs the live slots of the three wall rings.
+The device layout packs those same rows slot-major with a stride equal to the number of wall-ring particles,
+padding each row to `max_nb`. An integer per particle locates its row. Classification and host packing run when
+the geometry version or the neighbour ranges buffer changes. A geometry refresh can trigger this work at every
+stage even when the neighbour topology is fixed. Device runs copy the packed starts back to the device.
+The reverse-vector kernel fills the cache whenever the row map, cached divergence weights or particle volumes change.
 
 Neighbour states are not buffered per slot either: the schemes read them from the stage state vector
 through the lazy views `neighbour_states(U, pg)` and `neighbour_differences(U, pg, f_i)`
