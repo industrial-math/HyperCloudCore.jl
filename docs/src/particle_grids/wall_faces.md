@@ -197,8 +197,10 @@ pair closure and the residual return. The field is incompatible with gas-depende
 moving pieces, and `shared_wall_tags`. Rebuild the flux and stepper when changing a closing tag's
 velocity field or using a different equation with a field. Pass the original host equation to the
 stepper and keep its data and derived kernel tables fixed for the lifetime of the cache. Both the
-standard and whole-block steppers check the equation and boundary map before synchronizing moving
-pieces. A failed emission refresh invalidates the cache so it is rebuilt on the next use.
+standard and whole-block steppers check the equation and live boundary conditions before synchronizing
+moving pieces. The check detects replacements made through bulk edits of the boundary map.
+Custom conditions containing mutable data are rechecked even when their identity is unchanged.
+A failed emission refresh invalidates the cache so it is rebuilt on the next use.
 
 In the block pipeline (`wall_faces(…; blocks = true)`, the default for an equation of several blocks) `wall_species` and `wall_face` of a block equation default to those of its [`parent_equation`](@ref), `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of a particle (e.g. with the summed [`block_moments`](@ref)), `wall_emission(face, BlockOf(eq, b), loc)` gives one block of the emission, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
 

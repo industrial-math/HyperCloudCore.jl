@@ -19,10 +19,27 @@ _WV.wall_velocity_field(::ConstantWallProbe) = (_constant_wall_checks[] += 1; no
 _WV.closes_wall_pairs(::ConstantWallProbe) = true
 _WV.wall_face(::ConstantWallProbe, ::DiscreteTransport) = EmitFace()
 
+mutable struct ChangeableWallBC <: AbstractBoundaryCondition
+    mirror::MirrorBC
+    face::Any
+end
+(bc::ChangeableWallBC)(args...) = bc.mirror(args...)
+_WV.wall_velocity_field(bc::ChangeableWallBC) = wall_velocity_field(bc.mirror)
+_WV.closes_wall_pairs(bc::ChangeableWallBC) = closes_wall_pairs(bc.mirror)
+_WV.wall_face_local(bc::ChangeableWallBC) = _WV.wall_face_local(bc.mirror)
+_WV.wall_face(bc::ChangeableWallBC, ::DiscreteTransport) = bc.face
+_WV.Adapt.adapt_structure(::_WV.KernelTables, bc::ChangeableWallBC) = bc.mirror.op
+
 function wall_field_allocations(w, eq, pg, backend)
     step = @allocated _WV._check_wall_field_step!(w, eq, pg)
     refresh = @allocated _WV._refresh_wall_field!(w, pg, backend)
     return step, refresh
+end
+
+function block_boundary_allocations(parts, eq)
+    ex = _WV._NoExchange()
+    _WV._parts_apply_bcs!(ex, parts, eq, 1, 0.)
+    return @allocated _WV._parts_apply_bcs!(ex, parts, eq, 1, 0.)
 end
 
 @testset "Prescribed wall velocities" begin
@@ -92,10 +109,20 @@ end
         @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
         pg.geometry.bc_map[4] = MirrorBC(EmitWall(true, true, field))
         @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
-        # A live map edit does not advance the geometry version.
-        pg.geometry.bc_map[4] = rotating
-        @test_throws ["tag 4", "Rebuild"] ts(eq_f, pg, 0., 0.)
+        # Either bulk edit can replace the condition without a geometry change.
+        d = pg.geometry.bc_map
+        version = pg.meta.geometry_version
+        d[4] = lid
+        prepare_geometry!(sc, pg)
+        map!(bc -> bc === lid ? rotating : bc, values(d))
+        @test d[4] === rotating && pg.meta.geometry_version == version
         @test_throws ["tag 4", "Rebuild"] ts(eq_f, pg, 0., 0.001)
+        d[4] = lid
+        prepare_geometry!(sc, pg)
+        mergewith!((_, new) -> new, d, Dict(4 => rotating))
+        @test d[4] === rotating && pg.meta.geometry_version == version
+        @test_throws ["tag 4", "Rebuild"] ts(eq_f, pg, 0., 0.)
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
         pg.neighbor(pg)
         @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
         pg.geometry.bc_map[4] = stationary
@@ -103,15 +130,36 @@ end
         pg.geometry.bc_map[4] = lid
         pg.geometry.bc_map[1] = rotating
         @test_throws ["tag 1", "Rebuild"] ts(eq_f, pg, 0., 0.001)
+        # A separately constructed map with the same insertion history can have different values.
+        first_grid = grid()
+        reused = MUSCL(Float64, 2, 8, 2, NoLimiter(), wall_faces(inner, eq_f, first_grid))
+        prepare_geometry!(reused, first_grid)
+        second = grid(bc = bcs(RigidWallRotation((0., 0.), 0.1)))
+        @test first_grid.geometry.bc_map !== second.geometry.bc_map
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(reused, second)
+        pg.geometry.bc_map[1] = stationary
+        prepare_geometry!(sc, pg)
+        # An extra tag must be checked even when every saved pair is unchanged.
+        d[5] = rotating
+        @test_throws ["tag 5", "Rebuild"] prepare_geometry!(sc, pg)
+        delete!(d, 5)
+        empty!(d)
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
+        d[1] = stationary
+        d[4] = lid
 
         # Installation must also be detected when construction did not allocate a field cache.
         constant = grid(bc = bcs(nothing))
         sc0 = MUSCL(Float64, 2, 8, 2, NoLimiter(), wall_faces(inner, eq_f, constant))
         prepare_geometry!(sc0, constant)
-        constant.geometry.bc_map[4] = rotating
+        mergewith!((_, new) -> new, constant.geometry.bc_map, Dict(4 => rotating))
         @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc0, constant)
         # A cached closing face cannot become a mirror-only field either.
-        constant.geometry.bc_map[4] = MirrorBC(EmitWall(false, false, field))
+        constant.geometry.bc_map[4] = stationary
+        prepare_geometry!(sc0, constant)
+        mirror_only = MirrorBC(EmitWall(false, false, field))
+        mergewith!((_, new) -> new, constant.geometry.bc_map, Dict(4 => mirror_only))
         @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc0, constant)
 
         mixed = grid(bc = bcs(closing = false), shape = Cuboid((0., 0.), (1., 1.)))
@@ -121,7 +169,7 @@ end
         shared = wall_faces(inner, eq_f, mixed; shared_wall_tags = (1,))
         sc_shared = MUSCL(Float64, 2, 8, 2, NoLimiter(), shared)
         prepare_geometry!(sc_shared, mixed)
-        mixed.geometry.bc_map[4] = MirrorBC(EmitWall(false, false, field))
+        map!(bc -> bc === stationary ? bc : mirror_only, values(mixed.geometry.bc_map))
         @test_throws ["shared_wall_tags", "tag 4", "Rebuild"] prepare_geometry!(sc_shared, mixed)
 
         v2 = [SVector((abs(u[2]) < 1 ? 0.7 : 1.0) * u[1], u[2]) for u in v]
@@ -144,7 +192,7 @@ end
         before = checkpoint_state(pgb, bs).blocks
         @test_throws ["equation", "Rebuild"] tsb(eq_alt, pgb, bs, 0., 0.001)
         @test isequal(checkpoint_state(pgb, bs).blocks, before)
-        pgb.geometry.bc_map[4] = rotating
+        mergewith!((_, new) -> new, pgb.geometry.bc_map, Dict(4 => rotating))
         @test_throws ["tag 4", "Rebuild"] tsb(eq_b, pgb, bs, 0., 0.)
         pgb.geometry.bc_map[4] = lid
         pa, _, _, ta, ba = block_run(eq_alt)
@@ -168,6 +216,30 @@ end
         before_blocks = checkpoint_state(pm, bm)
         @test_throws ["equation", "Rebuild"] tm(eq_alt, pm, bm, 0.07, 0.001)
         @test isequal(checkpoint_state(pm, bm), before_blocks)
+    end
+
+    @testset "Mutable conditions revalidate sampled fields and conservative faces" begin
+        for closing in (false, true)
+            bc = ChangeableWallBC(MirrorBC(EmitWall(closing, false, field)), EmitFace())
+            d = bcs()
+            d[4] = bc
+            pg = grid(; bc = d)
+            w = wall_faces(inner, eq_f, pg)
+            if closing
+                sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+                prepare_geometry!(sc, pg)
+                bc.mirror = MirrorBC(EmitWall(true, true, field))
+                @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
+                bc.mirror = MirrorBC(EmitWall(true, false, field))
+                bc.face = nothing
+                @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
+                bc.face = EmitFace()
+                @test prepare_geometry!(sc, pg) === nothing
+            else
+                bc.mirror = MirrorBC(EmitWall(false, false, x -> (NaN, 0.)))
+                @test_throws ["invalid wall velocity", "tag 4"] wall_faces(inner, eq_f, pg)
+            end
+        end
     end
 
     @testset "Failed field refresh preserves reuse across grids" begin
@@ -203,6 +275,23 @@ end
         checks = _constant_wall_checks[]
         wall_field_allocations(w, eq_f, pg, _WV.get_backend())
         @test _constant_wall_checks[] == checks
+    end
+
+    @testset "Constant block boundary stage bypasses field validation" begin
+        for condition in (FixedDirichlet(), stationary)
+            bc = Dict{Int, AbstractBoundaryCondition}(1 => condition, 4 => condition)
+            pg = grid(2; bc)
+            sc = MUSCL(Float64, 2, 2, 2, NoLimiter(), inner)
+            ts = BlockTimeStepper(eq_b, sc, MOOD(), (), RK2_SSP_Tableau(Float64))
+            bs = BlockState(eq_b, pg)
+            set_block_states!((x, b) -> State{2, Float64}(0.9, 1.1), bs, pg)
+            pt = _WV._OnePart(pg, ts, bs)
+            _WV._part_begin!(pt, eq_b, 0., 0.001)
+            copyto!(parent(_WV._part_stage(pt, 1)), 1, _WV._part_state(pt), 1, num_blocks(eq_b) * pg.meta.N)
+            block_boundary_allocations((pt,), eq_b)
+            # Allow the legacy boundary dispatch and ghost-fit allocations.
+            @test block_boundary_allocations((pt,), eq_b) <= 8192
+        end
     end
 
     @testset "Budget includes field setup's equation tables" begin

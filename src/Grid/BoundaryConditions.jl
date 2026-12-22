@@ -412,8 +412,9 @@ function (bc::MirrorBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real
     foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(bc, pg, rhos_buffer, tag, eq, t))
     return nothing
 end
-# Validate once per geometry, tag, operator and equation. The scratch flag is on the
-# grid storage, and the inactive particles are written too so no previous flag survives.
+# Validate bits conditions once per geometry, tag, operator and equation. Mutable
+# conditions can change in place and always need validation. The scratch flag is
+# on the grid storage and is written for inactive particles as well.
 _validate_wall_velocity!(bc, eq, pg, tag, backend) =
     _validate_wall_velocity!(wall_velocity_field(bc), bc, eq, pg, tag, backend)
 _validate_wall_velocity!(::Nothing, bc, eq, pg::ParticleGrid, tag, backend) = nothing
@@ -421,7 +422,8 @@ function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag,
                                   activate::F = Returns(nothing)) where {D, M, T, F}
     cache = pg.meta.wall_velocity_checks
     key = (pg.meta.geometry_version, bc, eq)
-    get(cache, tag, nothing) === key && return nothing
+    cacheable = isbits(bc)
+    cacheable && get(cache, tag, nothing) === key && return nothing
     _piece_of_tag(pg.geometry, tag) == 0 ||
         throw(ArgumentError("wall velocity field on tag $tag is incompatible with a Moving or free-body piece"))
     isbits(field) && applicable(field, zero(Space{D, T})) ||
@@ -433,7 +435,7 @@ function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag,
                      (flags, pg.core, tag, field, _kernel_op(AT, _wall_op(bc)), kernel_tables(AT, eq)))
     any(view(parent(flags), 1:pg.meta.N)) &&
         throw(ArgumentError("invalid wall velocity or unrealizable wall emission on tag $tag"))
-    cache[tag] = key
+    cacheable && (cache[tag] = key)
     return nothing
 end
 

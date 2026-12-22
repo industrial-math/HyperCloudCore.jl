@@ -1664,26 +1664,25 @@ function _parts_apply_bcs!(ex, parts, eq, i::Int, t)
     done   = Int[]
     for (tag, bc) in pg1.geometry.bc_map
         tag in done && continue
+        field = wall_velocity_field(bc)
         if _is_block_wall(bc, eq)
             # the walls of the same condition object at once (the orifice's four walls are one `diffuse_wall`): one pass
             # over all their ghosts, whose reduction is a long loop per ghost (all blocks) that a few hundred ghosts of one
             # tag spread over a few warps only. A ghost's fit reads interior particles only and its reduction its own
             # mirrored states, so the order of the tags does not matter: bit-identical.
             group = _wall_group(pg1.geometry, tag, bc)
-            _validate_block_wall_velocity!(bc, eq, pt1, group)
+            field === nothing || _validate_block_wall_velocity!(field, bc, eq, pt1, group)
             append!(done, group)
             _parts_mirror!(ex, parts, bc, length(group) == 1 ? tag : group, eq, i, t, N)
         else
-            _validate_block_wall_velocity!(bc, eq, pt1, (tag,))
+            field === nothing || _validate_block_wall_velocity!(field, bc, eq, pt1, (tag,))
             _foreach_part(pt -> _block_bc!(bc, pt.ts, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts)), parts)
         end
     end
     return nothing
 end
 
-function _validate_block_wall_velocity!(bc, eq, pt, tags)
-    field = wall_velocity_field(bc)
-    field === nothing && return nothing
+function _validate_block_wall_velocity!(field, bc, eq, pt, tags)
     backend = get_backend()
     for tag in tags
         _validate_wall_velocity!(field, bc, eq, pt.pg, tag, backend, () -> _activate(pt))

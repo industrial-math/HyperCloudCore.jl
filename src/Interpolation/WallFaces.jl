@@ -178,8 +178,7 @@ mutable struct _WallFacesHost{VI <: AbstractVector{Int}, SF}
     split::Any                   # the particles away from the walls and those of the band (`_wall_split_lists!`)
     blocks::Bool                 # built for the block pipeline
     field_setup::SF              # host launch data for the static per-ghost emissions
-    checked_bc_map::Union{Nothing, Dict{Int, AbstractBoundaryCondition}}
-    checked_bc_age::UInt
+    checked_conditions::Vector{Pair{Int, AbstractBoundaryCondition}}
 end
 
 """
@@ -340,7 +339,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
         k != 0 && push!(moving, (tag, k))
         field = wall_velocity_field(op)
         if field !== nothing
-            push!(fields, (tag, field, op, f))
+            push!(fields, (tag, field, isbits(op) ? op : nothing, f))
         elseif !loctag[tag]
             ehalf[tag] = _emission_halves(flux, f, eq, nothing, blocks, Val(D), Val(L), T)
         end
@@ -366,7 +365,8 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block, field_cache,
                                                _WallFacesHost(tags, moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
-                                                              WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup, nothing, UInt(0)))
+                                                              WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup,
+                                                              Pair{Int, AbstractBoundaryCondition}[]))
     _refresh_wall_field!(w, pg, backend)
     return w
 end
@@ -391,27 +391,33 @@ end
 _wall_field_changed(tag) =
     throw(ArgumentError("wall velocity field or closing face on tag $tag changed. Rebuild the flux with wall_faces"))
 
-# The built-in boundary map is a Dict. Its mutation counter also changes when
-# replacing a value at an existing tag, independently of the geometry version.
+# A map can be edited without a geometry change. On a hit, only compare host
+# tags and conditions so unchanged constant walls need no field hook calls.
 @inline function _check_wall_field_map!(w::WallFaces, pg)
     bc_map = pg.geometry.bc_map
-    if bc_map isa Dict{Int, AbstractBoundaryCondition}
-        age = getfield(bc_map, :age)
-        bc_map === w.host.checked_bc_map && age == w.host.checked_bc_age && return nothing
-        if _validate_wall_field_map!(w, bc_map)
-            w.host.checked_bc_map = bc_map
-            w.host.checked_bc_age = age
-        end
-    else
-        _validate_wall_field_map!(w, bc_map)
+    checked = w.host.checked_conditions
+    _same_wall_conditions(checked, bc_map) && return nothing
+    empty!(checked)
+    if _validate_wall_field_map!(w, bc_map)
+        append!(checked, bc_map)
     end
     return nothing
 end
 
-function _same_wall_field_face(bc, field, op, face, eq)
+@inline function _same_wall_conditions(checked, bc_map)
+    # An empty snapshot also represents a failed or uncacheable validation.
+    0 < length(checked) == length(bc_map) || return false
+    for (tag, bc) in checked
+        get(bc_map, tag, nothing) === bc || return false
+    end
+    return true
+end
+
+function _same_wall_field_face(bc, field, checked_op, face, eq)
     closes_wall_pairs(bc) && wall_velocity_field(bc) === field || return false
     current = _wall_op(bc)
-    return current === op || (!wall_face_local(current) && wall_face(current, eq) === face)
+    return (checked_op !== nothing && current === checked_op) ||
+           (!wall_face_local(current) && wall_face(current, eq) === face)
 end
 
 function _validate_wall_field_map!(w::WallFaces{F, SHARED}, bc_map) where {F, SHARED}
