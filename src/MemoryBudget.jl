@@ -101,7 +101,26 @@ _wall_field_buffers(field) = (field.params, field.halves)
 fixed_arrays(m::MUSCL) = fixed_arrays(m.flux)
 fixed_arrays(w::WallFaces) = _wall_field_arrays(w.static_field, w.host.field_setup)
 _wall_field_arrays(::Nothing, setup) = ()
-_wall_field_arrays(field, setup) = setup.table === nothing ? (field.tags,) : (field.tags, setup.table)
+function _wall_field_arrays(field, setup)
+    arrays = setup.table === nothing ? (field.tags,) : (field.tags, setup.table)
+    setup.keq === setup.eq && return arrays
+
+    # Follow the same Adapt rules as the kernel, collecting its added array storage without copying it.
+    host = _KernelArrayCollector()
+    adapt(host, setup.eq)
+    kernel = _KernelArrayCollector()
+    adapt(kernel, setup.keq)
+    return (arrays..., (a for a in keys(kernel.arrays) if !haskey(host.arrays, a))...)
+end
+
+struct _KernelArrayCollector
+    arrays::IdDict{AbstractArray, Nothing}
+end
+_KernelArrayCollector() = _KernelArrayCollector(IdDict{AbstractArray, Nothing}())
+function Adapt.adapt_storage(to::_KernelArrayCollector, a::AbstractArray)
+    isbits(a) || (to.arrays[a] = nothing)
+    return a
+end
 struct _WallSlots{G <: Growable}
     g::G
     used::Int

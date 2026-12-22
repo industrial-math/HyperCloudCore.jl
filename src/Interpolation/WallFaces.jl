@@ -105,11 +105,11 @@ wall_block_species(eq, b::Int) = 1
     wall_emission(face, eq, loc) -> State
 
 What the wall emits, up to its density: the closure scales it per conserved quantity by the density `λ` that returns
-what the particle sends through a pair (any normalisation; unit density by convention). `loc` is `nothing` for a wall
-at rest whose face does not depend on the gas, otherwise the local face of the particle
-([`wall_local_face`](@ref HyperCloudCore.wall_local_face)). A zero state where the wall cannot emit: its pairs are then
-not closed. Called in kernels (once per pair with a ghost of the wall in the passes of the wall pairs and of the
-emission, and for the half fluxes once per particle and pass), so it must not allocate.
+what the particle sends through a pair (any normalisation; unit density by convention). `loc` is `nothing` for a
+constant face at rest, the ghost-specific parameters for a static velocity field, or the layer particle's local face
+for a moving wall or a face that depends on the gas ([`wall_local_face`](@ref HyperCloudCore.wall_local_face)).
+An unrealizable emission returns a zero state. Static velocity-field setup rejects an emission with zero mass.
+Other faces skip closure of the affected pairs. This hook runs in kernels and must not allocate.
 
 In the block pipeline `wall_emission(face, BlockOf(eq, b), loc)` gives the block `b` of the emission.
 """
@@ -264,8 +264,8 @@ function _shared_wall_mode(tags, pg::ParticleGrid{D}) where {D}
         throw(ArgumentError("shared_wall_tags needs a fixed Cuboid without moving pieces or free bodies"))
     D in (2, 3) && geom.shape isa Cuboid && geom.get_tag isa _ShapeTag{<:Cuboid} ||
         throw(ArgumentError("shared_wall_tags needs a 2-D or 3-D Cuboid with its standard face tags"))
-    any(bc -> closes_wall_pairs(bc) && wall_velocity_field(bc) !== nothing, values(geom.bc_map)) &&
-        throw(ArgumentError("shared_wall_tags is incompatible with a closing wall velocity field"))
+    any(bc -> wall_velocity_field(bc) !== nothing, values(geom.bc_map)) &&
+        throw(ArgumentError("shared_wall_tags is incompatible with a wall velocity field"))
     any(bc -> closes_wall_pairs(bc) && wall_face_local(bc), values(geom.bc_map)) &&
         throw(ArgumentError("shared_wall_tags is incompatible with local closing faces. Use fixed wall temperatures or omit the selection"))
     mask = UInt8(0)
@@ -329,7 +329,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     nt = last(tags)
     closing = zeros(Bool, nt); loctag = zeros(Bool, nt); facev = fill(first(faces), nt); ehalf = zeros(SVector{H, T}, nt)
     moving = Tuple{Int, Int}[]
-    fields = Tuple{Int, Any, P}[]
+    fields = Tuple{Int, Any, Any, P}[]
     for (tag, f, op, k) in zip(tags, faces, ops, pieces)
         tag >= 1 || throw(ArgumentError("wall_faces: boundary tags are positive, got $tag"))
         closing[tag] = true; facev[tag] = f
@@ -337,7 +337,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
         k != 0 && push!(moving, (tag, k))
         field = wall_velocity_field(op)
         if field !== nothing
-            push!(fields, (tag, field, f))
+            push!(fields, (tag, field, op, f))
         elseif !loctag[tag]
             ehalf[tag] = _emission_halves(flux, f, eq, nothing, blocks, Val(D), Val(L), T)
         end
@@ -371,7 +371,7 @@ function _wall_field_setup(fields, eq, blocks, nt, ::Type{H}, zero_w, AT) where 
     isempty(fields) && return nothing, nothing
     Q = nothing
     tags = fill(false, nt)
-    for (tag, _, face) in fields
+    for (tag, _, _, face) in fields
         applicable(wall_local_face, face, eq, zero_w) ||
             throw(ArgumentError("wall velocity field on tag $tag needs wall_local_face(face, eq, w::Space)"))
         q = wall_local_face(face, eq, zero_w)
@@ -385,19 +385,61 @@ function _wall_field_setup(fields, eq, blocks, nt, ::Type{H}, zero_w, AT) where 
     return cache, setup
 end
 
-_refresh_wall_field!(w::WallFaces, pg, backend) = _refresh_wall_field!(w.static_field, w, pg, backend)
+_wall_field_changed(tag) =
+    throw(ArgumentError("wall velocity field or closing face on tag $tag changed. Rebuild the flux with wall_faces"))
+
+# Changes to the boundary map do not advance the grid's geometry version.
+function _check_wall_field_map!(w::WallFaces{F, SHARED}, pg) where {F, SHARED}
+    setup = w.host.field_setup
+    bc_map = pg.geometry.bc_map
+    if setup !== nothing
+        for (tag, field, op, face) in setup.fields
+            bc = get(bc_map, tag, nothing)
+            closes_wall_pairs(bc) && wall_velocity_field(bc) === field || _wall_field_changed(tag)
+            current = _wall_op(bc)
+            if current !== op
+                !wall_face_local(current) && wall_face(current, setup.eq) === face || _wall_field_changed(tag)
+            end
+        end
+    end
+    for (tag, bc) in bc_map
+        wall_velocity_field(bc) === nothing && continue
+        SHARED === false ||
+            throw(ArgumentError("wall velocity field on tag $tag is incompatible with shared_wall_tags. Rebuild the flux with wall_faces"))
+        closes_wall_pairs(bc) || continue
+        setup !== nothing && any(entry -> first(entry) == tag, setup.fields) || _wall_field_changed(tag)
+    end
+    return nothing
+end
+
+_check_wall_field_step!(::Any, eq, pg) = nothing
+function _check_wall_field_step!(w::WallFaces, eq, pg)
+    setup = w.host.field_setup
+    (setup === nothing || eq === setup.eq) ||
+        throw(ArgumentError("the equation for the wall velocity field changed. Rebuild the flux with wall_faces and recreate the stepper"))
+    return _check_wall_field_map!(w, pg)
+end
+
+function _refresh_wall_field!(w::WallFaces, pg, backend)
+    _check_wall_field_map!(w, pg)
+    return _refresh_wall_field!(w.static_field, w, pg, backend)
+end
 _refresh_wall_field!(::Nothing, w, pg::ParticleGrid, backend) = nothing
 function _refresh_wall_field!(cache, w, pg::ParticleGrid{D, M, T}, backend) where {D, M, T}
     setup = w.host.field_setup
     version = pg.meta.geometry_version
     setup.version[] == version && return nothing
     N = pg.meta.N
+    if _exact_run(pg)
+        _set_exact!(cache.params)
+        _set_exact!(cache.halves)
+    end
     ensure_capacity!(cache.params, N)
     ensure_capacity!(cache.halves, N)
     status = pg.shared.int_buffer
     flags = view(parent(status), 1:N)
     L = length(eltype(w.resid))
-    for (tag, field, face) in setup.fields
+    for (tag, field, _, face) in setup.fields
         _tabulate_wall_field!(cache, w, pg, backend, status, tag, field, face, setup, Val(L))
         any(<(0), flags) &&
             throw(ArgumentError("invalid wall velocity or unrealizable wall emission on tag $tag"))

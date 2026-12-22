@@ -142,7 +142,7 @@ _with_table(g::TabledTransport{D, W, T, EQ}, t) where {D, W, T, EQ} = TabledTran
 HyperCloudCore.Adapt.adapt_structure(::KernelTables{AT}, g::TabledTransport) where {AT} =
     _with_table(g, HyperCloudCore.Adapt.adapt(AT, g.scale .* collect(g.eq.speeds)))
 HyperCloudCore.Adapt.adapt_structure(to, g::TabledTransport) = _with_table(g, HyperCloudCore.Adapt.adapt(to, g.table))
-@inline _tspeed(g::TabledTransport{D, W, T, EQ, Nothing}, k::Int) where {D, W, T, EQ} = @inbounds g.eq.speeds[k]
+@inline _tspeed(g::TabledTransport{D, W, T, EQ, Nothing}, k::Int) where {D, W, T, EQ <: DiscreteTransport{D, W, T}} = @inbounds g.eq.speeds[k]
 @inline _tspeed(g::TabledTransport, k::Int) = @inbounds g.table[k]
 HyperCloudCore.num_blocks(g::TabledTransport) = HyperCloudCore.num_blocks(g.eq)
 @inline HyperCloudCore.block_flux(g::TabledTransport{D, W, T}, U::State{W, T}, b::Int) where {D, W, T} =

@@ -194,7 +194,9 @@ A static tag with a [`wall_velocity_field`](@ref) and prescribed temperature use
 `wall_local_face(face, eq, w::Space)`, with the projected velocity at the ghost foot. The geometry-versioned
 cache stores its parameters and half fluxes by ghost. Each slot reads the entry for its ghost in both the
 pair closure and the residual return. The field is incompatible with gas-dependent conservative faces,
-moving pieces, and `shared_wall_tags`.
+moving pieces, and `shared_wall_tags`. Rebuild the flux and stepper when changing a closing tag's
+velocity field or using a different equation with a field. Equation data and its derived kernel tables
+are fixed for the lifetime of the cache.
 
 In the block pipeline (`wall_faces(…; blocks = true)`, the default for an equation of several blocks) `wall_species` and `wall_face` of a block equation default to those of its [`parent_equation`](@ref), `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of a particle (e.g. with the summed [`block_moments`](@ref)), `wall_emission(face, BlockOf(eq, b), loc)` gives one block of the emission, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
 

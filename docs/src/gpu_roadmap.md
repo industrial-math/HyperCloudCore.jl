@@ -119,6 +119,8 @@ Without a reservation a buffer that grows takes the headroom `GROWTH_HEADROOM` (
 growing run does not reallocate at every step. HyperCloud's block runner marks static grids without adaptivity
 with `_exact_sizes!` before creating the state, including the scheme before the first CFL calculation. Registered
 buffers for such a run allocate without growth headroom. `memory_estimate(…).allocated` estimates their array payloads.
+For conservative wall velocity fields, the budget includes the per-ghost cache and the additional
+kernel equation arrays exposed by its `Adapt` rules.
 Split exchange arrays are additional. Count the capacities of the gathered or send/receive rows (or the wall sums, for a
 wall using the sum path), their index lists and maps, and per-device reduction scratch separately from the stepper
 estimate. `HyperCloudCore._exchange_bytes(devs)` reports logical array payloads per part and on the host after

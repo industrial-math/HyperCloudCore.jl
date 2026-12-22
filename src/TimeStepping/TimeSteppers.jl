@@ -1092,6 +1092,7 @@ end
 # -------------------------------------------------------------------------
 function _part_begin!(pt::_StandardPart, eq, time, dt)
     ts, pg = pt.ts, pt.pg
+    _check_wall_field_step!(_scheme_flux(ts.divergence_interpolator), eq, pg)
     N      = pg.meta.N
     moving = _is_moving(pg)
     update_size!(ts, N, length(pg.neighbor.indices), moving)

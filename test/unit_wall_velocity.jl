@@ -4,6 +4,15 @@ struct NonlinearWallVelocity end
 @inline (::NonlinearWallVelocity)(x::Space{2, T}) where {T} =
     Space{2, T}(T(0.13) + T(0.16) * x[1]^2 + T(0.11) * x[2]^2, T(-0.2) + T(0.07) * x[1]^2)
 
+# Use the existing kernel-table fixture for conservative emission as well as mirror fits.
+_WV.wall_face(op::EmitWall, eq::TabledTransport) = _WV.wall_face(op, eq.eq)
+_WV.wall_species(eq::TabledTransport) = _WV.wall_species(eq.eq)
+@inline _WV.wall_local_face(face::EmitFace, eq::TabledTransport, w::Space) = _WV.wall_local_face(face, eq.eq, w)
+@inline _WV.wall_emission(face::EmitFace, e::BlockOf{D, W, T, <:TabledTransport}, loc) where {D, W, T} =
+    _WV.wall_emission(face, BlockOf(e.eq.eq, e.b), loc)
+@inline _WV.wall_mass(e::BlockOf{D, W, T, <:TabledTransport}, U::State{W, T}) where {D, W, T} =
+    _WV.wall_mass(BlockOf(e.eq.eq, e.b), U)
+
 @testset "Prescribed wall velocities" begin
     @testset "Rotation parameters" begin
         for T in (Float32, Float64)
@@ -56,6 +65,72 @@ struct NonlinearWallVelocity end
         return pg.core.tags[j] == 4 ? dot(independent, tangent) * tangent : zero(x)
     end
     emission(pg, j) = State{8, Float64}(Tuple((1 + dot(u, recipe(pg, j))) / 8 for u in v))
+
+    @testset "Field cache rejects incompatible conditions and equations" begin
+        pg = grid()
+        w = wall_faces(inner, eq_f, pg)
+        sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+        ts = GeneralRKTimeStepper(eq_f, sc, MOOD(EPD1(), MOODu1(1e-3)), RK3_SSP_Tableau(Float64))
+        fill!(parent(pg.rhos), load_state)
+        prepare_geometry!(sc, pg)
+        lid = pg.geometry.bc_map[4]
+        rotating = MirrorBC(EmitWall(true, false, RigidWallRotation((0., 0.), 0.1)))
+        # A live map edit does not advance the geometry version.
+        pg.geometry.bc_map[4] = rotating
+        @test_throws ["tag 4", "Rebuild"] ts(eq_f, pg, 0., 0.001)
+        pg.neighbor(pg)
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
+        pg.geometry.bc_map[4] = stationary
+        @test_throws ["tag 4", "Rebuild"] ts(eq_f, pg, 0., 0.001)
+        pg.geometry.bc_map[4] = lid
+        pg.geometry.bc_map[1] = rotating
+        @test_throws ["tag 1", "Rebuild"] ts(eq_f, pg, 0., 0.001)
+
+        # Installation must also be detected when construction did not allocate a field cache.
+        constant = grid(bc = bcs(nothing))
+        sc0 = MUSCL(Float64, 2, 8, 2, NoLimiter(), wall_faces(inner, eq_f, constant))
+        prepare_geometry!(sc0, constant)
+        constant.geometry.bc_map[4] = rotating
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc0, constant)
+
+        mixed = grid(bc = bcs(closing = false), shape = Cuboid((0., 0.), (1., 1.)))
+        @test_throws ["shared_wall_tags", "velocity field"] wall_faces(inner, eq_f, mixed; shared_wall_tags = (1,))
+
+        v2 = [SVector((abs(u[2]) < 1 ? 0.7 : 1.0) * u[1], u[2]) for u in v]
+        eq_alt = DiscreteTransport(Val(2), Tuple.(v2))
+        function block_run(eq)
+            cloud = grid(2)
+            _WV._exact_sizes!(cloud)
+            faces = wall_faces(inner, eq, cloud)
+            scheme = MUSCL(Float64, 2, 2, 2, NoLimiter(), faces)
+            stepper = BlockTimeStepper(eq, scheme, MOOD(EPD1(), MOODu1(1e-3)), (), RK3_SSP_Tableau(Float64))
+            state = BlockState(eq, cloud)
+            set_block_states!((x, b) -> State{2, Float64}(init(x, 2b - 1), init(x, 2b)), state, cloud)
+            return cloud, faces, scheme, stepper, state
+        end
+        pgb, wb, scb, tsb, bs = block_run(eq_b)
+        @test wb.static_field.params.exact && wb.static_field.halves.exact
+        @test length(wb.static_field.params) == length(wb.static_field.halves) == pgb.meta.N
+        before = checkpoint_state(pgb, bs).blocks
+        @test_throws ["equation", "Rebuild"] tsb(eq_alt, pgb, bs, 0., 0.001)
+        @test isequal(checkpoint_state(pgb, bs).blocks, before)
+        pa, _, _, ta, ba = block_run(eq_alt)
+        ta(eq_alt, pa, ba, 0., 0.001)
+        @test all(block -> all(U -> all(isfinite, U), block), checkpoint_state(pa, ba).blocks)
+        tsb(eq_b, pgb, bs, 0., 0.001)
+        estimate = memory_estimate(pgb, tsb, scb, bs)
+        @test estimate.allocated == estimate.bytes
+    end
+
+    @testset "Budget includes field setup's equation tables" begin
+        eq = TabledTransport(eq_b)
+        pg = grid(2)
+        w = wall_faces(inner, eq, pg)
+        plain = wall_faces(inner, eq, grid(2; bc = bcs(nothing)))
+        estimate = memory_estimate(pg, MUSCL(Float64, 2, 2, 2, NoLimiter(), w))
+        constant = memory_estimate(pg, MUSCL(Float64, 2, 2, 2, NoLimiter(), plain))
+        @test estimate.fixed - constant.fixed == length(w.static_field.tags) + length(v) * sizeof(first(v))
+    end
 
     @testset "Tagged ghost feet drive the slot closure and hand-back" begin
         pg = grid(8)

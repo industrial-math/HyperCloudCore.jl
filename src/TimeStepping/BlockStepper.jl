@@ -1513,6 +1513,7 @@ end
 function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockState{W, T}, time::Real, dt::T, plan = nothing) where {D, W, T}
     stages = ts.stages
     interp = stages.divergence_interpolator
+    _check_wall_field_step!(_scheme_flux(interp), eq, pg)
     bs.N[] == pg.meta.N || throw(ArgumentError("BlockTimeStepper: the state was set for $(bs.N[]) particles, the grid has $(pg.meta.N)"))
     bs.blocks == ts.blocks || throw(ArgumentError("BlockTimeStepper: the state holds the blocks $(bs.blocks), the stepper runs $(ts.blocks)"))
     _check_block_bcs(pg, eq)
