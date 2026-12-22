@@ -774,6 +774,7 @@ _GhostListHost() = _GhostListHost(-1, Bool[], Int[], Int[])
 
 # Host metadata only. Each fitted boundary list owns a disjoint span of the stepper's weight rows.
 mutable struct _GhostFitCache
+    pde::HyperbolicPDE                      # box once for the condition traits' dynamic dispatch on the host
     meta::Union{Nothing, GridMetadata}
     version::Int
     backend::Union{Nothing, ExecutionBackend}
@@ -781,7 +782,7 @@ mutable struct _GhostFitCache
     offsets::IdDict{Any, Tuple{Int, Int}}
     rows::Tuple{Int, Int}
 end
-_GhostFitCache() = _GhostFitCache(nothing, -1, nothing, Dict(), IdDict(), (0, 0))
+_GhostFitCache(eq) = _GhostFitCache(eq, nothing, -1, nothing, Dict(), IdDict(), (0, 0))
 
 """
     BlockTimeStepper(eq, div_interp, mood, sources::Tuple, tableau; storage = Array, kwargs...)
@@ -917,7 +918,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     keq = kernel_tables(AT, eq)
     return BlockTimeStepper{D, W, T, typeof(eq), typeof(sb), typeof(explicit_sts), typeof(implicit_sts), typeof(gw), typeof(gs), typeof(gi),
                             typeof(gg), typeof(gf), typeof(bt), typeof(keq)}(
-        eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, _GhostFitCache(), blocks,
+        eq, sb, explicit_sts, implicit_sts, gw, gs, gsw, Dict{Int, Any}(), blocks_per_launch, gi, gr, gg, gf, _GhostFitCache(eq), blocks,
         Dict{Union{Int, Tuple}, Tuple{Int, typeof(gi), Int, Int}}(), _GhostListHost(), Growable{Int}(AT), Ref((-1, -1, 0, 0)), Ref((-1, -1)), bt, keq)
 end
 
@@ -1035,10 +1036,14 @@ end
 # (four wall tags, a quarter of the particles ghosts) the wall passes took a third of the step on a V100. The list is
 # rebuilt from host copies of the flags and tags when the geometry changes (`geometry_version`: a neighbour search, the
 # particle set changed); the order is the particles' order, so every ghost computes exactly what it computed before.
-function _tag_list!(ts::BlockTimeStepper, pg::ParticleGrid, tag::Union{Int, Tuple})
+function _tag_list!(ts::BlockTimeStepper, pg::ParticleGrid, tag::Union{Int, Tuple}; budgeting = false)
     N = pg.meta.N
     v = pg.meta.geometry_version
     ent = get(ts.ghost_lists, tag, nothing)
+    # Budget preparation may register new lists. A fixed step may only use lists that were reserved.
+    if !budgeting && ts.donors.fixed && (ent === nothing || !ent[2].fixed)
+        throw(CapacityError(eltype(ts.donors), 0, 1))
+    end
     ent !== nothing && ent[1] == v && ent[4] == N && return (ent[2], ent[3])
     host = ts.ghost_list_host
     isb, tgs = _tag_list_inputs!(host, pg, v, N)
@@ -1276,30 +1281,45 @@ _is_block_wall(bc, eq) = bc isa MirrorBC && bc.op !== nothing && wall_reduction_
 # or (MUSCL) cap the order by the neighbour count. A donor already has sufficient interior support for the
 # chosen degree, so MUSCL's cap cannot lower it below that degree + 1. Custom conditions/schemes may change orders.
 const _REUSE_GHOST_FITS = Ref(true)  # uncached reference path for verification
-function _reuse_ghost_fits(ts::BlockTimeStepper, pg)
+function _can_reuse_ghost_fits(ts::BlockTimeStepper, pg)
     _REUSE_GHOST_FITS[] && _exact_run(pg) && !_is_moving(pg) && ts.stages.mood.criterion isa NoMOOD &&
         ts.stages.divergence_interpolator isa Union{MUSCL, CentralDivergence, UpwindDivergence, WENO} &&
-        pg.neighbor.weight_func isa Union{ExponentialWeightFunction, InverseWeightFunction} &&
-        all(bc -> bc isa Union{FixedDirichlet, OutflowBC, ExtrapolationBC, MirrorBC}, values(pg.geometry.bc_map))
+        pg.neighbor.weight_func isa Union{ExponentialWeightFunction, InverseWeightFunction}
 end
 
-_ghost_condition(bc, eq) = (bc, _is_block_wall(bc, eq), bc isa MirrorBC && uses_wall_state(bc.op))
+_supported_ghost_condition(bc) = bc isa Union{FixedDirichlet, OutflowBC, ExtrapolationBC, MirrorBC}
+_reuse_ghost_fits(ts::BlockTimeStepper, pg) =
+    _can_reuse_ghost_fits(ts, pg) && all(_supported_ghost_condition, values(pg.geometry.bc_map))
+
+_reads_ghost_wall_state(bc) = bc isa MirrorBC && uses_wall_state(bc.op)
+_ghost_condition(bc, eq) = (bc, _is_block_wall(bc, eq), _reads_ghost_wall_state(bc))
+
+function _same_ghost_conditions(cache::_GhostFitCache, bcs)
+    conditions, eq = cache.conditions, cache.pde
+    length(conditions) == length(bcs) || return false
+    for (tag, bc) in bcs
+        old = get(conditions, tag, nothing)
+        old !== nothing && old[1] === bc && old[2] == _is_block_wall(bc, eq) &&
+            old[3] == _reads_ghost_wall_state(bc) || return false
+    end
+    return true
+end
 
 function _prepare_ghost_fit_cache!(ts::BlockTimeStepper, pg, eq)
     cache = ts.ghost_fit_cache
-    if eq !== ts.pde || !_reuse_ghost_fits(ts, pg)
+    if eq !== ts.pde || !_can_reuse_ghost_fits(ts, pg)
         cache.version = -1
         return nothing
     end
     backend = get_backend()
     bcs = pg.geometry.bc_map
     if cache.meta === pg.meta && cache.version == pg.meta.geometry_version && cache.backend === backend &&
-            length(cache.conditions) == length(bcs) &&
-            all(((tag, bc),) -> get(cache.conditions, tag, nothing) === _ghost_condition(bc, eq), bcs)
+            _same_ghost_conditions(cache, bcs)
         return nothing
     end
     # Searches, remaps, adaptivity and checkpoint restores all publish a new geometry version.
     cache.version = -1
+    all(_supported_ghost_condition, values(bcs)) || return nothing
     empty!(cache.offsets)
     cache.rows = (0, 0)
     empty!(cache.conditions)

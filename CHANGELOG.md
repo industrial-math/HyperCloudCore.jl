@@ -13,11 +13,15 @@ changelog.
 ### Changed
 
 - The block stepper reuses ghost-fit geometry across stages and time steps on exact-size static runs
-  with built-in schemes and MOOD disabled. Each fitted wall group keeps its donor stencil weights, and
-  the memory budget covers all retained rows. Neighbour searches, geometry changes, reservations and
-  checkpoint restores invalidate the fits. Wall states and operators still run at each stage. On the CAD
+  with MOOD disabled, the stepper's own equation, built-in schemes and weight functions, and
+  `FixedDirichlet`, `OutflowBC`, `ExtrapolationBC` or `MirrorBC` boundaries. Each fitted group retains its
+  donor stencil weights. The memory budget sums the retained target and wall-point rows independently.
+  Neighbour searches, geometry changes, reservations and checkpoint restores invalidate the fits.
+  Wall states and operators still run at each stage. On the CAD
   vessel and channel cases, the KA CPU backend went from four geometry launches per step to one on the
   first step and zero thereafter, with bit-identical checkpoints.
+- Each `BlockDevices` step checks that all parts use the same boundary conditions. A fixed
+  reservation raises `CapacityError` when changed conditions need a newly grouped wall list.
 
 ## 0.12.3 (2026-12-21)
 

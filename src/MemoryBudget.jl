@@ -78,19 +78,19 @@ _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
 function _prepare_budget!(ts::BlockTimeStepper, pg)
     _body_scratch!(ts.pde, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
-    _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
+    _tag_list!(ts, pg, 0; budgeting = true); _tag_list!(ts, pg, -1; budgeting = true)   # (the flux pass's lists)
     _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)
     # Cached fits keep all their rows. Other runs reuse the largest span of each buffer.
     reuse = _reuse_ghost_fits(ts, pg)
     target_rows, wall_rows = -1, -1       # −1: no condition needs the buffer
     for (tag, bc) in pg.geometry.bc_map
         bc isa Union{ExtrapolationBC, MirrorBC} || continue
-        _, n = _tag_list!(ts, pg, tag)
+        _, n = _tag_list!(ts, pg, tag; budgeting = true)
         if _is_block_wall(bc, ts.pde)
             _wall_params!(ts, bc, tag, ts.pde)
             group = _wall_group(pg.geometry, tag, bc)
             tag == first(group) || continue
-            length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group))
+            length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group; budgeting = true))
         end
         target_rows = reuse ? max(target_rows, 0) + n : max(target_rows, n)
         if bc isa MirrorBC && uses_wall_state(bc.op)
@@ -208,12 +208,15 @@ end
     memory_estimate(pg::ParticleGrid, objs...; particles = pg.meta.N, slots = _slots_needed(pg)) -> NamedTuple
 
 Prices registered grid, stepper and interpolator buffers for the current layout. Supplying `particles`
-or `slots` prices a reservation of those capacities. Ghost-fit scratch prices the largest launch
-that uses each array. For growable reservations, every particle may be in one such launch and
-use the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
+or `slots` prices a reservation of those capacities. Reused ghost fits reserve the sum of the rows
+across fitted groups, counted separately for target and wall-point weights. With reuse disabled,
+each weight array is sized for its largest launch. Growable reservations allow every particle in
+one such launch and use the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
 describe the current stencil and ghost share. The total `bytes` prices the integer ghost rows and, for a
 reservation, the full stencil allowance. It includes `fixed` bytes for such arrays as the cell list and
 per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
+After a boundary change, the estimate describes the new layout. Existing reserved buffers keep
+their capacities until the next `reserve!`.
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
@@ -333,7 +336,8 @@ and the new array at the same time). Call it on the objects of the run that live
 after construction and before the first step. `slots_per_particle` defaults to what the current
 neighbour lists occupy (the host grid's search is the "CPU pretest" of the run); raise it for a moving or
 adaptive run whose neighbourhoods grow. Reserve again before stepping after a change of boundary
-operators that requires more ghost-fit scratch. Throws an `ArgumentError` if the current particle count or
+operators that requires more ghost-fit scratch or a new boundary group list, even when the number of fit
+rows stays the same. Throws an `ArgumentError` if the current particle count or
 neighbour lists do not fit the limit. Returns `(; particles, slots, bytes, limit)`: the reserved
 capacities and the bytes the buffers occupy.
 

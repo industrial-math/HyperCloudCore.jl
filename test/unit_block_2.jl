@@ -426,14 +426,19 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
     @testset "Static block ghost fits survive stages and rebuild after restore" begin
         hc = HyperCloudCore
         eq = DiscreteTransport(Val(2), [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)])
-        function build_fit_test(criterion = NoMOOD(); exact = true)
-            bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumOp(); degree = 2), 2 => MirrorBC(WallSumOp()))
+        function fit_conditions()
+            bc = Dict{Int, AbstractBoundaryCondition}(1 => ExtrapolationBC(), 2 => ExtrapolationBC())
+            # Run the target-only fit first so the wall-point and target weights have different offsets.
+            bc[last(collect(keys(bc)))] = MirrorBC(WallProbe(); bounded = false)
+            return bc
+        end
+        function build_fit_test(criterion = NoMOOD(); exact = true, bc = fit_conditions(), blocks = 1:4)
             pg = block_pg_1d(40, 2; bc, jitter = 0.05)
             exact && hc._exact_sizes!(pg)
-            bs = BlockState(eq, pg)
+            bs = BlockState(eq, pg; blocks)
             set_block_states!((x, b) -> State{2, Float64}(1 + 0.2 * sinpi(x[1]) + 0.1b, 1 + 0.3 * cospi(x[1]) + 0.2b), bs, pg)
             sc = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
-            ts = BlockTimeStepper(eq, sc, MOOD(EPD1(), criterion), (), RK2_SSP_Tableau(Float64))
+            ts = BlockTimeStepper(eq, sc, MOOD(EPD1(), criterion), (), RK2_SSP_Tableau(Float64); blocks)
             return (; ts, pg, bs, sc)
         end
         function fit_step(run, t)
@@ -453,9 +458,13 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             objs = (run.pg, run.ts, run.bs, run.sc)
             bytes = memory_estimate(objs...).bytes
             reserve!(objs...; limit = bytes, tolerance = 0)
-            weight_entries = run.pg.meta.N_ghost * (run.pg.meta.max_nb + 1)
-            @test length(run.ts.ghost_geom.wt) == length(run.ts.ghost_geom.wt_w) == weight_entries
+            wall_tag = only(tag for (tag, bc) in run.pg.geometry.bc_map if bc isa MirrorBC)
+            stride = run.pg.meta.max_nb + 1
+            @test length(run.ts.ghost_geom.wt) == run.pg.meta.N_ghost * stride
+            @test length(run.ts.ghost_geom.wt_w) == run.ts.ghost_lists[wall_tag][3] * stride
             @test fit_step(run, 0.0) == 2
+            target_offset, wall_offset = run.ts.ghost_fit_cache.offsets[run.ts.ghost_lists[wall_tag][2]]
+            @test target_offset > wall_offset == 0
             ck = checkpoint_state(run.pg, run.bs)
             @test fit_step(run, 0.01) == 0
             hc._REUSE_GHOST_FITS[] = false
@@ -466,15 +475,63 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             @test fit_step(run, 0.01) == 2
             @test same_state(run, ref)
             @test fit_step(run, 0.02) == 0
+            hc._REUSE_GHOST_FITS[] = false
+            fit_step(ref, 0.02)
             run.pg.neighbor(run.pg; wrap = false)
+            ref.pg.neighbor(ref.pg; wrap = false)
+            fit_step(ref, 0.03)
+            hc._REUSE_GHOST_FITS[] = true
             @test fit_step(run, 0.03) == 2
-            # Replacing a boundary condition keeps the geometry version but changes the fitted points or degree.
-            run.pg.geometry.bc_map[1] = MirrorBC(; degree = 2)
+            # Changing the fit degree leaves the geometry version untouched.
+            for r in (run, ref)
+                r.pg.geometry.bc_map[wall_tag] = MirrorBC(WallProbe(); degree = 0, bounded = false)
+            end
             @test fit_step(run, 0.04) == 2
+            hc._REUSE_GHOST_FITS[] = false
+            fit_step(ref, 0.04)
+            @test same_state(run, ref)
+            hc._REUSE_GHOST_FITS[] = true
             reserve!(objs...; limit = bytes, tolerance = 0)
             @test fit_step(run, 0.05) == 2
             @test fit_step(build_fit_test(; exact = false), 0.0) == 6
             @test fit_step(build_fit_test(MOODu1(1e-3)), 0.0) >= 6
+
+            @testset "Regrouped walls require a reserved list" begin
+                bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumOp(); degree = 2), 2 => MirrorBC(WallSumOp()))
+                r = build_fit_test(; bc)
+                objs = (r.pg, r.ts, r.bs, r.sc)
+                reserve!(objs...; limit = memory_estimate(objs...).bytes, tolerance = 0)
+                @test fit_step(r, 0.0) == 2
+                r.pg.geometry.bc_map[1] = r.pg.geometry.bc_map[2]
+                @test_throws CapacityError fit_step(r, 0.01)
+                @test !haskey(r.ts.ghost_lists, (1, 2))
+                budget = memory_estimate(objs...)
+                @test_throws CapacityError fit_step(r, 0.01)
+                reserve!(objs...; limit = budget.bytes, tolerance = 0)
+                @test fit_step(r, 0.01) == 1
+            end
+
+            @testset "Warm split rejects a changed map on just one part" begin
+                for replacement in (MirrorBC(; degree = 0), MirrorBC(WallProbe()))
+                    parts = map((1:2, 3:4)) do blocks
+                        bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(), 2 => OutflowBC())
+                        r = build_fit_test(; bc, blocks)
+                        BlockPart(r.pg, r.ts, r.bs)
+                    end
+                    d = BlockDevices(eq, collect(parts))
+                    GHOST_GEOMETRY_LAUNCHES[] = 0
+                    d(0.0, 0.01)
+                    @test GHOST_GEOMETRY_LAUNCHES[] == 2
+                    before = host_state(d)
+                    d.parts[1].pg.geometry.bc_map[1] = replacement
+                    @test_throws ArgumentError d(0.01, 0.01)
+                    @test isequal(host_state(d), before)
+                    d.parts[2].pg.geometry.bc_map[1] = replacement
+                    GHOST_GEOMETRY_LAUNCHES[] = 0
+                    d(0.01, 0.01)
+                    @test GHOST_GEOMETRY_LAUNCHES[] == 2
+                end
+            end
         finally
             hc._REUSE_GHOST_FITS[] = reuse
             set_backend!(backend)
