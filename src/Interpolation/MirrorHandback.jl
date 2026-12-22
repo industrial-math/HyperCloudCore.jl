@@ -1,10 +1,30 @@
 # The opt-in policy shares the residual ledger and redistribution with pairwise walls.
-# Only these two arrays follow the policy into its kernels.
-struct _MirrorHandback{A <: AbstractVector}
+struct _MirrorHandback{A <: AbstractVector, S}
     B::A                     # physical entering mass flux of unit-density emission, indexed by ghost
     gamma::A                 # c_n λ in the same packed near rows as the reverse faces
+    speeds::S                # standard velocity table (blocks already use the stepper's table)
 end
-Adapt.adapt_structure(to, h::_MirrorHandback) = _MirrorHandback(adapt(to, h.B), adapt(to, h.gamma))
+Adapt.adapt_structure(to, h::_MirrorHandback) = _MirrorHandback(adapt(to, h.B), adapt(to, h.gamma), adapt(to, h.speeds))
+
+_handback_storage(::Nothing, eq, field, blocks, ::Type{T}, AT) where {T} = (nothing, nothing)
+function _handback_storage(setup, eq, field, blocks, ::Type{T}, AT) where {T}
+    keq = field !== nothing ? field.keq : blocks ? nothing : kernel_tables(AT, eq)
+    speeds = blocks ? nothing : _handback_standard_speeds(eq, AT)
+    h = _MirrorHandback(Growable{T}(AT), Growable{T}(AT), speeds)
+    return merge(setup, (; keq)), h
+end
+
+function _handback_standard_speeds(eq::HyperbolicPDE{D, M, T}, AT) where {D, M, T}
+    axes = ntuple(d -> transport_speeds(eq, d), Val(D))
+    all(v -> v isa StaticVector{M} && all(isfinite, v), axes) ||
+        _handback_error("needs finite transport speeds on every axis")
+    return adapt(AT, [SVector{D, State{M, T}}(axes)])
+end
+
+function _handback_mass_weights(eq, ::Val{M}, ::Type{T}) where {M, T}
+    weights = [only(wall_mass(eq, State{M, T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))) for j in 1:M]
+    return State{M, T}(weights)
+end
 
 _handback_error(message) = throw(ArgumentError("mirror_handback: " * message))
 
@@ -107,7 +127,7 @@ function _prepare_handback_emission!(h::_MirrorHandback, w, pg::ParticleGrid{D, 
     ensure_capacity!(h.B, N)
     status = pg.shared.int_buffer
     AT = typeof(parent(h.B)).name.wrapper
-    keq = kernel_tables(AT, setup.eq)
+    keq = setup.keq === nothing ? kernel_tables(AT, setup.eq) : setup.keq
     blocks = w.host.blocks
     table = blocks ? _block_table(setup.eq, AT) : nothing
     _check_handback_transport(setup.eq, w, Val(D), Val(M), T, blocks)
@@ -134,13 +154,9 @@ function _check_handback_transport(eq, w, ::Val{D}, ::Val{M}, ::Type{T}, blocks)
         v = blocks ? block_transport_speeds(eq, d, b) : transport_speeds(eq, d)
         v isa StaticVector{M} && all(isfinite, v) || _handback_error("needs finite transport speeds on every axis and block")
     end
-    weights = if blocks
-        mtab = Array(w.mtab)
-        all(entry -> entry[2] == 1, mtab) || _handback_error("requires one mass channel, with no mixtures")
-        (first(entry) for entry in mtab)
-    else
-        ([only(wall_mass(eq, State{M, T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))) for j in 1:M],)
-    end
+    mtab = Array(w.mtab)
+    all(entry -> entry[2] == 1, mtab) || _handback_error("requires one mass channel, with no mixtures")
+    weights = (first(entry) for entry in mtab)
     # A reduced gas model may have auxiliary populations with zero mass weight.
     all(m -> all(x -> isfinite(x) && x >= zero(T), m), weights) && any(m -> any(>(zero(T)), m), weights) ||
         _handback_error("requires finite nonnegative mass weights and at least one positive mass weight")
@@ -149,6 +165,12 @@ end
 
 @inline _normal_speeds(eq, n::Space{D, T}) where {D, T} =
     _axes_fold(@inline(d -> (@inbounds n[d]) * transport_speeds(eq, d)), zero(_state_type(eq)), Val(D))
+@inline _handback_normal_speeds(::Nothing, eq, n) = _normal_speeds(eq, n)
+@inline function _handback_normal_speeds(speeds::AbstractVector, eq, n::Space{D}) where {D}
+    a = @inbounds speeds[1]
+    return _axes_fold(@inline(d -> (@inbounds n[d] * a[d])), zero(_state_type(eq)), Val(D))
+end
+@inline _handback_normal_speeds(w::WallFaces, eq, n) = _handback_normal_speeds(w.handback.speeds, eq, n)
 @inline _handback_eq(eq, table, b, ::Val{false}) = eq
 @inline _handback_eq(eq, table, b, ::Val{true}) = _blockof(eq, table, b)
 @inline _handback_mass(w, eq, U) = only(_wmass(w, eq, U))
@@ -173,7 +195,7 @@ end
             e = _handback_eq(eq, table, b, Val(Blocks))
             E = _wall_emitted(w, e, j, j, tag)
             all(@inline(x -> isfinite(x) && x >= zero(x)), E) || return nothing
-            half += _handback_mass(w, e, min.(_normal_speeds(e, n), zero(T)) .* E)
+            half += _handback_mass(w, e, min.(_handback_normal_speeds(w, e, n), zero(T)) .* E)
             mass += _handback_mass(w, e, E)
         end
         isfinite(half) && half <= zero(T) && abs(mass - one(T)) <= sqrt(eps(T)) || return nothing
@@ -274,7 +296,7 @@ end
         A = zero(T)
         for b in 1:nb
             e = _handback_eq(eq, table, b, blocks)
-            vn = _normal_speeds(e, n)
+            vn = _handback_normal_speeds(w, e, n)
             A += _handback_mass(w, e, max.(vn, zero(T)) .* Y[(b - 1) * pg.meta.N + p])
         end
         a, b = cn * A, cn * B
@@ -302,7 +324,7 @@ end
         tag == 0 && continue
         gamma = w.handback.gamma[_handback_slot(band, p, q)]
         iszero(gamma) && continue
-        vn = _normal_speeds(eq, pg.core.normals[j])
+        vn = _handback_normal_speeds(w, eq, pg.core.normals[j])
         E = _wall_emitted(w, eq, p, j, tag)
         acc += (μ * gamma) * (min.(vn, zero(T)) .* E)
     end

@@ -1891,7 +1891,7 @@ end
 @inline _wsp(w::WallFaces, eq::BlockOf) = (@inbounds w.mtab[eq.b])[2]
 @inline _scale(w, eq::BlockOf, U, s) = (@inbounds s[_wsp(w, eq)]) * U
 @inline _mask(w, eq::BlockOf, χ) = @inbounds χ[_wsp(w, eq)]
-@inline _wmass(w, eq::BlockOf, x) = _tab_mass((@inbounds w.mtab[eq.b])[1], x)
+@inline _wmass(w::WallFaces, eq::BlockOf, x) = _tab_mass((@inbounds w.mtab[eq.b])[1], x)
 # The block `b` of `eq` with its row of the stepper's table of transport speeds (`nothing`: none)
 @inline _blockof(eq, ::Nothing, b::Int) = BlockOf(eq, b)
 @inline _blockof(eq, table, b::Int) = BlockOf(eq, b, (@inbounds table[b]))

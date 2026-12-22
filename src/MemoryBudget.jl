@@ -99,18 +99,29 @@ particle_buffers(w::WallFaces, ::Bool) =
 _wall_field_buffers(::Nothing) = ()
 _wall_field_buffers(field) = (field.params, field.halves)
 fixed_arrays(m::MUSCL) = fixed_arrays(m.flux)
-fixed_arrays(w::WallFaces) = _wall_field_arrays(w.static_field, w.host.field_setup)
+fixed_arrays(w::WallFaces) =
+    (_wall_field_arrays(w.static_field, w.host.field_setup)..., _handback_fixed_arrays(w.handback, w)...)
+_handback_fixed_arrays(::Nothing, w) = ()
+function _handback_fixed_arrays(h::_MirrorHandback, w)
+    h.speeds === nothing && return ()
+    setup = w.host.handback_setup
+    tables = w.static_field === nothing ? _added_wall_kernel_arrays(setup.eq, setup.keq) : ()
+    return (h.speeds, w.mtab, tables...)
+end
 _wall_field_arrays(::Nothing, setup) = ()
 function _wall_field_arrays(field, setup)
     arrays = setup.table === nothing ? (field.tags,) : (field.tags, setup.table)
-    setup.keq === setup.eq && return arrays
+    return (arrays..., _added_wall_kernel_arrays(setup.eq, setup.keq)...)
+end
 
+function _added_wall_kernel_arrays(eq, keq)
+    keq === eq && return ()
     # Follow the same Adapt rules as the kernel, collecting its added array storage without copying it.
     host = _KernelArrayCollector()
-    adapt(host, setup.eq)
+    adapt(host, eq)
     kernel = _KernelArrayCollector()
-    adapt(kernel, setup.keq)
-    return (arrays..., (a for a in keys(kernel.arrays) if !haskey(host.arrays, a))...)
+    adapt(kernel, keq)
+    return Tuple(a for a in keys(kernel.arrays) if !haskey(host.arrays, a))
 end
 
 struct _KernelArrayCollector

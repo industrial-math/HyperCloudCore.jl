@@ -252,8 +252,9 @@ unit-density, unit-rate units. The factor bound offers no positivity guarantee f
 transport update.
 
 This mode is opt-in. It stores one scalar per ghost and one scalar per packed near slot, including
-slot padding. A layer capacity pass replaces the pairwise half-flux and pair-flux passes. It reads
-the center population across all blocks for each eligible ghost slot. Stage validation adds a
+slot padding. Standard states also tabulate the equation's axis speeds and mass weights once.
+Block states reuse the block tables. A layer capacity pass replaces the pairwise half-flux and
+pair-flux passes. It reads the center population across all blocks for each eligible ghost slot. Stage validation adds a
 status reduction and synchronization on a device. Relative performance against pairwise closure
 depends on the stencil, quadrature and backend.
 

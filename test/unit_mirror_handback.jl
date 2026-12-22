@@ -270,6 +270,8 @@ end
             @test reservation.bytes == e.bytes
             @test length(w.handback.B) == pg.meta.N
             @test length(w.handback.gamma) == w.host.rev_slots
+            @test w.handback.speeds in HB.fixed_arrays(w)
+            @test w.mtab in HB.fixed_arrays(w)
             ck = checkpoint_state(pg)
             for i in 1:32
                 handback_step!(a, T(i-1)/1000, T(0.001))
@@ -364,6 +366,7 @@ end
             # One oblique stencil slot with a tangential coefficient and a varying
             # field's emission at the selected ghost. Its displacement differs from n.
             w = s.w
+            w.handback.speeds[1] = SVector(HB.transport_speeds(gas,1),HB.transport_speeds(gas,2))
             field = w.static_field
             field.params[1] = handback_face(gas, -0.07t, 1.0)
             field.params[2] = handback_face(gas, 0.04t, 1.0)

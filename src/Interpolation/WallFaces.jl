@@ -401,15 +401,18 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     end
     mtab = blocks ? _mass_table(eq, facev[first(tags)], Val(M), T; check_emission = wall_velocity_field(first(ops)) === nothing) :
                     Tuple{State{M, T}, Int}[]
+    if !blocks && selected !== nothing
+        mtab = [(_handback_mass_weights(eq, Val(M), T), 1)]
+    end
     field_cache, field_setup = _wall_field_setup(fields, eq, blocks, nt, eltype(ehalf), zero(Space{D, T}), AT)
+    handback_setup, handback = _handback_storage(selected, eq, field_setup, blocks, T, AT)
     w = WallFaces{typeof(flux), shared, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, ehalf), adapt(AT, motion),
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block, field_cache,
                                                _WallFacesHost(tags, moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
                                                               WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup,
-                                                              Pair{Int, AbstractBoundaryCondition}[], selected),
-                                               selected === nothing ? nothing : _MirrorHandback(Growable{T}(AT), Growable{T}(AT)))
+                                                              Pair{Int, AbstractBoundaryCondition}[], handback_setup), handback)
     if w.handback === nothing
         _refresh_wall_field!(w, pg, backend)
     else
@@ -888,7 +891,8 @@ end
 # of a state (a block: from the table)
 @inline _scale(w, eq, U, s) = wall_scale(eq, U, s)
 @inline _mask(w, eq, χ) = χ
-@inline _wmass(w, eq, x) = wall_mass(eq, x)
+@inline _wmass(w::WallFaces, eq, x) =
+    w.handback === nothing ? wall_mass(eq, x) : SVector(_tab_mass((@inbounds w.mtab[1])[1], x))
 
 @inline function _closing_tag(w::WallFaces, pg, j::Int)
     @inbounds begin
@@ -1535,12 +1539,13 @@ function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y,
     interp = ts.divergence_interpolator
     backend = get_backend()
     key = w.handback === nothing || stage === nothing ? _wall_key(ts.K_E_stages, K_E) : UInt(stage)
-    _wall_capacity!(w.handback, w, interp, eq, nothing, pg, Y, 1, backend)
+    keq = w.handback === nothing ? eq : w.host.handback_setup.keq
+    _wall_capacity!(w.handback, w, interp, keq, nothing, pg, Y, 1, backend)
     _wall_factors!(w, pg, key, ts.work.dirty, full)
     if w.handback === nothing
         _wall_listed_paths(_wall_emit_body!, backend, interp, _wall_layer_list!(w, pg), (eq, K_E, w, interp, pg, Val(:all), zero(State{M, T})), Val(6))
     else
-        foreach_listed(_handback_emit_body!, backend, _wall_layer_list!(w, pg)..., (eq, K_E, _BandFaces(w), pg))
+        foreach_listed(_handback_emit_body!, backend, _wall_layer_list!(w, pg)..., (keq, K_E, _BandFaces(w), pg))
     end
     return nothing
 end
