@@ -722,6 +722,7 @@ laid out again for the new particle count. Nothing is copied when no pair of par
 `mass_residual` refers to the grid's own (unused) state; compare `block_moments` before and after instead.
 """
 function adapt_particles!(pg::ParticleGrid{D, W, T}, ad::ParticleAdaptivity{T}, max_order::Int, bs::BlockState{W, T}) where {D, W, T}
+    _check_handback_adaptivity(pg)
     bs.N[] == pg.meta.N || throw(ArgumentError("adapt_particles!: the block state was set for $(bs.N[]) particles, the grid has $(pg.meta.N)"))
     (pg.meta.N > 0 && (!isempty(_escaped_particles(pg)) || _has_adapt_candidates(pg, ad))) || return _adapt_result(State{W, T})
     return _with_block_vectors(lazy -> adapt_particles!(pg, ad, max_order; states = lazy), bs, pg)
@@ -885,6 +886,12 @@ tables); a call with another equation than the stepper's runs its kernels on tha
 function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T}, sources::Tuple{Vararg{BlockSourceTerm}};
                           blocks_per_launch::Union{Int, Symbol} = :auto, blocks::UnitRange{Int} = 1:num_blocks(eq)) where {D, W, T}
     nb = num_blocks(eq)
+    wall_flux = _scheme_flux(sb.divergence_interpolator)
+    if wall_flux isa WallFaces && wall_flux.handback !== nothing
+        blocks == 1:nb || _handback_error("split devices are unsupported")
+        wall_flux.host.blocks || _handback_error("build the wall wrapper with blocks = true")
+        eq === wall_flux.host.handback_setup.eq || _handback_error("the equation differs from the one used to build wall_faces")
+    end
     linear_gradients = sb.divergence_interpolator isa MUSCL{D, W, T, D}
     blocks_per_launch = _blocks_per_launch(blocks_per_launch, D, W, nb, length(blocks), linear_gradients)
     (first(blocks) >= 1 && last(blocks) <= nb) ||
@@ -1360,6 +1367,9 @@ end
 # The pre-pass and the flux pass of `compute_explicit_rhs!` over the chunks of blocks (the frame velocities of a
 # moving grid in `ts.grid_w`)
 function _launch_flux!(ts::BlockTimeStepper, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int, chunk_part = nothing, dt = nothing)
+    walls = _scheme_flux(ts.stages.divergence_interpolator)
+    _check_handback_rhs(walls, full, chunk_part)
+    walls isa WallFaces && walls.handback !== nothing && _check_handback_grid!(walls.handback, walls, eq, pg)
     backend = get_backend()
     keq = _keq(ts, eq)
     table = _call_table(ts, eq)
@@ -1374,6 +1384,8 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     stages  = ts.stages
     moving  = _is_moving(pg)
     interp  = stages.divergence_interpolator
+    walls   = _scheme_flux(interp)
+    _check_handback_rhs(walls, full, chunk_part)
     isb     = pg.core.is_boundary
     mover   = _flux_mover(ts, pg)
     stride  = _slot_stride(stages, pg)
@@ -1390,7 +1402,6 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     split = _split_paths(interp, backend)
     # walls that close their pairs (`WallFaces`): the half fluxes of the particles next to them before the pass, the
     # residuals of the blocks after every launch, the closure at the end
-    walls = _scheme_flux(interp)
     walls isa WallFaces && _wall_before_flux!(walls, keq, table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
     rhs = chunk_part === nothing ? PerBlock(stages.K_E_stages[i]) : PerSlot(chunk_part.plan.e2, N)
     for blocks in _launch_chunks(ts, nb)
@@ -1411,9 +1422,11 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
             near  = _replace_at(args, Val(10), PerSlot((_with_flux(interp, _BandFaces(walls)), ts.grad_scratch), N))
             _flux_listed!(backend, N, blocks, plain, off, lists.plain_interior, split)
             _flux_listed!(backend, N, blocks, near, off, lists.near, split)
-            pair = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), PerSlot(walls, N), interp, pg,
-                    stages.work.dirty, full, Val(:all), zero(State{W, T}))
-            _wall_block_paths(_wall_pair_body!, backend, interp, N, blocks, pair, Val(9), off, lists.layer)
+            if walls.handback === nothing
+                pair = (PerBlockEq(keq, table), PerBlock(stages.Y_stages[i]), PerBlock(stages.K_E_stages[i]), PerSlot(walls, N), interp, pg,
+                        stages.work.dirty, full, Val(:all), zero(State{W, T}))
+                _wall_block_paths(_wall_pair_body!, backend, interp, N, blocks, pair, Val(9), off, lists.layer)
+            end
         else
             split ? _foreach_block_paths(_rhs_flux!, backend, N, blocks, args, Val(10); block_offset = off, list = interior) :
                     foreach_block(_rhs_flux!, backend, N, blocks, args; block_offset = off, list = interior)
@@ -1423,10 +1436,16 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
             (walls.resid, walls.slot, walls.role, keq, N, first(blocks), length(blocks), off, stages.work.dirty, full))
     end
     if walls isa WallFaces
+        _wall_capacity!(walls.handback, walls, interp, keq, table, pg, parent(stages.Y_stages[i]), nb, backend)
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
-        # (the emission pass over the layer and all blocks in one launch: it has no scratch per launch slot)
-        args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
-        _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
+        # The emission pass covers the layer and all blocks, with no scratch per launch slot.
+        if walls.handback === nothing
+            args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
+            _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
+        else
+            args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), _BandFaces(walls), pg)
+            foreach_block(_handback_emit_body!, backend, N, 1:nb, args; block_offset = off, list = _wall_layer_list!(walls, pg))
+        end
     end
     return nothing
 end

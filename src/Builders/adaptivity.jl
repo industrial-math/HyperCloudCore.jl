@@ -16,6 +16,8 @@ function build_adaptivity end
 function build_adaptivity(conf::Dict, context::Dict)
     get(conf, :enabled, false) || return nothing
     scheme = get(context, :Scheme, nothing)
+    w = _scheme_flux(scheme)
+    w isa WallFaces && w.handback !== nothing && _handback_error("particle adaptivity is unsupported")
     if scheme isa MUSCL && scheme.projection_grid !== nothing
         _no_projection("requires particle adaptivity to be disabled")
     end

@@ -240,6 +240,7 @@ function update_volumes!(pg::ParticleGrid{D, M, T}, est::ShepardVolumes) where {
     N   = pg.meta.N
     N == 0 && return nothing
     pg.meta.volume_version += 1
+    pg.meta.mls_volumes = false
     nb  = pg.neighbor
     V   = pg.core.volumes
     S   = pg.shared.float_buffer
@@ -314,6 +315,7 @@ function update_volumes!(pg::ParticleGrid{D, M, T}, est::MLSVolumes{P}) where {D
     N    = pg.meta.N
     N == 0 && return nothing
     pg.meta.volume_version += 1
+    pg.meta.mls_volumes = true
     parent(pg.core.positions) isa Array || return _update_volumes_on_host!(pg, est)
     V    = pg.core.volumes
     fill!(view(V, 1:N), zero(T))

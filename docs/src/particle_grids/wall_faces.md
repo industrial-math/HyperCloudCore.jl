@@ -210,12 +210,61 @@ In the block pipeline (`wall_faces(…; blocks = true)`, the default for an equa
 
 The closure of one pair can be checked on the host with `HyperCloudCore._wall_pair_ghost(flux, eq, face, U_i, c, dir[, loc, w])`, which gives the ghost side, the densities and what the particle sends (HyperCloud's tests do).
 
+## Mirror transport with residual hand-back
+
+Select `:mirror_handback` through [`wall_closure_mode`](@ref) on each active physical wall.
+[`MirrorBC`](@ref) forwards the selection to its operator. The physics package supplies
+[`mirror_handback_support`](@ref) and the existing emission hooks for a fixed-temperature,
+fully accommodating diffuse wall. Periodic seams require no wall condition.
+
+The streamed MUSCL2 flux pass uses the reconstructed interior and mirror states in every
+ghost slot. Each raw outward numerical mass flux joins the interior-pair ledger, including
+the flux through slots that have no capacity to receive a correction. For a ghost with
+outward normal $n_g$, write $c_n = c_{pg}\cdot n_g$ and $v_n = v\cdot n_g$. The stage
+uses $A = m(\max(v_n,0) U_p)$ and the cached $B = m(\min(v_n,0) E_g)$, where $U_p$ is
+the stage center state and $E_g$ is unit-density emission at the ghost's foot. A slot with
+$c_n A > 0$ and $c_n B < 0$ contributes capacity with coefficient $\gamma = c_n (-A/B)$
+when that ratio is finite.
+
+The outer ring and band hand their defects to the layer. The layer adds the physical entering
+population $\mu_p\gamma\min(v_n,0)E_g$ to its flux. Emission uses the lab-frame transport
+speeds and each slot's own ghost normal and wall parameters. A prescribed sliding velocity
+changes the diffuse population. A constant slide must be tangent to every active normal of the
+tag. For a curved patch use [`wall_velocity_field`](@ref), sampled and projected at each foot.
+
+With reciprocal neighbours, positive mass quadrature, fixed MLS volumes and opposing volume-weighted
+coefficients of the unbooked plain pairs, the return cancels the volume-weighted mass rate to
+roundoff at each complete stage. Enable `conservative_plain_weights = true` to project the
+plain weights when necessary. The check covers integrated mass in a closed domain. Individual ghost
+slots can carry raw mass and the wall can exchange momentum and energy with the gas.
+
+Use a static cloud and surface, a single discrete-velocity gas, `RusanovFlux()`, streamed MUSCL2,
+and disabled MOOD. Both standard and block states can run on a host or on one KernelAbstractions
+device. Block launch chunking is supported when the state and RHS remain available for the full
+stage. Mixed boundary policies, mixtures, partial accommodation, gas-temperature walls, moving or
+free surfaces, grid movers, adaptivity, split devices, nonempty `shared_wall_tags` and partial
+RHS computations are rejected.
+
+The closure fails the stage with a row diagnostic if a residual lacks a receiver or a factor would
+leave `[-1, cap]`. At zero receiving capacity it permits a residual up to $64\epsilon(T)V_p$ in
+unit-density, unit-rate units. The factor bound offers no positivity guarantee for the corrected
+transport update.
+
+This mode is opt-in. It stores one scalar per ghost and one scalar per packed near slot, including
+slot padding. A layer capacity pass replaces the pairwise half-flux and pair-flux passes. It reads
+the center population across all blocks for each eligible ghost slot. Stage validation adds a
+status reduction and synchronization on a device. Relative performance against pairwise closure
+depends on the stencil, quadrature and backend.
+
 ## API
 
 ```@docs
 WallFaces
 wall_faces
 closes_wall_pairs
+wall_closure_mode
+mirror_handback_support
+mirror_handback_velocity
 wall_face
 wall_species
 wall_mass

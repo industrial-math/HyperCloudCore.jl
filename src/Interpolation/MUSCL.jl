@@ -187,6 +187,7 @@ struct _FullOrderDivDegree{DO, D, MAX_ORDER} end
 @inline (::_FullOrderDivDegree{DO, D, MO})(num_nb::Int) where {DO, D, MO} = _divergence_index(Val(DO), Val(D), MO, num_nb) - 1
 
 function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, pg::ParticleGrid) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}
+    muscl.flux isa WallFaces && _check_handback_scheme(muscl.flux.handback, muscl)
     projection = muscl.projection_grid
     wd = muscl.div_weights
     reproject = false
@@ -209,6 +210,8 @@ function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, p
     # CFL estimate (`_cfl_slot_weights`): kept for every scheme
     refreshed = reproject || v0 != wd.version[] || length(muscl.dweights) < length(pg.neighbor.indices)
     if refreshed
+        w = muscl.flux
+        w isa WallFaces && _check_handback_fits!(w.handback, w, muscl, pg)
         update_divergence_weights!(muscl, pg)
         _moment_active(muscl) && update_moment_weights!(muscl, pg)
         _warn_unwrapped_walls(muscl.flux, pg)

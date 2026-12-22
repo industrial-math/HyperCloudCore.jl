@@ -7,6 +7,9 @@ break.
 
 ## Unreleased
 
+- Opt-in `:mirror_handback` preserves mirror transport while conserving the integrated MLS mass
+  of supported closed static single-gas runs. The policy requires streamed MUSCL2, Rusanov
+  and disabled MOOD.
 - Prescribe surface sliding by patch with `wall_velocity_field` and `RigidWallRotation`. Static conservative
   faces support prescribed temperatures, and `patch_load` includes the field in its traction.
   Rebuild conservative faces after changing a field or its equation. Steppers reject those changes

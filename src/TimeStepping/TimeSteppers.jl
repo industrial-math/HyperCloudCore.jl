@@ -171,6 +171,7 @@ function StageBuffers(pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD, ta
     ib   = InteractionBuffer{D, M, T}(AT)
     # (the criterion's parameters in the float type of the state, see `_criterion_precision`; unchanged if they are)
     mood = _mood_precision(mood, T)
+    _check_handback_mood(_scheme_flux(div_interp), mood)
     _check_criterion(mood.criterion, pde, div_interp)
     _check_wall_scheme(div_interp)
     _check_max_eigenvalue(pde)
@@ -368,6 +369,11 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         pde::HyperbolicPDE{D, M, T}, div_interp::G, mood::MOOD,
         explicit_sources::EST, implicit_sources::IST, tableau::IMEXButcherTableau{T}; kwargs...
     ) where {D, M, T, G, EST <: Tuple{Vararg{AbstractExplicitSourceTerm}}, IST <: Tuple{Vararg{AbstractImplicitSourceTerm}}}
+        w = _scheme_flux(div_interp)
+        if w isa WallFaces && w.handback !== nothing
+            w.host.blocks && _handback_error("build the wall wrapper with blocks = false for the standard stepper")
+            pde === w.host.handback_setup.eq || _handback_error("the equation differs from the one used to build wall_faces")
+        end
         C = ssp_coefficient(tableau)                    # (of the tableau as given: the converted one below has an implicit part)
         tableau = _implicit_sources_tableau(tableau, !isempty(implicit_sources), :standard)
         sb = StageBuffers(pde, div_interp, mood, tableau; ssp = C, kwargs...)
@@ -1136,11 +1142,13 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     mover   = pg.mover
     moving  = _is_moving(pg)
 
+    walls = _scheme_flux(interp)
+    _check_handback_rhs(walls, full)
+    walls isa WallFaces && walls.handback !== nothing && _check_handback_grid!(walls.handback, walls, eq, pg)
     _explicit_gather!(ts, pg, Y, full)
     split = _split_paths(interp, backend)
     args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, _flux_strategy(ts.mood.strategy, ts.work, pg), mover, pg,
             ts.explicit_sources, ts.work.dirty, full, moving, t, zero(State{M, T}), zero(Space{D, T}))   # (20 arguments)
-    walls = _scheme_flux(interp)
     if walls isa WallFaces
         # (the particles away from the walls with the plain flux, those next to them without the wall pairs, then the pairs)
         _wall_flux_pass!(_rhs_flux!, backend, walls, pg, args, Val(10), split, (eq, Y, K_E, ts.work.dirty, full, zero(State{M, T})))

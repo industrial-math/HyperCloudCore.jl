@@ -95,7 +95,7 @@ slot_buffers(m::MUSCL) = (m.dweights, (_moment_active(m) ? (m.mweights,) : ())..
 # vectors per slot of the three wall rings. The factors that every stage's right-hand side holds are made by
 # `_prepare_budget!` of the stepper; the residuals of a launch's blocks are the block stepper's (`_Blocked`).
 particle_buffers(w::WallFaces, ::Bool) =
-    (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, _wall_field_buffers(w.static_field)..., w.host.applied...)
+    (w.role, w.wtag, w.host.rev_start, _wall_pair_buffers(w)..., w.resid, w.out, w.zz, w.r2, w.mu, _wall_field_buffers(w.static_field)..., _handback_particle_buffers(w.handback)..., w.host.applied...)
 _wall_field_buffers(::Nothing) = ()
 _wall_field_buffers(field) = (field.params, field.halves)
 fixed_arrays(m::MUSCL) = fixed_arrays(m.flux)
@@ -125,10 +125,17 @@ struct _WallSlots{G <: Growable}
     g::G
     used::Int
 end
-slot_buffers(w::WallFaces) = (_WallSlots(w.rev, w.host.rev_slots),)
+_handback_particle_buffers(::Nothing) = ()
+_handback_particle_buffers(h::_MirrorHandback) = (h.B,)
+_handback_slot_buffers(::Nothing, n) = ()
+_handback_slot_buffers(h::_MirrorHandback, n) = (_WallSlots(h.gamma, n),)
+slot_buffers(w::WallFaces) = (_WallSlots(w.rev, w.host.rev_slots), _handback_slot_buffers(w.handback, w.host.rev_slots)...)
 _element_bytes(b::_WallSlots) = _element_bytes(b.g)
 _wall_budget!(::Any, K_stages) = nothing
-_wall_budget!(w::WallFaces, K_stages) = foreach(i -> _wall_applied!(w, UInt(i), 0), eachindex(K_stages))
+function _wall_budget!(w::WallFaces, K_stages)
+    w.handback === nothing && foreach(i -> _wall_applied!(w, UInt(i), 0), eachindex(K_stages))
+    return nothing
+end
 
 # `_prepare_budget!(x, pg)`: makes the buffers of `x` that the run on `pg` will need but that are created lazily (before
 # `memory_estimate` prices and `reserve!` freezes them)
@@ -398,6 +405,11 @@ function _cut_wall_rows!(w::WallFaces, n)
             w.host.rows_version = -1
             _cut!(g, n)
         end
+    end
+    if w.handback !== nothing
+        _cut!(w.handback.B, n)
+        _cut!(w.handback.gamma, w.host.rev_slots)
+        w.host.handback_setup.version[] = -1
     end
     for g in _wall_field_buffers(w.static_field)
         if length(g) > n && !g.fixed
