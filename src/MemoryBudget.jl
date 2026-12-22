@@ -98,6 +98,10 @@ particle_buffers(w::WallFaces, ::Bool) =
     (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, _wall_field_buffers(w.static_field)..., w.host.applied...)
 _wall_field_buffers(::Nothing) = ()
 _wall_field_buffers(field) = (field.params, field.halves)
+fixed_arrays(m::MUSCL) = fixed_arrays(m.flux)
+fixed_arrays(w::WallFaces) = _wall_field_arrays(w.static_field, w.host.field_setup)
+_wall_field_arrays(::Nothing, setup) = ()
+_wall_field_arrays(field, setup) = setup.table === nothing ? (field.tags,) : (field.tags, setup.table)
 struct _WallSlots{G <: Growable}
     g::G
     used::Int
@@ -376,6 +380,7 @@ function _cut_wall_rows!(w::WallFaces, n)
             _cut!(g, n)
         end
     end
+    foreach(g -> _cut!(g, n), _wall_field_buffers(w.static_field))
     return nothing
 end
 function _mark_exact!(pg::ParticleGrid, objs...)

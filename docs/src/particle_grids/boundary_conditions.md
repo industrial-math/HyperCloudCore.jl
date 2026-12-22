@@ -49,8 +49,8 @@ The ghost states feed back into the interior scheme through the stencils of the 
 A stationary tagged wall can prescribe a velocity field. [`RigidWallRotation`](@ref) supplies rigid rotation about a
 point in 2-D or an axis in 3-D. The wall model samples the field at the ghost foot $x - \varphi n$ and uses its
 tangential component. [`patch_load`](@ref) projects the field with each quadrature normal. The field describes
-sliding along the surface. `WallPoint.velocity`, acceleration and spin still describe geometry motion. Fields
-on moving pieces and free bodies raise an error.
+sliding along the surface. Ghost operators still receive the geometry's velocity, acceleration and spin in their
+`WallPoint`. Fields on moving pieces and free bodies raise an error.
 
 ```@docs
 RigidWallRotation

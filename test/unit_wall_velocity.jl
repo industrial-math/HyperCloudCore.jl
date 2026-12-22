@@ -1,0 +1,345 @@
+const _WV = HyperCloudCore
+
+struct NonlinearWallVelocity end
+@inline (::NonlinearWallVelocity)(x::Space{2, T}) where {T} =
+    Space{2, T}(T(0.13) + T(0.16) * x[1]^2 + T(0.11) * x[2]^2, T(-0.2) + T(0.07) * x[1]^2)
+
+@testset "Prescribed wall velocities" begin
+    @testset "Rotation parameters" begin
+        for T in (Float32, Float64)
+            center = (2.0, -3.0)
+            x = Space{2, T}(3, -1)
+            @test RigidWallRotation(center, 0.25)(x) === Space{2, T}(-0.5, 0.25)
+            @test RigidWallRotation(center, -0.25)(x) === Space{2, T}(0.5, -0.25)
+            @test iszero(RigidWallRotation(center, 0)(x))
+            r = RigidWallRotation((3, -1, 2), (2, 4, 4), 3)
+            @test isbits(r)
+            p, a = Space{3, T}(4, 0, 3), Space{3, T}(2, 4, 4)
+            expected = Space{3, T}(0, 1, -1)
+            @test r(p) ≈ expected
+            @test r(p + a) ≈ expected
+            @test r(p) isa Space{3, T}
+        end
+        @test RigidWallRotation((0, 0, 0), (1e300, 1e300, 0), 1).axis ≈ normalize(SVector(1.0, 1.0, 0.0))
+        @test_throws ArgumentError RigidWallRotation((0,), 1)
+        @test_throws ArgumentError RigidWallRotation((0, Inf), 1)
+        @test_throws ArgumentError RigidWallRotation((0, 0), NaN)
+        @test_throws ArgumentError RigidWallRotation((0, 0, 0), (0, 0, 0), 1)
+        @test_throws ArgumentError RigidWallRotation((0, 0, 0), (1, 0, Inf), 1)
+        @test_throws ArgumentError RigidWallRotation((0, 0, 0), (1, 0), 1)
+        @test wall_velocity_field(MirrorBC()) === nothing
+        @test wall_velocity_field(MirrorBC(EmitWall(true, false, NonlinearWallVelocity()))) === NonlinearWallVelocity()
+    end
+
+    field = NonlinearWallVelocity()
+    stationary = MirrorBC(EmitWall(true))
+    bcs(f = field; local_face = false, closing = true) =
+        Dict{Int, AbstractBoundaryCondition}(1 => stationary, 4 => MirrorBC(EmitWall(closing, local_face, f)))
+    vertices = [SVector(0., 0.), SVector(1., 0.), SVector(1., 1.), SVector(0., 1.)]
+    surface = PolylineShape(vertices, [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [1, 1, 4, 1], smooth_normals = false)
+    function grid(W = 8; bc = bcs(), shape = surface)
+        dom = GeometricDomain(shape; bc_map = bc)
+        return ParticleGrid(dom, (0.125, 0.125), ExponentialWeightFunction(1.0, 0.32), W;
+                            volume_estimator = MLSVolumes(2), randomness = (0.01, 0.01), rng = MersenneTwister(193))
+    end
+    v = [SVector(x, y) for x in (-1.0, 1.0) for y in (-1.5, -0.5, 0.5, 1.5)]
+    eq_f = DiscreteTransport(Val(8), Tuple.(v))
+    eq_b = DiscreteTransport(Val(2), Tuple.(v))
+    inner = RusanovFlux()
+    init(x, k) = 0.2 + exp(-40 * sum(abs2, x - SVector(0.2, 0.87))) * (1 + 0.1k)
+    load_state = State{8, Float64}(Tuple(1 + 0.1 * y for (_, y) in v))
+    function recipe(pg, j)
+        x, n, φ = pg.core.positions[j], pg.core.normals[j], pg.core.wall_distances[j]
+        p = x - φ * n
+        independent = SVector(0.13 + 0.16 * p[1]^2 + 0.11 * p[2]^2, -0.2 + 0.07 * p[1]^2)
+        tangent = SVector(-n[2], n[1])
+        return pg.core.tags[j] == 4 ? dot(independent, tangent) * tangent : zero(x)
+    end
+    emission(pg, j) = State{8, Float64}(Tuple((1 + dot(u, recipe(pg, j))) / 8 for u in v))
+
+    @testset "Tagged ghost feet drive the slot closure and hand-back" begin
+        pg = grid(8)
+        w = wall_faces(inner, eq_f, pg)
+        sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+        _WV.prepare_geometry!(sc, pg)
+        @test w.host.field_setup.version[] == pg.meta.geometry_version
+        @test !any(w.loctag)
+        plain = wall_faces(inner, eq_f, grid(bc = bcs(nothing)))
+        estimate = memory_estimate(pg, sc)
+        constant = memory_estimate(pg, MUSCL(Float64, 2, 8, 2, NoLimiter(), plain))
+        @test estimate.per_particle - constant.per_particle == sizeof(SVector{6, Float64})
+        @test estimate.fixed - constant.fixed == length(w.static_field.tags)
+        counts = p -> count(k -> _WV._closing_tag(w, pg, pg.neighbor.indices[k]) == 4, pg.neighbor.ranges[p])
+        p = first(p for p in interior_indices(pg) if counts(p) >= 2 &&
+                  any(k -> _WV._closing_tag(w, pg, pg.neighbor.indices[k]) == 1, pg.neighbor.ranges[p]))
+        nb = pg.neighbor.ranges[p]
+        field_ghosts = [j for k in nb for j in (pg.neighbor.indices[k],) if _WV._closing_tag(w, pg, j) == 4]
+        @test length(unique(recipe(pg, j) for j in field_ghosts)) >= 2
+        for j in field_ghosts
+            E = emission(pg, j)
+            @test w.static_field.params[j] ≈ recipe(pg, j)
+            @test sum(E) ≈ 1
+            @test sum(E[k] * v[k] for k in eachindex(v)) ≈ SVector(1, 1.25) .* recipe(pg, j)
+        end
+        # Independently form the Rusanov flux, close each mass flux in the lab
+        # frame and form the summed increments of the regular and return passes.
+        U = load_state
+        z = zero(U)
+        m = SVector(0.0)
+        μ = 0.27
+        w.mu[p] = SVector(μ)
+        w.half[p] = _WV._halves(inner, eq_f, eq_f, U, Val(1))
+        pair, returned, residual = z, z, 0.0
+        for k in nb
+            j = pg.neighbor.indices[k]
+            _WV._closing_tag(w, pg, j) == 0 && continue
+            c = sc.dweights[k]
+            dir = _WV._dissipation_direction(w.inner, c, _WV.get_distances(pg)[k], false)
+            fv = (L, R, d) -> (SVector{8}(u[d] for u in v) .* (L + R) + maximum(u -> abs(u[d]), v) * (L - R)) / 2
+            flux_sum = (I, G) -> sum(c[d] * (dir[d] > 0 ? fv(I, G, d) : fv(G, I, d)) for d in 1:2)
+            E = emission(pg, j)
+            a, b = sum(flux_sum(U, z)), sum(flux_sum(z, E))
+            λ = a > 0 && b < 0 ? -a / b : 0.0
+            c′, λ′, _, _, _ = _WV._wall_slot_closure(_WV.CachedWeights(), w, sc, pg, p, j, pg.core.tags[j], nb,
+                                                    c, dir, nothing, false)
+            @test c′ == c
+            @test only(λ′) ≈ λ rtol = 2e-14 atol = 2e-15
+            if !iszero(λ)
+                @test abs(sum(flux_sum(U, λ * E))) < 3e-15
+            else
+                residual += 2 * pg.core.volumes[p] * sum(flux_sum(U, U))
+            end
+            pair = pair + flux_sum(U, iszero(λ) ? U : λ * E) - flux_sum(U, U)
+            returned += flux_sum(z, λ * μ * E)
+        end
+        @test norm(returned) > 0.01
+        Y = fill(U, pg.meta.N)
+        actual, r, _ = _WV._wall_pair_slots(_WV.CachedWeights(), w, sc, eq_f, Y, p, nb, pg, (z, m, m))
+        @test actual ≈ pair
+        @test only(r) ≈ residual atol = 2e-15
+        @test _WV._wall_emit_slots(_WV.CachedWeights(), w, sc, eq_f, p, nb, pg, z) ≈ returned
+        @test_throws ["shared_wall_tags", "velocity field"] wall_faces(inner, eq_f, grid(shape = Cuboid((0., 0.), (1., 1.))), shared_wall_tags = (4,))
+        @test_throws ["tag 4", "prescribed temperature"] wall_faces(inner, eq_f, grid(bc = bcs(; local_face = true)))
+        @test_throws ["invalid wall velocity", "tag 4"] wall_faces(inner, eq_f, grid(bc = bcs(x -> (NaN, 0.0))))
+        @test_throws ["invalid wall velocity", "tag 4"] wall_faces(inner, eq_f, grid(bc = bcs(x -> (1.0,))))
+        @test_throws ["unrealizable wall emission", "tag 4"] wall_faces(inner, eq_f, grid(bc = bcs(x -> (1.5, 0.0))))
+        moving = Moving(Tagged(Cuboid((0., 0.), (1., 1.)), 4), translating((0.1, 0.)))
+        @test_throws ["tag 4", "Moving or free-body"] wall_faces(inner, eq_f, grid(bc = bcs(), shape = moving))
+    end
+
+    @testset "Conservative passes, MOOD and restore" begin
+        function standard(backend)
+            set_backend!(backend)
+            pg = grid(8)
+            for i in 1:pg.meta.N
+                pg.rhos[i] = State{8, Float64}(ntuple(k -> init(pg.core.positions[i], k), 8))
+            end
+            w = wall_faces(inner, eq_f, pg)
+            sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+            ts = GeneralRKTimeStepper(eq_f, sc, MOOD(EPD1(), MOODu1(1e-3)), RK3_SSP_Tableau(Float64))
+            return pg, w, ts
+        end
+        mass(pg, states) = sum(pg.core.volumes[i] * sum(states[i]) for i in interior_indices(pg))
+        dt = 0.018
+        previous = _WV.get_backend()
+        try
+            pg, w, ts = standard(PolyesterBackend())
+            m0 = mass(pg, pg.rhos)
+            ts(eq_f, pg, 0., dt)
+            ck = checkpoint_state(pg)
+            @test any(mood_flags(ts))
+            @test abs(mass(pg, pg.rhos) - m0) < 3e-13
+            ts(eq_f, pg, dt, dt)
+            expected = checkpoint_state(pg).rhos
+            old_version = w.host.field_setup.version[]
+            restore_checkpoint!(pg, ck)
+            @test old_version != pg.meta.geometry_version
+            # Poison the derived data to ensure same-cloud restart actually rebuilds.
+            fill!(parent(w.static_field.params), SVector(NaN, NaN))
+            ts(eq_f, pg, dt, dt)
+            @test w.host.field_setup.version[] == pg.meta.geometry_version
+            @test isequal(checkpoint_state(pg).rhos, expected)
+            pka, wka, ska = standard(KABackend(_WV.KA.CPU()))
+            ska(eq_f, pka, 0., dt)
+            ska(eq_f, pka, dt, dt)
+            @test checkpoint_state(pka).rhos ≈ expected rtol = 5e-14
+            @test any(mood_flags(ska))
+            pgb = grid(2)
+            wb = wall_faces(inner, eq_b, pgb)
+            tsb = BlockTimeStepper(eq_b, MUSCL(Float64, 2, 2, 2, NoLimiter(), wb), MOOD(EPD1(), MOODu1(1e-3)), (), RK3_SSP_Tableau(Float64))
+            bs = BlockState(eq_b, pgb)
+            set_block_states!((x, b) -> State{2, Float64}(init(x, 2b - 1), init(x, 2b)), bs, pgb)
+            tsb(eq_b, pgb, bs, 0., dt)
+            tsb(eq_b, pgb, bs, dt, dt)
+            @test block_vs_full(bs, expected) < 5e-13
+            @test any(mood_flags(tsb))
+        finally
+            set_backend!(previous)
+        end
+    end
+
+    @testset "Traction sees velocity at each facet quadrature point" begin
+        pg = grid(8)
+        fill!(parent(pg.rhos), load_state)
+        facets = [(SVector(0.3, 1.), SVector(0., 1.), 0.3), (SVector(0.8, 1.), SVector(0., 1.), 0.7)]
+        center = SVector(0.4, 0.15)
+        patch = PatchLoad(4, facets; center, reference_pressure = 2.)
+        load = patch_load(eq_f, pg, patch)
+        force, torque = zero(center), 0.0
+        for (x, n, weight) in facets
+            w = SVector(0.24 + 0.16 * x[1]^2, 0.)
+            f = weight * (sum(load_state[k] * dot(v[k], n) * (v[k] - w) for k in eachindex(v)) - 2 * n)
+            force += f
+            torque += (x[1] - center[1]) * f[2] - (x[2] - center[2]) * f[1]
+        end
+        @test load.force ≈ force
+        @test only(load.torque) ≈ torque
+    end
+
+    @testset "3-D field reaches the static-face cache" begin
+        r = RigidWallRotation((0.3, 0.5, 0.), (0, 0, 4), 0.18)
+        points = [SVector(x, y, z) for z in (0., 1.) for (x, y) in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))]
+        triangles = [(1, 3, 2), (1, 4, 3), (5, 6, 7), (5, 7, 8), (1, 2, 6), (1, 6, 5),
+                     (2, 3, 7), (2, 7, 6), (3, 4, 8), (3, 8, 7), (4, 1, 5), (4, 5, 8)]
+        tags = [1, 1, 1, 1, 1, 1, 1, 1, 4, 4, 1, 1]
+        geom = GeometricDomain(TriangleSurface(points, triangles; tags, smooth_normals = false); bc_map = bcs(r))
+        pg = ParticleGrid(geom, (0.25, 0.25, 0.25), ExponentialWeightFunction(1., 0.64), 8)
+        eq = DiscreteTransport(Val(8), [(x, y, z) for x in (-1., 1.) for y in (-1., 1.) for z in (-1., 1.)])
+        w = wall_faces(inner, eq, pg)
+        ghosts = [i for i in 1:pg.meta.N if pg.core.is_boundary[i] && pg.core.tags[i] == 4]
+        @test !isempty(ghosts)
+        for i in ghosts
+            n = pg.core.normals[i]
+            x = pg.core.positions[i] - pg.core.wall_distances[i] * n
+            raw = 0.18 * SVector(0.5 - x[2], x[1] - 0.3, 0.)
+            @test w.static_field.params[i] ≈ raw - dot(raw, n) * n
+        end
+    end
+end
+
+# A discrete two-species mirror operator with Gaussian emission and independent
+# half-range mass balance for each species. Partial sums drop the exp(-|w|²/2θ)
+# factor, which the finalizer restores before applying the full Gaussian.
+struct SlidingGhostWall{F}
+    field::F
+end
+_WV.wall_velocity_field(op::SlidingGhostWall) = op.field
+@inline _slide(op, wall) = _WV._wall_sliding_velocity(op.field, wall)
+@inline _wall_theta(s) = s == 1 ? 1.0 : 0.6
+@inline _wall_group_index(b, nb) = b <= nb ÷ 2 ? 1 : 2
+_WV.wall_reduction_type(::SlidingGhostWall, ::TabledTransport) = SVector{2, Float64}
+_WV.wall_partial_type(::SlidingGhostWall, ::TabledTransport) = SVector{4, Float64}
+_WV.wall_apply_reads_blocks(::SlidingGhostWall, eq) = false
+_WV.wall_velocity_valid(::SlidingGhostWall, eq, w::Space) = norm(w) < 0.6
+
+@inline function _WV.block_wall_partial(op::SlidingGhostWall, eq::TabledTransport{D, W}, U::State, b, wall) where {D, W}
+    w = _slide(op, wall)
+    s = _wall_group_index(b, _WV.num_blocks(eq))
+    θ = _wall_theta(s)
+    a, e = 0.0, 0.0
+    @inbounds for k in 1:W
+        v = _tspeed(eq, (b - 1) * W + k)
+        c = dot(v - w, wall.normal)
+        a += max(c, 0.0) * U[k]
+        e -= min(c, 0.0) * exp((2dot(w, v) - sum(abs2, v)) / (2θ))
+    end
+    return s == 1 ? SVector(a, e, 0.0, 0.0) : SVector(0.0, 0.0, a, e)
+end
+
+@inline function _WV.block_wall_finalize(op::SlidingGhostWall, eq::TabledTransport, q, wall)
+    w = _slide(op, wall)
+    return SVector(ntuple(@inline(s -> q[2s - 1] / (q[2s] * exp(-sum(abs2, w) / (2 * _wall_theta(s))))), Val(2)))
+end
+
+@inline function _WV.block_wall_reduce(op::SlidingGhostWall, eq::TabledTransport, Y, N, nb, g, wall)
+    q = zero(SVector{4, Float64})
+    @inbounds for b in 1:nb
+        q += _WV.block_wall_partial(op, eq, Y[(b - 1) * N + g], b, wall)
+    end
+    return _WV.block_wall_finalize(op, eq, q, wall)
+end
+
+@inline function _WV.block_wall_apply(op::SlidingGhostWall, eq::TabledTransport{D, W}, U::State, b, ρ, wall, ::Nothing, N, nb, g) where {D, W}
+    w = _slide(op, wall)
+    s = _wall_group_index(b, nb)
+    return State{W, Float64}(ntuple(Val(W)) do k
+        @inline
+        c = _tspeed(eq, (b - 1) * W + k) - w
+        dot(c, wall.normal) >= 0 ? U[k] : ρ[s] * exp(-sum(abs2, c) / (2 * _wall_theta(s)))
+    end)
+end
+
+@inline function (op::SlidingGhostWall)(eq::DiscreteTransport{2, 8}, U::State{8, Float64}, wall)
+    w = _slide(op, wall)
+    return State{8, Float64}(ntuple(Val(8)) do k
+        @inline
+        s = k <= 4 ? 1 : 2
+        c = eq.speeds[k] - w
+        dot(c, wall.normal) >= 0 && return U[k]
+        a, e = 0.0, 0.0
+        for j in (s == 1 ? (1:4) : (5:8))
+            v = eq.speeds[j] - w
+            cn = dot(v, wall.normal)
+            a += max(cn, 0.0) * U[j]
+            e -= min(cn, 0.0) * exp(-sum(abs2, v) / (2 * _wall_theta(s)))
+        end
+        a / e * exp(-sum(abs2, c) / (2 * _wall_theta(s)))
+    end)
+end
+
+@testset "Prescribed mirror walls on standard and split block states" begin
+    v = [SVector(x, y) for _ in 1:2 for y in (-1.0, 1.0) for x in (-1.2, 1.2)]
+    U = State{8, Float64}(0.7, 0.8, 1.1, 1.2, 0.4, 0.3, 0.6, 0.7)
+    eq_b = TabledTransport(DiscreteTransport(Val(2), Tuple.(v)))
+    eq_f = DiscreteTransport(Val(8), Tuple.(v))
+    lid = MirrorBC(SlidingGhostWall(NonlinearWallVelocity()); degree = 0)
+    function ghost_grid(W, bc = lid)
+        conditions = Dict{Int, AbstractBoundaryCondition}(tag => FixedDirichlet() for tag in 1:3)
+        conditions[4] = bc
+        dom = get_rectangular_domain(Float64, (0., 0.), (1., 1.); bc_map = conditions)
+        return ParticleGrid(dom, (0.125, 0.125), ExponentialWeightFunction(1., 0.32), W)
+    end
+    dt = 1e-8
+    previous = _WV.get_backend()
+    try
+        for backend in (PolyesterBackend(), KABackend(_WV.KA.CPU()))
+            set_backend!(backend)
+            pg = ghost_grid(8)
+            fill!(parent(pg.rhos), U)
+            ts = GeneralRKTimeStepper(eq_f, MUSCL(Float64, 2, 8, 2, NoLimiter(), RusanovFlux()), MOOD(), RK2_SSP_Tableau(Float64))
+            ts(eq_f, pg, 0., dt)
+            function part(r)
+                pgb = ghost_grid(2)
+                bs = BlockState(eq_b, pgb; blocks = r)
+                set_block_states!((x, b) -> State{2, Float64}(U[2b - 1], U[2b]), bs, pgb)
+                tsb = BlockTimeStepper(eq_b, MUSCL(Float64, 2, 2, 2, NoLimiter(), RusanovFlux()), RK2_SSP_Tableau(Float64); blocks = r)
+                return BlockPart(pgb, tsb, bs)
+            end
+            full = part(1:4)
+            full.ts(eq_b, full.pg, full.bs, 0., dt)
+            split = BlockDevices(eq_b, [part(1:2), part(3:4)])
+            split(0., dt)
+            @test block_vs_full(full.bs, view(pg.rhos, 1:pg.meta.N)) < 5e-14
+            @test host_state(split) ≈ checkpoint_state(full.pg, full.bs).blocks rtol = 5e-14
+            @test haskey(first(split.parts).rows, (:sums, SVector{4, Float64}))
+            for j in 1:pg.meta.N
+                pg.core.tags[j] == 4 && pg.core.is_boundary[j] || continue
+                xg = pg.core.positions[j]
+                @test pg.core.normals[j] == SVector(0., 1.)
+                w = 0.24 + 0.16 * xg[1]^2
+                for (s, r) in enumerate((1:4, 5:8))
+                    e = [exp(-sum(abs2, v[k] - SVector(w, 0.)) / (2 * _wall_theta(s))) for k in r]
+                    ρ = sum(U[k] for k in r if v[k][2] > 0) / sum(e[k - first(r) + 1] for k in r if v[k][2] < 0)
+                    expected = [v[k][2] > 0 ? U[k] : ρ * e[k - first(r) + 1] for k in r]
+                    @test pg.rhos[j][SVector{4}(r)] ≈ expected atol = 2e-7
+                    @test abs(sum(pg.rhos[j][k] * v[k][2] for k in r)) < 2e-7
+                end
+            end
+            # Validate an invalid emission in the mirror-only path before the operator runs.
+            bad = ghost_grid(8, MirrorBC(SlidingGhostWall(x -> (1., 0.)); degree = 0))
+            @test_throws ["unrealizable wall emission", "tag 4"] ts(eq_f, bad, 0., dt)
+        end
+    finally
+        set_backend!(previous)
+    end
+end
