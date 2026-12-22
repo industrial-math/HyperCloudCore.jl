@@ -246,6 +246,8 @@ Return the prescribed velocity field of a stationary wall operator. The default 
 kernel-compilable bits callable from a world-coordinate `Space{D,T}` to a finite
 real `D`-vector. Sample at the wall point and project onto its tangent plane. The
 operator is responsible for adding that velocity to its ghost-state model.
+For a bits operator this hook must depend only on its stored values.
+To change a parameter such as the rotation rate, replace the condition in the boundary map.
 """
 wall_velocity_field(::Any) = nothing
 
@@ -420,12 +422,9 @@ _validate_wall_velocity!(bc, eq, pg, tag, backend) =
 _validate_wall_velocity!(::Nothing, bc, eq, pg::ParticleGrid, tag, backend) = nothing
 function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag, backend,
                                   activate::F = Returns(nothing)) where {D, M, T, F}
-    cache = pg.meta.wall_velocity_checks
-    key = (pg.meta.geometry_version, bc, eq)
-    cacheable = isbits(bc)
-    cacheable && get(cache, tag, nothing) === key && return nothing
-    _piece_of_tag(pg.geometry, tag) == 0 ||
-        throw(ArgumentError("wall velocity field on tag $tag is incompatible with a Moving or free-body piece"))
+    meta = pg.meta
+    _wall_velocity_checked(meta, tag, bc, eq) && return nothing
+    _piece_of_tag(pg.geometry, tag) == 0 || _moving_wall_field(tag)
     isbits(field) && applicable(field, zero(Space{D, T})) ||
         throw(ArgumentError("wall velocity field on tag $tag must be a bits callable accepting Space{$D,$T}"))
     activate()
@@ -435,7 +434,25 @@ function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag,
                      (flags, pg.core, tag, field, _kernel_op(AT, _wall_op(bc)), kernel_tables(AT, eq)))
     any(view(parent(flags), 1:pg.meta.N)) &&
         throw(ArgumentError("invalid wall velocity or unrealizable wall emission on tag $tag"))
-    cacheable && (cache[tag] = key)
+    isbits(bc) && (meta.wall_velocity_checks[tag] = (meta.geometry_version, bc, eq))
+    return nothing
+end
+
+@inline function _wall_velocity_checked(meta, tag, bc, eq)
+    isbits(bc) || return false
+    key = get(meta.wall_velocity_checks, tag, nothing)
+    return key !== nothing && key[1] == meta.geometry_version && key[2] === bc && key[3] === eq
+end
+
+_moving_wall_field(tag) =
+    throw(ArgumentError("wall velocity field on tag $tag is incompatible with a Moving or free-body piece"))
+
+@inline function _check_moving_wall_fields(geom)
+    has_moving_pieces(geom) || return nothing
+    for (tag, bc) in geom.bc_map
+        _piece_of_tag(geom, tag) == 0 && continue
+        wall_velocity_field(bc) === nothing || _moving_wall_field(tag)
+    end
     return nothing
 end
 

@@ -374,7 +374,7 @@ Marks the run on `pg` as one that cannot grow its buffers (a static grid: no gri
 adaptivity; the caller decides, HyperCloud's runners for the block form): every buffer of the grid and of `objs` is
 sized exactly when it grows, without the headroom `GROWTH_HEADROOM`, and so are the buffers made later for the grid (a
 `BlockState`, the buffers of a block stepper at its first step). The grid keeps fixed reservations. Other existing grid buffers
-and wall-row buffers prepared by a memory estimate shrink to their live lengths if they have spare capacity.
+and prepared wall-row and wall field buffers shrink to their live lengths if they have spare capacity.
 A growable buffer normally takes 25 % headroom.
 `memory_estimate(…).allocated` accounts for the headroom of the registered buffers.
 """
@@ -399,7 +399,12 @@ function _cut_wall_rows!(w::WallFaces, n)
             _cut!(g, n)
         end
     end
-    foreach(g -> _cut!(g, n), _wall_field_buffers(w.static_field))
+    for g in _wall_field_buffers(w.static_field)
+        if length(g) > n && !g.fixed
+            w.host.field_setup.version[] = -1
+            _cut!(g, n)
+        end
+    end
     return nothing
 end
 function _mark_exact!(pg::ParticleGrid, objs...)

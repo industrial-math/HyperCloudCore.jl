@@ -495,6 +495,7 @@ function _step_moving_parts!(devs::BlockDevices{D, W, T}, time, dt::T, bodies::B
     for pt in parts                                         # (before the sync, which remaps the states)
         pt.bs.N[] == pt.pg.meta.N ||
             throw(ArgumentError("BlockDevices: the state of the blocks $(pt.bs.blocks) was set for $(pt.bs.N[]) particles, the part's grid has $(pt.pg.meta.N)"))
+        _check_moving_wall_fields(pt.pg.geometry)
     end
     max_order = scheme_order(first(parts).ts.stages.divergence_interpolator)
     _sync_split_boundaries!(devs, T(time), max_order)

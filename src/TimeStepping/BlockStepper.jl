@@ -1682,10 +1682,10 @@ function _parts_apply_bcs!(ex, parts, eq, i::Int, t)
     return nothing
 end
 
-function _validate_block_wall_velocity!(field, bc, eq, pt, tags)
-    backend = get_backend()
+@inline function _validate_block_wall_velocity!(field, bc, eq, pt, tags)
     for tag in tags
-        _validate_wall_velocity!(field, bc, eq, pt.pg, tag, backend, () -> _activate(pt))
+        _wall_velocity_checked(pt.pg.meta, tag, bc, eq) && continue
+        _validate_wall_velocity!(field, bc, eq, pt.pg, tag, get_backend(), () -> _activate(pt))
     end
     return nothing
 end

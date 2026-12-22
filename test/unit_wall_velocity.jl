@@ -42,9 +42,8 @@ function block_boundary_allocations(parts, eq)
     return @allocated _WV._parts_apply_bcs!(ex, parts, eq, 1, 0.)
 end
 
-# Baseline for ordinary tags. Measure the same boundary launches with the same
-# backend and thread count, without the block driver's field validation.
-function apply_constant_block_bcs!(parts, eq, i::Int, t)
+# Measure the same per-block boundary launches without the driver's field validation.
+function apply_block_bcs_without_validation!(parts, eq, i::Int, t)
     pg = only(parts).pg
     N = pg.meta.N
     for (tag, bc) in pg.geometry.bc_map
@@ -54,9 +53,9 @@ function apply_constant_block_bcs!(parts, eq, i::Int, t)
     end
     return nothing
 end
-function constant_block_allocations(parts, eq)
-    apply_constant_block_bcs!(parts, eq, 1, 0.)
-    return @allocated apply_constant_block_bcs!(parts, eq, 1, 0.)
+function block_launch_allocations(parts, eq)
+    apply_block_bcs_without_validation!(parts, eq, 1, 0.)
+    return @allocated apply_block_bcs_without_validation!(parts, eq, 1, 0.)
 end
 
 @testset "Prescribed wall velocities" begin
@@ -235,6 +234,81 @@ end
         @test isequal(checkpoint_state(pm, bm), before_blocks)
     end
 
+    @testset "Wall velocity on a moving tag is rejected before synchronization" begin
+        shape = Tagged(Cuboid((0., 0.), (1., 1.)), 1) -
+                Moving(Tagged(Ball((0.47, 0.52), 0.13), 4), translating((1., 0.)))
+        # The same conditions matched the snapshot on the stationary grid.
+        a = grid()
+        b = grid(; shape)
+        w = wall_faces(inner, eq_f, a)
+        sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+        ts = GeneralRKTimeStepper(eq_f, sc, MOOD(EPD1(), MOODu1(1e-3)), RK3_SSP_Tableau(Float64))
+        fill!(parent(b.rhos), load_state)
+        before = checkpoint_state(b)
+        time = b.meta.boundary_time
+        @test_throws ["tag 4", "Moving"] prepare_geometry!(sc, b)
+        @test_throws ["tag 4", "Moving"] ts(eq_f, b, 0.07, 0.001)
+        @test b.meta.boundary_time == time
+        @test isequal(checkpoint_state(b), before)
+
+        # A newly installed field on a mirror-only tag also has to be rejected at entry.
+        c = grid(; shape, bc = bcs(nothing; closing = false))
+        sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), wall_faces(inner, eq_f, c))
+        ts = GeneralRKTimeStepper(eq_f, sc, MOOD(EPD1(), MOODu1(1e-3)), RK3_SSP_Tableau(Float64))
+        c.geometry.bc_map[4] = MirrorBC(EmitWall(false, false, field))
+        fill!(parent(c.rhos), load_state)
+        before = checkpoint_state(c)
+        time = c.meta.boundary_time
+        @test_throws ["tag 4", "Moving"] ts(eq_f, c, 0.07, 0.001)
+        @test c.meta.boundary_time == time
+        @test isequal(checkpoint_state(c), before)
+        plain = MUSCL(Float64, 2, 8, 2, NoLimiter(), inner)
+        @test_throws ["tag 4", "Moving"] prepare_geometry!(plain, c)
+
+        parts = map((1:2, 3:4)) do blocks
+            pg = grid(2; shape, bc = bcs(nothing; closing = false))
+            sc = MUSCL(Float64, 2, 2, 2, NoLimiter(), inner)
+            ts = BlockTimeStepper(eq_b, sc, RK2_SSP_Tableau(Float64); blocks)
+            bs = BlockState(eq_b, pg; blocks)
+            set_block_states!((x, b) -> State{2, Float64}(0.9, 1.1), bs, pg)
+            return BlockPart(pg, ts, bs)
+        end
+        split = BlockDevices(eq_b, collect(parts))
+        before_split = map(pt -> checkpoint_state(pt.pg, pt.bs), parts)
+        for pt in parts
+            pt.pg.geometry.bc_map[4] = MirrorBC(EmitWall(false, false, field))
+        end
+        @test_throws ["tag 4", "Moving"] split(0.07, 0.001)
+        @test all(pt -> iszero(pt.pg.meta.boundary_time), parts)
+        @test isequal(map(pt -> checkpoint_state(pt.pg, pt.bs), parts), before_split)
+    end
+
+    @testset "Exact trim invalidates field data before preparing the smaller grid" begin
+        a = grid()
+        b = ParticleGrid(GeometricDomain(surface; bc_map = bcs()), (0.25, 0.25),
+                         ExponentialWeightFunction(1., 0.64), 8; volume_estimator = MLSVolumes(2))
+        @test b.meta.N < a.meta.N
+        w = wall_faces(inner, eq_f, a)
+        sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+        ghosts = findall(j -> a.core.is_boundary[j] && a.core.tags[j] == 4, 1:a.meta.N)
+        params = parent(w.static_field.params)[ghosts]
+        halves = parent(w.static_field.halves)[ghosts]
+        for regrow in (false, true)
+            _WV._exact_sizes!(b, sc)
+            @test length(w.static_field.params) == length(w.static_field.halves) == b.meta.N
+            if regrow
+                _WV.ensure_capacity!(w.static_field.params, a.meta.N)
+                _WV.ensure_capacity!(w.static_field.halves, a.meta.N)
+                fill!(w.static_field.params, zero(eltype(w.static_field.params)))
+                fill!(w.static_field.halves, zero(eltype(w.static_field.halves)))
+            end
+            prepare_geometry!(sc, a)
+            @test length(w.static_field.params) == length(w.static_field.halves) == a.meta.N
+            @test checkbounds(Bool, w.static_field.params, ghosts) && parent(w.static_field.params)[ghosts] == params
+            @test checkbounds(Bool, w.static_field.halves, ghosts) && parent(w.static_field.halves)[ghosts] == halves
+        end
+    end
+
     @testset "Mutable conditions revalidate sampled fields and conservative faces" begin
         for closing in (false, true)
             bc = ChangeableWallBC(MirrorBC(EmitWall(closing, false, field)), EmitFace())
@@ -294,9 +368,9 @@ end
         @test _constant_wall_checks[] == checks
     end
 
-    @testset "Constant block boundary stage bypasses field validation" begin
-        for condition in (FixedDirichlet(), stationary)
-            bc = Dict{Int, AbstractBoundaryCondition}(1 => condition, 4 => condition)
+    @testset "Warm block boundary stage bounds field validation overhead" begin
+        dirichlet = Dict{Int, AbstractBoundaryCondition}(1 => FixedDirichlet(), 4 => FixedDirichlet())
+        for bc in (dirichlet, bcs(nothing), bcs(), bcs(RigidWallRotation((0., 0.), 0.1)))
             pg = grid(2; bc)
             sc = MUSCL(Float64, 2, 2, 2, NoLimiter(), inner)
             ts = BlockTimeStepper(eq_b, sc, MOOD(), (), RK2_SSP_Tableau(Float64))
@@ -307,9 +381,9 @@ end
             copyto!(parent(_WV._part_stage(pt, 1)), 1, _WV._part_state(pt), 1, num_blocks(eq_b) * pg.meta.N)
             parts = (pt,)
             block_boundary_allocations(parts, eq_b)
-            constant_block_allocations(parts, eq_b)
-            # Allow the driver's tag grouping overhead in addition to the launches.
-            @test block_boundary_allocations(parts, eq_b) <= constant_block_allocations(parts, eq_b) + 1024
+            block_launch_allocations(parts, eq_b)
+            # Allow the driver's tag and hook dispatch overhead in addition to the launches.
+            @test block_boundary_allocations(parts, eq_b) <= block_launch_allocations(parts, eq_b) + 1024
         end
     end
 

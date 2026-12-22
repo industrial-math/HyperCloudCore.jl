@@ -63,6 +63,7 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_
 
 Whether the pairs of an interior particle with the boundary particles of this condition are closed by themselves
 ([`WallFaces`](@ref)): `false` by default. A [`MirrorBC`](@ref) answers for its operator.
+For a bits operator the result must depend only on its stored values.
 """
 closes_wall_pairs(::Any) = false
 closes_wall_pairs(bc::MirrorBC) = closes_wall_pairs(bc.op)
@@ -74,6 +75,7 @@ The parameters of a wall face of the operator `op` for the equation `eq` (a bits
 condition of a run: one entry per boundary tag in the kernels), handed to [`wall_emission`](@ref). Implemented by the
 physics package for the operators whose [`closes_wall_pairs`](@ref) can be `true`; the default forwards to the
 [`parent_equation`](@ref) of a block equation.
+For a bits operator the result must depend only on its stored values and the fixed equation.
 """
 wall_face(op, eq) = _parent_wall_face(parent_equation(eq), op, eq)
 _parent_wall_face(::Nothing, op, eq) = throw(ArgumentError("`wall_face` is not implemented for $(typeof(op)) on $(typeof(eq))"))
@@ -131,6 +133,7 @@ wall_scale(eq, U::State, s::SVector{1}) = (@inbounds s[1]) * U
 Whether the wall face of the operator depends on the gas next to it (a wall at the temperature of the gas): `false` by
 default. Such a face, and the face of every moving piece, is completed per particle
 ([`wall_local_face`](@ref HyperCloudCore.wall_local_face)).
+For a bits operator the result must depend only on its stored values.
 """
 wall_face_local(::Any) = false
 wall_face_local(bc::MirrorBC) = wall_face_local(bc.op)
@@ -391,10 +394,13 @@ end
 _wall_field_changed(tag) =
     throw(ArgumentError("wall velocity field or closing face on tag $tag changed. Rebuild the flux with wall_faces"))
 
-# A map can be edited without a geometry change. On a hit, only compare host
-# tags and conditions so unchanged constant walls need no field hook calls.
+# A map can be edited without a geometry change. On a hit, static tags only
+# need a comparison of the saved and live conditions.
 @inline function _check_wall_field_map!(w::WallFaces, pg)
-    bc_map = pg.geometry.bc_map
+    geom = pg.geometry
+    # Identical conditions can belong to different pieces on a second grid.
+    _check_moving_wall_fields(geom)
+    bc_map = geom.bc_map
     checked = w.host.checked_conditions
     _same_wall_conditions(checked, bc_map) && return nothing
     empty!(checked)
@@ -446,7 +452,7 @@ function _check_new_wall_field(bc, tag, closing_tags, shared)
     return nothing
 end
 
-_check_wall_field_step!(::Any, eq, pg) = nothing
+_check_wall_field_step!(::Any, eq, pg) = _check_moving_wall_fields(pg.geometry)
 function _check_wall_field_step!(w::WallFaces, eq, pg)
     setup = w.host.field_setup
     (setup === nothing || eq === setup.eq) ||
@@ -462,9 +468,9 @@ _refresh_wall_field!(::Nothing, w, pg::ParticleGrid, backend) = nothing
 function _refresh_wall_field!(cache, w, pg::ParticleGrid{D, M, T}, backend) where {D, M, T}
     setup = w.host.field_setup
     version = pg.meta.geometry_version
-    setup.version[] == version && return nothing
-    setup.version[] = -1
     N = pg.meta.N
+    setup.version[] == version && length(cache.params) >= N && length(cache.halves) >= N && return nothing
+    setup.version[] = -1
     if _exact_run(pg)
         _set_exact!(cache.params)
         _set_exact!(cache.halves)
@@ -1162,15 +1168,15 @@ function _prepare_wall_rows!(w::WallFaces, pg::ParticleGrid, backend = get_backe
     return nothing
 end
 
-# Fill the compact reverse table with the current cached weights and particle volumes.
-_prepare_wall_faces!(::Any, pg, dw) = nothing
+# Check prescribed velocities and fill the compact reverse table of conservative wall faces.
+_prepare_wall_faces!(::Any, pg, dw) = _check_moving_wall_fields(pg.geometry)
 _prepare_projected_weights!(::Any, pg, dw, ok) = _project_plain_weights!(dw, ok, pg, nothing)
 _prepare_projected_weights!(w::WallFaces, pg, dw, ok) = _prepare_wall_faces!(w, pg, dw, ok)
 function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     N = pg.meta.N
     host = w.host
-    _refresh_wall_motion!(w, pg)
     _refresh_wall_field!(w, pg, get_backend())
+    _refresh_wall_motion!(w, pg)
     _prepare_wall_rows!(w, pg)
     if fit === nothing && host.version == pg.meta.geometry_version && host.volume_version == pg.meta.volume_version &&
        host.weight_owner.value === dw

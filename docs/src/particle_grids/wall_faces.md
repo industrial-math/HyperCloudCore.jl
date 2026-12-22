@@ -198,7 +198,11 @@ moving pieces, and `shared_wall_tags`. Rebuild the flux and stepper when changin
 velocity field or using a different equation with a field. Pass the original host equation to the
 stepper and keep its data and derived kernel tables fixed for the lifetime of the cache. Both the
 standard and whole-block steppers check the equation and live boundary conditions before synchronizing
-moving pieces. The check detects replacements made through bulk edits of the boundary map.
+moving pieces. Geometry preparation also checks that every field is on a static tag. The live checks
+detect replacements made through bulk edits of the boundary map.
+For bits operators, `wall_velocity_field`, `wall_face`, `wall_face_local` and `closes_wall_pairs`
+must depend only on the operator's stored values and the fixed equation where applicable. To change
+a parameter such as the rotation rate, replace the condition in the boundary map.
 Custom conditions containing mutable data are rechecked even when their identity is unchanged.
 A failed emission refresh invalidates the cache so it is rebuilt on the next use.
 

@@ -16,8 +16,9 @@ changelog.
   the flux is rebuilt. Steppers reject incompatible changes before synchronizing moving pieces.
   Failed emission refreshes invalidate the cache, and split mirror validation selects the first
   part's device on a miss. Live boundary checks detect bulk map edits, and mutable custom conditions
-  are revalidated on each use. Constant walls bypass block-stage field validation. The memory budget
-  includes the field cache and its added kernel tables.
+  are revalidated on each use. Exact sizing invalidates any trimmed field cache before it can be reused
+  on another grid. Warm block stages reuse field validation without dispatching the sampling launch.
+  The memory budget includes the field cache and its added kernel tables.
 - Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
   In the 72×72 diffuse BGK disc and static cylinder controls on KA CPU, the load
   downloads fell by over 94% and forces and torques matched the full-cloud fit bit for bit.

@@ -10,7 +10,8 @@ break.
 - Prescribe surface sliding by patch with `wall_velocity_field` and `RigidWallRotation`. Static conservative
   faces support prescribed temperatures, and `patch_load` includes the field in its traction.
   Rebuild conservative faces after changing a field or its equation. Steppers reject those changes
-  before synchronizing moving pieces, including changes made through bulk boundary map edits.
+  before synchronizing moving pieces, including changes made through bulk boundary map edits. Fields
+  on moving tags are rejected before synchronization and during MUSCL geometry preparation.
 - Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
 - Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
 - Moving-boundary sweeps can keep the grid, neighbour slots and states resident on unreserved device
