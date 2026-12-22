@@ -76,7 +76,7 @@ end
 _patch_quadrature(pg::ParticleGrid, patch::PatchLoad) = throw(ArgumentError("patch_load: patch and grid dimensions differ"))
 
 # The particle buffers hold the compact records and moments. The fixed arrays carry the quadrature for the query,
-# the current body's tags and the atomic counter. One scratch serves all free bodies of a grid.
+# the current body's tags and the atomic counter. One scratch serves the bodies and patches of a grid.
 struct _LoadScratch{R, S, F, I, C}
     rows::R
     moments::S
@@ -94,6 +94,10 @@ end
 function _body_scratch!(eq, pg::ParticleGrid)
     S = stress_moments_type(eq)
     (S === nothing || !has_free_bodies(pg.geometry)) && return nothing
+    return _grid_load_scratch!(pg, S)
+end
+
+function _grid_load_scratch!(pg, ::Type{S}) where {S}
     scratch = pg.shared.load[]
     if !(scratch isa _LoadScratch && eltype(scratch.moments) === S)
         scratch = _load_scratch(pg, S)
@@ -238,7 +242,7 @@ end
 function _patch_scratch(eq, pg)
     S = stress_moments_type(eq)
     S === nothing && throw(ArgumentError("patch_load: the equation does not provide stress moments"))
-    return _load_scratch(pg, S)
+    return _grid_load_scratch!(pg, S)
 end
 
 """

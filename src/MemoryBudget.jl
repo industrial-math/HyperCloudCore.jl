@@ -56,6 +56,13 @@ function _prepare_load_budget!(eq, pg)
     return nothing
 end
 
+function _prepare_patch_load_budget!(eq, pg, patches)
+    isempty(patches) && return nothing
+    scratch = _patch_scratch(eq, pg)
+    ensure_capacity!(scratch.facets, maximum(p -> length(p.points), patches))
+    return nothing
+end
+
 # The stage buffers from their declaration (`StageBuffers`): the state buffers `nb` entries per particle (`_Blocked`), the
 # positions and volumes of a moving grid and the MOOD masks one, the diagnostics per (particle, block)
 particle_buffers(sb::_Stages, moving::Bool) = _stage_particle_buffers(sb, moving, 1, _has_implicit_terms(sb))

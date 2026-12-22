@@ -274,6 +274,13 @@ end
                 pg0.rhos[i] = State{4, T}(1 + x[1], 1 + x[1], 1 + x[2], 1 + x[2])
             end
             patch = PatchLoad(7, zip(quads.points, quads.normals, quads.weights); center = ctr)
+            if T === Float64 && !periodic
+                H._prepare_patch_load_budget!(eq, pg0, (patch,))
+                scratch = pg0.shared.load[]
+                budget = memory_estimate(pg0)
+                reserve!(pg0; limit = 2 * budget.bytes, tolerance = 0.0)
+                @test scratch.rows.fixed && scratch.moments.fixed && scratch.facets.fixed
+            end
             static = patch_load(eq, pg0, patch)
             n0, c0 = pg0.meta.N, pg0.core
             p0, isb0 = c0.positions[1:n0], c0.is_boundary[1:n0]
