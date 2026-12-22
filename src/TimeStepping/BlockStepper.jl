@@ -1368,7 +1368,8 @@ end
 # Specialize before assembling the arguments of every chunk and path. The current backend
 # and the choice of equation tables are resolved on the host once per stage.
 function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table::BT, pg,
-                       i::Int, t_i, full::Bool, N::Int, nb::Int, chunk_part, dt) where {B <: ExecutionBackend, E, BT, D, W, T}
+                       i::Int, t_i, full::Bool, N::Int, nb::Int, chunk_part, dt,
+                       ::Val{CLOSE_WALLS} = Val(true)) where {B <: ExecutionBackend, E, BT, D, W, T, CLOSE_WALLS}
     stages  = ts.stages
     moving  = _is_moving(pg)
     interp  = stages.divergence_interpolator
@@ -1389,7 +1390,9 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     # walls that close their pairs (`WallFaces`): the half fluxes of the particles next to them before the pass, the
     # residuals of the blocks after every launch, the closure at the end
     walls = _scheme_flux(interp)
-    walls isa WallFaces && _wall_before_flux!(walls, keq, table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
+    if CLOSE_WALLS && walls isa WallFaces
+        _wall_before_flux!(walls, keq, table, pg, parent(stages.Y_stages[i]), nb, _launch_width(ts, nb), stages.work.dirty, full)
+    end
     rhs = chunk_part === nothing ? PerBlock(stages.K_E_stages[i]) : PerSlot(chunk_part.plan.e2, N)
     for blocks in _launch_chunks(ts, nb)
         chunk_part === nothing || _poison_e2_reuse!(chunk_part.plan.e2, N * length(blocks))
@@ -1420,12 +1423,18 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
         walls isa WallFaces && foreach_listed(_wall_gather_body!, backend, _wall_split_lists!(walls, pg).near...,
             (walls.resid, walls.slot, walls.role, keq, N, first(blocks), length(blocks), off, stages.work.dirty, full))
     end
-    if walls isa WallFaces
+    if CLOSE_WALLS && walls isa WallFaces
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
-        # (the emission pass over the layer and all blocks in one launch: it has no scratch per launch slot)
-        args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
-        _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
+        _launch_wall_emission!(backend, ts, keq, table, pg, i, N, nb, walls)
     end
+    return nothing
+end
+# The emission pass over the layer and all local blocks: no scratch per launch slot.
+function _launch_wall_emission!(backend, ts::BlockTimeStepper{D, W, T}, keq, table, pg, i, N, nb, walls) where {D, W, T}
+    stages = ts.stages
+    interp = stages.divergence_interpolator
+    args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
+    _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), _block_offset(ts), _wall_layer_list!(walls, pg))
     return nothing
 end
 # A pass of the wall faces over the listed particles and the blocks `blocks`, on a device in the two passes of a split
@@ -1711,13 +1720,15 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     p1 = first(parts)
     N  = p1.pg.meta.N
     _is_moving(p1.pg) && _frame_velocity!(ex, parts, eq, i, t_i)
-    _foreach_part(pt -> _launch_flux!(pt.ts, eq, pt.pg, i, t_i, full, N, _num_local(pt.ts)), parts)
+    _parts_flux!(ex, parts, eq, i, t_i, full, N, _scheme_flux(p1.ts.stages.divergence_interpolator))
     for n in eachindex(p1.ts.explicit_sources)
         full && _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
         _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full), parts)
     end
     return nothing
 end
+_parts_flux!(ex, parts, eq, i, t_i, full, N, flux) =
+    _foreach_part(pt -> _launch_flux!(pt.ts, eq, pt.pg, i, t_i, full, N, _num_local(pt.ts)), parts)
 # A stage whose right-hand side nothing reads (`_explicit_rhs_written`, where the outputs of the full evaluation are
 # listed): `_parts_rhs!` without the launches whose only output is `K_E[i]` (`K_X[i]`, `K_V[i]`): the zero rows of the
 # boundary particles, the flux pass and the explicit sources' launches. Everything else runs as in the full pass: the

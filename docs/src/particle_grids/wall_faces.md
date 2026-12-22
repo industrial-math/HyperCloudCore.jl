@@ -148,7 +148,7 @@ With wall faces the vessel of the orifice keeps its content to about $10^{-4}$ (
 
 ## Scope
 
-A static interior cloud (a grid mover is refused); the walls may be at rest or move, as prescribed pieces or free bodies. MUSCL schemes, the standard and the block pipeline on one device (not yet on a state split over devices). The physics package decides which conditions close their pairs and what a wall emits.
+Wall faces use MUSCL schemes and a static interior cloud. On one device, the standard and block pipelines support static walls, prescribed moving pieces and free bodies. Across devices, the block pipeline supports static, prescribed faces with pairwise closure. Each part must use the same closing tags, face parameters and ordered layer and band index lists. The physics package decides which conditions close their pairs and what a wall emits.
 
 Two assumptions of the closure, met by the kinetic models it was written for:
 

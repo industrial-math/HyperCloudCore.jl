@@ -12,6 +12,11 @@ break.
   threaded sweeps produce identical bytes across dimensions, partition counts, and backends. Comparisons
   with the previous release matched with default compiler settings. The previous release could round
   differently under `--inline=no`. The iteration count can still grow with the size of a connected 3-D cloud.
+- Static weighted linear fits can precompute their geometric weights for HyperCloud’s lagged open-flow boundaries.
+- Pairwise conservative wall faces with prescribed static faces work across `BlockDevices` parts. Each part must use
+  the same closing tags, face settings and ordered layer and band indices.
+- Construct a split state with `BlockDevices(eq, parts)`. The constructor validates the parts and allocates its
+  exchange caches.
 - Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
 - Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
 - Moving-boundary sweeps can keep the grid, neighbour slots and states resident on unreserved device
