@@ -53,8 +53,6 @@ sliding along the surface. Ghost operators still receive the geometry's velocity
 `WallPoint`. Fields on moving pieces and free bodies raise an error.
 
 ```@docs
-RigidWallRotation
-wall_velocity_field
 HyperCloudCore.wall_velocity_valid
 ```
 
