@@ -215,8 +215,9 @@ state arrays over the cloud (the blocks of a block state: host arrays of the gri
 and extended exactly like `pg.rhos` (the removed particles' entries dropped, the inserted ones reconstructed the same
 way); `mass_residual` is that of `pg.rhos`.
 
-On an unreserved device grid with weight evaluations inferred to return the grid's scalar type,
-the swept region is queried before copying the grid. If no topology change or volume redistribution is needed,
+On an unreserved device grid, the swept region is queried before copying the grid when both the host weight
+function and its kernel-adapted form are inferred to return the grid's scalar type.
+If no topology change or volume redistribution is needed,
 the volumes update on the device and the state arrays stay resident. The per-point and per-particle volume sums
 retain their order, with device weight evaluations subject to backend round-off. Grids fixed by [`reserve!`](@ref)
 and grids with other weight result types use a host copy for the sweep.

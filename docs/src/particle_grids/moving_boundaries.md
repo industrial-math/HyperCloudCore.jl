@@ -95,8 +95,9 @@ The checks of the load, of the pipelines and of the backends are on the [Verific
 - 3-D: a sweep that removes a row costs seconds (2-D rows: tens of milliseconds), mostly the per-event remap; 3-D moving boundaries are not practical yet.
 - Cost: a step with a moving piece is about 5× a static one. The sweep is a small part of it; most of the rest is the moving-grid path, which recomputes the geometry of every particle each stage although only ghosts move ([Benchmarks](@ref "Cost of moving boundary pieces")).
 - On an unreserved device grid, the sweep checks the swept boxes using the device cell list when the weight
-  function is inferred to return the grid's scalar type. The host evaluates the shape on the queried interior
-  positions and lattice points. The device checks for missing particles and updates the volumes if there is no
+  function is inferred to return the grid's scalar type both on the host and after kernel adaptation. The host
+  evaluates the shape on the queried interior positions and lattice points. The device checks for missing
+  particles and updates the volumes if there is no
   topology change or volume redistribution. The volume sums preserve their order, with weight evaluations
   subject to device round-off. Events, redistribution and weight results of other types use the host sweep.
   Grids fixed by [`reserve!`](@ref) use the host sweep as well. Temporary device arrays for the queries and

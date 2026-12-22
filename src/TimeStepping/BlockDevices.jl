@@ -130,7 +130,8 @@ backend. On the wall sum path, parameters pass through a host buffer by default.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`), and each part moves its own positions and orders. Moving boundary pieces and free bodies run
 on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks, one part after
-the other. Device sweeps query the swept region and perform host remaps when needed. The step checks particle counts
+the other. Eligible device parts query the swept region and update volumes on the device when possible (see
+[`sweep_boundaries!`](@ref) for eligibility and host fallback conditions). The step checks particle counts
 and checksums of the ordered geometry after each sweep, including each synchronisation sub-interval. The load on a
 free body is the sum of the parts' partial stress
 moments ([`block_stress_moments`](@ref)), formed on the host in part order. The parts' grids must have matching pieces

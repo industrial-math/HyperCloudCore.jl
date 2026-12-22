@@ -7,9 +7,9 @@ break.
 
 ## Unreleased
 
-- Moving-boundary sweeps on unreserved device grids with matching grid and weight precision
-  keep the grid, neighbour slots and states resident when the volume update needs neither a remap
-  nor redistribution.
+- Moving-boundary sweeps can keep the grid, neighbour slots and states resident on unreserved device
+  grids when both forms of the weight function (host and kernel-adapted) are inferred to return the
+  grid's scalar type and the volume update needs neither a remap nor redistribution.
 
 ## 0.12.3 (2026-12-21)
 

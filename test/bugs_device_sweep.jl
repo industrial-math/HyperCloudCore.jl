@@ -1,6 +1,14 @@
 include("sweep_transfer_helpers.jl")
 const _SweepCore = HyperCloudCore
 
+struct _SweepUniformWeight{T} <: MLSWeightFunction
+    range::Float32
+end
+_SweepCore.get_cutoff(w::_SweepUniformWeight) = w.range
+(::_SweepUniformWeight{T})(::Real) where {T} = one(T)
+_SweepCore.Adapt.adapt_structure(::_SweepCore.KernelView, w::_SweepUniformWeight{Float32}) =
+    _SweepUniformWeight{Float64}(w.range)
+
 @testset "Device sweep queries and lazy block transfers" begin
     saved_backend = get_backend()
     set_backend!(_SweepCore.KA.CPU())
@@ -116,6 +124,34 @@ const _SweepCore = HyperCloudCore
                 end
                 i = findfirst(==(x), device.core.positions[1:device.meta.N])
                 @test (i === nothing ? nothing : device.core.volumes[i]) === remainder
+            end
+        end
+
+        @testset "Kernel weight adaptation widens the result" begin
+            geom = _sweep_disc(32, Float32, 1).geometry
+            dx = Float32(h)
+            t = dx / 16
+            pg = ParticleGrid(geom, (dx, dx), _SweepUniformWeight{Float32}(2.5f0 * dx), 1)
+            N = pg.meta.N
+            x = Space{2, Float32}(0.5625, 0.40625)
+            donor = findfirst(==(x), pg.core.positions[1:N])
+            # The host debit empties this donor. After adaptation, wider
+            # arithmetic would leave one Float32 ulp of its original volume.
+            pg.core.volumes[donor] = 1.3964105f-5
+            _sweep_place!(pg, t)
+            device = _SweepCore.device_grid(_SweepVector, pg)
+            expected = sweep_boundaries!(pg, t, 1; samples_per_dx = 8)
+            _sweep_reset_bytes!()
+            actual = sweep_boundaries!(device, t, 1; samples_per_dx = 8)
+            @test _sweep_bytes().download > 4 * N * sizeof(Int)
+            @test actual.inserted == expected.inserted == 0
+            @test actual.removed == expected.removed == 1
+            @test device.meta.N == pg.meta.N == N - 1
+            @test device.meta.N_ghost == pg.meta.N_ghost
+            @test x ∉ device.core.positions[1:device.meta.N]
+            for field in (:positions, :tags, :is_boundary, :volumes)
+                @test isequal(getproperty(device.core, field)[1:device.meta.N],
+                              getproperty(pg.core, field)[1:pg.meta.N])
             end
         end
 

@@ -9,7 +9,10 @@ function _try_device_sweep!(pg::ParticleGrid{D, M, T}, geom, shape_t, posed, box
     pg.core.positions.fixed && return false
     # The host keeps the denominator in the promoted precision and rounds each
     # share into its volume buffer. The device sums and stores both in T.
-    Base.promote_op(pg.neighbor.weight_func, T) === T || return false
+    wf = pg.neighbor.weight_func
+    Base.promote_op(wf, T) === T || return false
+    # foreach_particle adapts the weight before either volume kernel sees it.
+    Base.promote_op(kernel_view(wf), T) === T || return false
     gap_sq = gap^2
     isfinite(gap_sq) || return false
     storage = _storage_type(pg.rhos)
