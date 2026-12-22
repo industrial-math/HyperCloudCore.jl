@@ -28,7 +28,8 @@ Adapt.adapt_structure(to, b::GlobalBins{D, T, N_OFF}) where {D, T, N_OFF} = Glob
 
 Adapt.adapt_structure(to, sb::SharedBuffers{D, M, T}) where {D, M, T} = SharedBuffers{D, M, T}(
     adapt(to, sb.rho_buffer), adapt(to, sb.pos_buffer), adapt(to, sb.float_buffer), adapt(to, sb.float_buffer2),
-    adapt(to, sb.bit_buffer), adapt(to, sb.int_buffer))
+    adapt(to, sb.bit_buffer), adapt(to, sb.int_buffer), _adapt_load_scratch(to))
+_adapt_load_scratch(to) = nothing
 
 # Kernel view of a grid: geometry (closures, boundary map), scratch buffers and reordering stay on the host.
 Adapt.adapt_structure(to, pg::ParticleGrid) = ParticleGrid(
@@ -92,6 +93,7 @@ end
 `Growable` buffers growable (with the moved array inside) instead of unwrapping them as a kernel view would.
 """
 struct ToStorage{AT} end
+_adapt_load_scratch(::ToStorage) = Ref{Any}(nothing)
 Adapt.adapt_storage(::ToStorage{AT}, a::AbstractArray) where {AT} = isbits(a) ? a : adapt(AT, a)
 Adapt.adapt_structure(::ToStorage{AT}, g::Growable) where {AT} = Growable(adapt(AT, parent(g)))
 # (`KernelTables`, Backend.jl: only what a package gives tables changes; arrays and growable buffers stay what they are)

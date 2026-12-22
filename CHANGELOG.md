@@ -11,6 +11,41 @@ changelog.
 ## [Unreleased]
 
 - The body-load fitting code can precompute weighted linear rows for repeated queries on a static cloud.
+- Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
+  In the 72×72 diffuse BGK disc and static cylinder controls on KA CPU, the load
+  downloads fell by over 94% and forces and torques matched the full-cloud fit bit for bit.
+- Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
+
+### Changed
+
+- Moving-boundary sweeps on device grids use compact swept-box queries and update volumes on the device when
+  no topology change or volume redistribution is needed. The queries use cell lists and keep arbitrary shape
+  evaluation on the host. Eventful sweeps still use the host remap, with lazy copies of the block states.
+  Weights whose inferred results differ from the grid's scalar type on the host or after kernel adaptation
+  use the host sweep to preserve depletion decisions. Reserved grids also use
+  the host sweep because the temporary query and donor-map arrays are outside the memory reservation.
+  For a translating disc (32² box, displacement `dx/16`, eight scalar blocks, KA CPU with counted transfers),
+  median event-free sweep payload dropped from 1.67 MB to 11.7 KB. Median payload with remaps rose from
+  1.973 MB to 1.978 MB. The cloud and states matched the original bit for bit over the measured run.
+- The block stepper reuses ghost-fit geometry across stages and time steps on exact-size static runs
+  with MOOD disabled, the stepper's own equation, built-in schemes and weight functions, and
+  `FixedDirichlet`, `OutflowBC`, `ExtrapolationBC` or `MirrorBC` boundaries. Each fitted group retains its
+  donor stencil weights. The memory budget sums the retained target and wall-point rows independently.
+  Neighbour searches, geometry changes, reservations and checkpoint restores invalidate the fits.
+  Wall states and operators still run at each stage. On the CAD
+  vessel and channel cases, the KA CPU backend went from four geometry launches per step to one on the
+  first step and zero thereafter, with bit-identical checkpoints.
+- Each `BlockDevices` step checks that all parts use the same boundary conditions. A fixed
+  reservation raises `CapacityError` when changed conditions need a newly grouped wall list.
+  Switching a per-block wall operator to one that reduces over blocks can allocate a parameter
+  buffer for the existing tag. Reserve again before stepping after that change.
+- Conservative wall faces store reverse vectors only for the layer, band and outer ring, in the same slot order and
+  precision. The live memory estimate and exact-sized static reservations price those rows. Growable reservations
+  allow every neighbour slot to enter the wall cache after a geometry change. On a slot-major Float64 BGK vessel
+  with 237,908 particles and 82 slots per particle, the registered live payload fell from 24,052 to 22,442 bytes
+  per particle on the KernelAbstractions CPU backend. The final fields matched bit for bit after five steps.
+  Host estimates work with a device backend selected. The default `allocated` estimate includes any retained
+  reverse slots from a reservation after a geometry change or when the cache uses only part of its capacity.
 
 ## 0.12.3 (2026-12-21)
 
