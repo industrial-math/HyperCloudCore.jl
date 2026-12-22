@@ -12,6 +12,18 @@ changelog.
 
 ### Changed
 
+- The block stepper reuses ghost-fit geometry across stages and time steps on exact-size static runs
+  with MOOD disabled, the stepper's own equation, built-in schemes and weight functions, and
+  `FixedDirichlet`, `OutflowBC`, `ExtrapolationBC` or `MirrorBC` boundaries. Each fitted group retains its
+  donor stencil weights. The memory budget sums the retained target and wall-point rows independently.
+  Neighbour searches, geometry changes, reservations and checkpoint restores invalidate the fits.
+  Wall states and operators still run at each stage. On the CAD
+  vessel and channel cases, the KA CPU backend went from four geometry launches per step to one on the
+  first step and zero thereafter, with bit-identical checkpoints.
+- Each `BlockDevices` step checks that all parts use the same boundary conditions. A fixed
+  reservation raises `CapacityError` when changed conditions need a newly grouped wall list.
+  Switching a per-block wall operator to one that reduces over blocks can allocate a parameter
+  buffer for the existing tag. Reserve again before stepping after that change.
 - Conservative wall faces store reverse vectors only for the layer, band and outer ring, in the same slot order and
   precision. The live memory estimate and exact-sized static reservations price those rows. Growable reservations
   allow every neighbour slot to enter the wall cache after a geometry change. On a slot-major Float64 BGK vessel

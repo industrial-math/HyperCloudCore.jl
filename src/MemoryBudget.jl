@@ -95,22 +95,23 @@ _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
 function _prepare_budget!(ts::BlockTimeStepper, pg)
     _body_scratch!(ts.pde, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
-    _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
+    _tag_list!(ts, pg, 0; budgeting = true); _tag_list!(ts, pg, -1; budgeting = true)   # (the flux pass's lists)
     _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)
-    # The scratch is reused across launches. A block wall can fit a group of tags in one launch.
-    # A count of −1 means no condition uses this buffer, including on a cloud that grows.
-    target_rows, wall_rows = -1, -1
+    # Cached fits keep all their rows. Other runs reuse the largest span of each buffer.
+    reuse = _reuse_ghost_fits(ts, pg)
+    target_rows, wall_rows = -1, -1       # −1: no condition needs the buffer
     for (tag, bc) in pg.geometry.bc_map
         bc isa Union{ExtrapolationBC, MirrorBC} || continue
-        _, n = _tag_list!(ts, pg, tag)
+        _, n = _tag_list!(ts, pg, tag; budgeting = true)
         if _is_block_wall(bc, ts.pde)
             _wall_params!(ts, bc, tag, ts.pde)
             group = _wall_group(pg.geometry, tag, bc)
-            length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group))
+            tag == first(group) || continue
+            length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group; budgeting = true))
         end
-        target_rows = max(target_rows, n)
+        target_rows = reuse ? max(target_rows, 0) + n : max(target_rows, n)
         if bc isa MirrorBC && uses_wall_state(bc.op)
-            wall_rows = max(wall_rows, n)
+            wall_rows = reuse ? max(wall_rows, 0) + n : max(wall_rows, n)
             ensure_capacity!(ts.ghost_scratch_w, 1)
         end
     end
@@ -228,17 +229,18 @@ end
     memory_estimate(pg::ParticleGrid, objs...; particles = pg.meta.N, slots = _slots_needed(pg)) -> NamedTuple
 
 Prices registered grid, stepper and interpolator buffers for the current layout. Supplying `particles`
-or `slots` prices a reservation of those capacities. Ghost-fit scratch prices the largest launch
-that uses each array. For growable reservations, every particle may be in one such launch and
-use the largest stencil the reservation can hold. The wall-face reverse cache prices the slots in the
-current three wall rings, or all slots for a growable reservation. The reported `per_particle` rate
-includes the current ghost share and `per_slot` prices a slot with every registered slot array. The
-total `bytes` prices the requested layout, including the wall cache and the integer ghost rows.
-It includes `fixed` bytes for such arrays as the cell list and per-block scratch. `allocated` includes growth headroom
-when estimating unreserved buffers. With no capacity keywords, `allocated` also accounts for the retained capacity
-of a reserved wall-face reverse cache. Use the `bytes` returned by `reserve!` for the total payload of the reservation.
-The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. A host grid
-with host wall buffers classifies its wall rows on the CPU even when a device backend is selected. Returns
+or `slots` prices a reservation of those capacities. Reused ghost fits reserve the sum of the rows
+across fitted groups, counted separately for target and wall-point weights. With reuse disabled,
+each weight array is sized for its largest launch. Growable reservations allow every particle in
+one such launch and use the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
+describe the current stencil and ghost share. The total `bytes` prices the integer ghost rows and, for a
+reservation, the full stencil allowance. It includes `fixed` bytes for such arrays as the cell list and
+per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
+After a boundary change, the estimate describes the new layout. Existing reserved buffers keep
+their capacities until the next `reserve!`. Reserve again before stepping after replacing a
+per-block wall operator with one that reduces over blocks, since it can allocate a new wall
+parameter buffer for the existing tag.
+The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
 The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
@@ -376,9 +378,8 @@ and the new array at the same time). Call it on the objects of the run that live
 after construction and before the first step. `slots_per_particle` defaults to what the current
 neighbour lists occupy (the host grid's search is the "CPU pretest" of the run); raise it for a moving or
 adaptive run whose neighbourhoods grow. Reserve again before stepping after a change of boundary
-operators that requires more ghost-fit scratch or adds wall rings. On an exact-sized static run the wall-face reverse
-cache reserves the existing wall rows. A growable run reserves space for any slot to enter the wall cache.
-Throws an `ArgumentError` if the current particle count or
+operators that requires more ghost-fit scratch or a new boundary group list, even when the number of fit
+rows stays the same. Throws an `ArgumentError` if the current particle count or
 neighbour lists do not fit the limit. Returns `(; particles, slots, bytes, limit)`: the reserved
 capacities and the bytes the buffers occupy.
 
@@ -422,6 +423,10 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
         "raise `slots_per_particle` (now $slots_per_particle, the lists occupy $(_slots_per_particle(pg)))"))
 
     bytes = Int(bytes_for(particles))
+    # A reservation can shrink or repurpose the buffers that hold a fitted wall group's weights.
+    for obj in objs
+        obj isa BlockTimeStepper && (obj.ghost_fit_cache.version = -1)
+    end
     _reserve_ranges!(pg.neighbor, particles)            # N + 1 entries, the new tail marked empty
     for b in budget.particles
         _reserve!(_buffer(b), Int(_particle_capacity(b, big(particles), big(slots), layout)))

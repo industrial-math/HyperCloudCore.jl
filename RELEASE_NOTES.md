@@ -7,6 +7,10 @@ break.
 
 ## Unreleased
 
+- Static block runs with MOOD disabled can reuse ghost-fit geometry across steps, avoiding repeated
+  donor searches and MLS fits.
+- Split block runs require matching boundary maps on every part. Reserve again if regrouped walls
+  need a new index list or if a wall switches to an operator that reduces over blocks.
 - Conservative wall faces pack reverse vectors for the three wall rings. Savings depend on the share of slots
   outside those rings. Growable reservations budget every reverse slot and one row index per particle.
 
