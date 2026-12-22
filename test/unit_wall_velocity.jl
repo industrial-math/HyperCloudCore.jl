@@ -310,6 +310,7 @@ end
             ts(eq_f, pg, 0., dt)
             function part(r)
                 pgb = ghost_grid(2)
+                _WV._exact_sizes!(pgb)
                 bs = BlockState(eq_b, pgb; blocks = r)
                 set_block_states!((x, b) -> State{2, Float64}(U[2b - 1], U[2b]), bs, pgb)
                 tsb = BlockTimeStepper(eq_b, MUSCL(Float64, 2, 2, 2, NoLimiter(), RusanovFlux()), RK2_SSP_Tableau(Float64); blocks = r)
@@ -319,6 +320,14 @@ end
             full.ts(eq_b, full.pg, full.bs, 0., dt)
             split = BlockDevices(eq_b, [part(1:2), part(3:4)])
             split(0., dt)
+            cache = full.ts.ghost_fit_cache
+            @test cache.version == full.pg.meta.geometry_version
+            fits = cache.rows
+            @test first(fits) > 0
+            ts(eq_f, pg, dt, dt)
+            full.ts(eq_b, full.pg, full.bs, dt, dt)
+            split(dt, dt)
+            @test cache.version == full.pg.meta.geometry_version && cache.rows == fits
             @test block_vs_full(full.bs, view(pg.rhos, 1:pg.meta.N)) < 5e-14
             @test host_state(split) ≈ checkpoint_state(full.pg, full.bs).blocks rtol = 5e-14
             @test haskey(first(split.parts).rows, (:sums, SVector{4, Float64}))
