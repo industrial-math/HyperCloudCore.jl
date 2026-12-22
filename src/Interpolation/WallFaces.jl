@@ -73,11 +73,16 @@ closes_wall_pairs(bc::MirrorBC) = closes_wall_pairs(bc.op)
     wall_closure_mode(bc_or_op) -> Symbol
 
 Select the conservative wall policy. The default derives `:pairwise` or `:none` from
-[`closes_wall_pairs`](@ref). A [`MirrorBC`](@ref) forwards to its operator. Return `:mirror_handback`
+[`closes_wall_pairs`](@ref). A [`MirrorBC`](@ref) uses its own `closes_wall_pairs` hook for
+the legacy modes and forwards other policies from its operator. Return `:mirror_handback`
 on all physical wall tags to opt in to reconstructed mirror transport with stage residual hand-back.
 """
 wall_closure_mode(op) = closes_wall_pairs(op) ? :pairwise : :none
-wall_closure_mode(bc::MirrorBC) = wall_closure_mode(bc.op)
+function wall_closure_mode(bc::MirrorBC)
+    mode = wall_closure_mode(bc.op)
+    mode in (:none, :pairwise) || return mode
+    return closes_wall_pairs(bc) ? :pairwise : :none
+end
 
 """
     mirror_handback_support(op, eq) -> true or reason
@@ -1174,7 +1179,6 @@ end
 
 _warn_unwrapped_walls(::WallFaces, pg) = nothing
 function _warn_unwrapped_walls(::Any, pg)
-    _check_unwrapped_handback(pg)
     _has_closing_walls(pg) &&
         @warn "The grid has boundary conditions that close their wall pairs, but the scheme's flux has no wall faces: the " *
               "walls are not conservative. Wrap the flux with `wall_faces(flux, eq, pg)`." maxlog = 1
@@ -1529,7 +1533,12 @@ function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::
     foreach_particle(_wall_zz_body!, backend, N, (w.zz, w.out, w.role, V, idx, ranges))
     foreach_particle(_wall_outer_handover_body!, backend, N, (w.r2, w.resid, w.zz, w.role, idx, ranges))
     foreach_particle(_wall_handover_body!, backend, N, (w.r2, w.resid, w.out, w.zz, w.role, V, idx, ranges))
-    _wall_stage_mu!(w.handback, w, pg, backend, key, dirty, full)
+    if w.handback === nothing
+        applied = _wall_applied!(w, key, N)
+        foreach_particle(_wall_mu_body!, backend, N, (w.mu, applied, w.r2, w.zz, w.role, idx, ranges, w.cap, dirty, full))
+    else
+        _handback_stage_mu!(w, pg, backend, key)
+    end
     w.host.passes += 1
     return nothing
 end
@@ -1546,6 +1555,7 @@ function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y,
         _wall_listed_paths(_wall_emit_body!, backend, interp, _wall_layer_list!(w, pg), (eq, K_E, w, interp, pg, Val(:all), zero(State{M, T})), Val(6))
     else
         foreach_listed(_handback_emit_body!, backend, _wall_layer_list!(w, pg)..., (keq, K_E, _BandFaces(w), pg))
+        _check_handback_emission!(w, pg, backend, key, K_E, 1)
     end
     return nothing
 end

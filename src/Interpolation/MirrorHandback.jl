@@ -76,6 +76,11 @@ function _check_unwrapped_handback(pg)
     return nothing
 end
 
+function _check_split_handback(pg)
+    _has_handback_tags(pg) && _handback_error("split block states are unsupported. Use a single BlockTimeStepper")
+    return nothing
+end
+
 function _check_handback_adaptivity(pg)
     _has_handback_tags(pg) && _handback_error("particle adaptivity is unsupported")
     return nothing
@@ -108,6 +113,19 @@ function _check_handback_rhs(w, full, chunk = nothing)
     w isa WallFaces && w.handback !== nothing || return nothing
     full || _handback_error("partial RHS computation is unsupported")
     chunk === nothing || _handback_error("requires the entire stage RHS through residual hand-back")
+    return nothing
+end
+
+function _check_block_handback_rhs(ts, w, pg, full, N, nb, chunk)
+    if w isa WallFaces
+        _check_handback_rhs(w, full, chunk)
+        if w.handback !== nothing
+            nb == length(ts.blocks) == num_blocks(ts.pde) && N == pg.meta.N ||
+                _handback_error("requires the full grid and all blocks for the stage RHS")
+        end
+    else
+        _check_unwrapped_handback(pg)
+    end
     return nothing
 end
 
@@ -216,6 +234,7 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
     volumes = _host_copy(pg.core.volumes, N)
     weights = _host_copy(dw, slots)
     distances = _host_copy(pg.neighbor.distances, slots)
+    seen = zeros(Int, N)
     for p in 1:N
         boundary[p] && continue
         V = volumes[p]
@@ -229,8 +248,10 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
             row_sum += weights[k]
             row_size += norm(weights[k])
             boundary[q] && continue
+            seen[q] == p && _handback_error("duplicate interior neighbour $q in row $p")
+            seen[q] = p
             reverse = _reverse_slot(indices, rows, q, p)
-            (p != q && reverse != 0 && _untied(distances[k]) == -_untied(distances[reverse])) ||
+            (p != q && reverse != 0 && distances[k] == -distances[reverse]) ||
                 _handback_error("asymmetric interior support between rows $p and $q")
             iszero(roles[p]) && iszero(roles[q]) || continue
             a, b = V * weights[k], volumes[q] * weights[reverse]
@@ -326,20 +347,36 @@ end
         iszero(gamma) && continue
         vn = _handback_normal_speeds(w, eq, pg.core.normals[j])
         E = _wall_emitted(w, eq, p, j, tag)
-        acc += (μ * gamma) * (min.(vn, zero(T)) .* E)
+        # Scale the entering half before applying μ: μγ can overflow even for a
+        # representable deposit and would contaminate the zero-speed populations.
+        acc += μ * (gamma * (min.(vn, zero(T)) .* E))
     end
     @inbounds K_E[p] -= T(2) * acc
     return nothing
 end
 
-function _wall_stage_mu!(::Nothing, w, pg, backend, key, dirty, full)
-    applied = _wall_applied!(w, key, pg.meta.N)
-    foreach_particle(_wall_mu_body!, backend, pg.meta.N,
-                     (w.mu, applied, w.r2, w.zz, w.role, pg.neighbor.indices, pg.neighbor.ranges, w.cap, dirty, full))
+@inline function _handback_check_rhs_body!(p, K_E, status, N, nb)
+    @inbounds for b in 1:nb
+        if !all(isfinite, K_E[(b - 1) * N + p])
+            status[p] = p
+            break
+        end
+    end
     return nothing
 end
 
-function _wall_stage_mu!(::_MirrorHandback, w, pg, backend, key, dirty, full)
+function _check_handback_emission!(w, pg, backend, key, K_E, nb)
+    N = pg.meta.N
+    # The factor pass cleared the status on success. A particle checks all of its
+    # blocks here so parallel emission work-items never write the same flag.
+    status = pg.shared.int_buffer
+    foreach_listed(_handback_check_rhs_body!, backend, _wall_layer_list!(w, pg)..., (K_E, status, N, nb))
+    bad = maximum(view(parent(status), 1:N); init = 0)
+    bad == 0 || _handback_error("explicit stage $key, row $bad: nonfinite RHS after emission")
+    return nothing
+end
+
+function _handback_stage_mu!(w, pg, backend, key)
     N = pg.meta.N
     status = pg.shared.int_buffer
     foreach_particle(_handback_mu_body!, backend, N,

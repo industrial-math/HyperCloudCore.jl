@@ -17,7 +17,7 @@ handback_pulse(x, b, u) = (1 + 0.08sin(6x[1] + 9x[2])) * u
 
 # Independent standard-state audit. Use the retained gradient and mirror state, but form
 # each axis-upwind flux, raw mass ledger and entering correction directly.
-function audit_handback(s; require_ineligible = false)
+function audit_handback(s; require_ineligible = false, require_corner = false)
     pg, w = s.pg, s.w
     stage = handback_stages(s)
     Y = stage.Y_stages[2]
@@ -30,13 +30,14 @@ function audit_handback(s; require_ineligible = false)
     residuals = zeros(pg.meta.N)
     receiving = zeros(pg.meta.N)
     max_base = max_ledger = max_gamma = max_deposit_error = max_rhs_error = 0.0
-    ineligible = grazing = seen_field = false
+    ineligible = grazing = seen_field = seen_corner = false
     for p in ixs
         Ui = Y[p]
         plain = zero(Ui)
         corr = zero(Ui)
         ledger = 0.0
         capacity = 0.0
+        receiving_normals = Dict{Int, Space{2,Float64}}()
         for (q, k) in enumerate(rows[p])
             j = indices[k]
             c = dw[k]
@@ -54,8 +55,10 @@ function audit_handback(s; require_ineligible = false)
                 n = pg.core.normals[j]
                 cn = dot(c,n)
                 tag = pg.core.tags[j]
-                slide = tag == 4 ? HANDBACK_ILLUMINATED(pg.core.positions[j] - pg.core.wall_distances[j]*n) : zero(n)
-                E = map(v -> exp(-sum(abs2,v-slide)/2), nodes)
+                op = pg.geometry.bc_map[tag].op
+                slide = op.field === nothing ? op.velocity : op.field(pg.core.positions[j] - pg.core.wall_distances[j]*n)
+                slide -= dot(slide,n)*n
+                E = map(v -> exp(-sum(abs2,v-slide)/(2op.temperature)), nodes)
                 E ./= sum(E)
                 vn = map(v -> dot(v,n), nodes)
                 A = sum(max(vn[l], 0) * Ui[l] for l in eachindex(vn))
@@ -68,12 +71,24 @@ function audit_handback(s; require_ineligible = false)
                 ledger += 2V[p]*sum(raw)
                 ineligible |= cn <= 0 && abs(sum(raw)) > 1e-8
                 grazing |= any(iszero, vn)
-                seen_field |= tag == 4 && g > 0 && abs(only(w.mu[p])) > 1e-8
+                if g > 0 && abs(only(w.mu[p])) > 1e-8
+                    seen_field |= op.field !== nothing
+                    receiving_normals[tag] = n
+                end
             elseif w.role[p] != 0
                 reverse = only(filter(l -> indices[l] == p, rows[j]))
                 partner = dw[reverse]
                 pair = w.role[j] == 0 ? 2V[p]*c + 2V[j]*partner : V[p]*c + V[j]*partner
                 ledger += sum(pair[1]*Fn[1] + pair[2]*Fn[2])
+            end
+        end
+        if require_corner
+            seen_corner |= any(receiving_normals) do (tag, n)
+                op = pg.geometry.bc_map[tag].op
+                op.field === nothing && return false
+                any(receiving_normals) do (other, m)
+                    abs(dot(n,m)) < 0.1 && op.temperature != pg.geometry.bc_map[other].op.temperature
+                end
             end
         end
         max_rhs_error = max(max_rhs_error, maximum(abs, dt_rhs[p] - plain - corr))
@@ -87,6 +102,7 @@ function audit_handback(s; require_ineligible = false)
     end
     @test max_base > 1e-5 && grazing && seen_field
     require_ineligible && @test ineligible
+    require_corner && @test seen_corner
     @test max_ledger < 2e-15
     @test max_gamma < 4e-14
     @test max_deposit_error < 4e-14
@@ -129,6 +145,7 @@ function audit_handback(s; require_ineligible = false)
     @test maximum(abs(handback_rate(s, k)) for k in stage.K_E_stages) < 64eps(Float64)
     return (; base, returned, max_ledger, max_gamma, max_rhs_error, ineligible)
 end
+
 
 @testset "Mirror hand-back wall closure" begin
     s = handback_channel(HandbackGas(Val(9), HANDBACK_NODES); field = HANDBACK_ILLUMINATED,
@@ -429,3 +446,5 @@ end
         get(ENV, "T189_AUDIT", "") == "true" && println((; fixed_node_rotated_shear = fixed_shear, continuum))
     end
 end
+
+include("mirror_handback_regressions.jl")

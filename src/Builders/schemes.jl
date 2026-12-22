@@ -42,16 +42,25 @@ function build_scheme(::Val{:MUSCL}, conf::Dict, context::Dict)
     streamed = get(conf, :streamed, false)::Bool
     moment_correction = get(conf, :moment_correction, false)::Bool
     projection = get(conf, :conservative_plain_weights, false)::Bool
+    pg = get(context, :Grid, nothing)
+    flux = context[:Flux]
+    if flux isa WallFaces && flux.handback !== nothing
+        order == 2 && streamed || _handback_error("requires streamed MUSCL2 without moment correction")
+        get(context, :Adaptivity, nothing) === nothing || _handback_error("particle adaptivity is unsupported")
+    elseif pg isa ParticleGrid
+        _check_unwrapped_handback(pg)
+    end
     if projection
         get(context, :Adaptivity, nothing) === nothing || _no_projection("requires particle adaptivity to be disabled")
-        pg = get(context, :Grid, nothing)
         pg isa ParticleGrid && _is_moving(pg) && _no_projection("requires a static grid and stationary wall geometry")
     end
-    return MUSCL(T, D, M, order, context[:Limiter], context[:Flux]; div_order = div_order, storage = storage_type(context),
+    return MUSCL(T, D, M, order, context[:Limiter], flux; div_order = div_order, storage = storage_type(context),
                  streamed = streamed, moment_correction = moment_correction, conservative_plain_weights = projection)
 end
 
 function build_scheme(::Val{:Upwind}, conf::Dict, context::Dict)
+    pg = get(context, :Grid, nothing)
+    pg isa ParticleGrid && _check_unwrapped_handback(pg)
     get(conf, :conservative_plain_weights, false) && _no_projection("requires the cached linear divergence fit of streamed MUSCL")
     T, D, M, order, div_order = _scheme_basics(conf, context)
     alg = conf[:upwind_alg_nd]

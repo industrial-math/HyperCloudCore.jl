@@ -124,11 +124,14 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
                           lower_velocity = zero(T), limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
                           rows = 12, jitter = zero(T), project = true, cap = T(4), shared = (), slot_major = false,
                           volumes = MLSVolumes(2), mood = MOOD(), streamed = true, mover = NoGridMover(),
-                          bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
+                          sides = (), bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
                           top = HandbackWall(Space(field === nothing ? velocity : zero(T), zero(T)), mode; field)) where {W, T}
     h = inv(T(24))
     bcs = Dict{Int, AbstractBoundaryCondition}(3 => MirrorBC(bottom), 4 => MirrorBC(top))
-    dom = get_rectangular_domain(T, (zero(T), zero(T)), (T(1)/3, rows*h); is_periodic = (true, false), bc_map = bcs)
+    for (tag, op) in enumerate(sides)
+        bcs[tag] = MirrorBC(op)
+    end
+    dom = get_rectangular_domain(T, (zero(T), zero(T)), (T(1)/3, rows*h); is_periodic = (isempty(sides), false), bc_map = bcs)
     pg = ParticleGrid(dom, (h, h), ExponentialWeightFunction(one(T), T(2.5)*h), W;
                       volume_estimator = volumes, mover, randomness = (jitter, jitter), rng = Random.MersenneTwister(78))
     if slot_major

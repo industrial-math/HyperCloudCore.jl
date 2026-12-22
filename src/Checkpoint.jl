@@ -39,6 +39,9 @@ The state of a run at the end of a step, as host arrays (copies, device grids in
 - the states: `rhos`, and for a block state `blocks` (the block-major array of all blocks, `nb N` entries) with `nb`;
 - for the consistency check of the restore: `format`, `D`, `M`, `T` (the float type's name), `R` and `dx`.
 
+With mirror hand-back enabled, `mls_volumes` records whether the saved volumes came from
+`MLSVolumes`. Restores without this field leave the volume estimator unverified.
+
 The neighbour lists are saved although a search would find them again: their weights are not reproducible across
 devices (a run's grid is built and searched on the host, then stepped on a GPU whose `exp` rounds differently). The
 caches derived from the geometry are not part of it (the restore makes them stale). A split
@@ -48,13 +51,14 @@ strings), for any file format (`JLD2`, `Serialization`).
 """
 function checkpoint_state(pg::ParticleGrid{D, M, T}) where {D, M, T}
     N, c, m = pg.meta.N, pg.core, pg.meta
+    provenance = _has_handback_tags(pg) ? (; mls_volumes = m.mls_volumes) : (;)
     return (format = CHECKPOINT_FORMAT, D = D, M = M, T = string(T), R = m.R, dx = Tuple(m.dx),
             N = N, N_interior = m.N_interior, N_ghost = m.N_ghost, boundary_time = m.boundary_time, sweep_time = m.sweep_time,
             positions = _host_copy(c.positions, N), volumes = _host_copy(c.volumes, N), is_boundary = _host_copy(c.is_boundary, N),
             tags = _host_copy(c.tags, N), particle_orders = _host_copy(c.particle_orders, N), normals = _host_copy(c.normals, N),
             wall_distances = _host_copy(c.wall_distances, N), wall_curvatures = _host_copy(c.wall_curvatures, N),
             bodies = [_body_record(b) for b in free_bodies(pg)],
-            _neighbour_lists(pg)..., rhos = _host_copy(pg.rhos, N))
+            _neighbour_lists(pg)..., rhos = _host_copy(pg.rhos, N), provenance...)
 end
 
 # The neighbour lists particle by particle in slot order (what `with_slot_layout` preserves), from host copies
@@ -183,6 +187,7 @@ function _restore_grid!(pg::ParticleGrid, ck)
         copyto!(dst, 1, src, 1, N)
     end
     m.N, m.N_interior, m.N_ghost = N, ck.N_interior, ck.N_ghost
+    m.mls_volumes = get(ck, :mls_volumes, false)
     m.boundary_time, m.sweep_time = ck.boundary_time, ck.sweep_time
     # the free bodies: their trajectories (the poses of everything that follows depend on them)
     bodies = free_bodies(pg)

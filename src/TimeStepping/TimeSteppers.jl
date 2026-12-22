@@ -1150,8 +1150,12 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
     moving  = _is_moving(pg)
 
     walls = _scheme_flux(interp)
-    _check_handback_rhs(walls, full)
-    walls isa WallFaces && walls.handback !== nothing && _check_handback_grid!(walls.handback, walls, eq, pg)
+    if walls isa WallFaces
+        _check_handback_rhs(walls, full)
+        _check_handback_grid!(walls.handback, walls, eq, pg)
+    else
+        _check_unwrapped_handback(pg)
+    end
     _explicit_gather!(ts, pg, Y, full)
     split = _split_paths(interp, backend)
     args = (eq, Y, K_E, K_X, K_V, V_k, pg.core.is_boundary, pg.neighbor.ranges, ts.int_buffer, interp, _flux_strategy(ts.mood.strategy, ts.work, pg), mover, pg,

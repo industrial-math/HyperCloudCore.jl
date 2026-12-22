@@ -14,6 +14,9 @@ changelog.
   MUSCL2 and Rusanov. It retains reconstructed mirror transport, books raw wall-slot mass, and
   returns the stage defect through each receiving ghost's physical entering velocities. The
   standard and block pipelines validate stage capacity and factor limits before emission.
+- Reject unsupported hand-back launches before changing stage data. Validate reciprocal stencil slots
+  and finite emission updates, persist MLS volume provenance, and retain legacy BC hook selection
+  and pairwise stage allocation.
 - Add `RigidWallRotation` and `wall_velocity_field` for static tagged walls. Fixed-temperature conservative
   faces cache projected emission parameters and half fluxes per ghost. Patch loads include projected sliding
   velocity at quadrature points. Wall faces reject changes to the attached field or equation until

@@ -1368,7 +1368,7 @@ end
 # moving grid in `ts.grid_w`)
 function _launch_flux!(ts::BlockTimeStepper, eq, pg, i::Int, t_i, full::Bool, N::Int, nb::Int, chunk_part = nothing, dt = nothing)
     walls = _scheme_flux(ts.stages.divergence_interpolator)
-    _check_handback_rhs(walls, full, chunk_part)
+    _check_block_handback_rhs(ts, walls, pg, full, N, nb, chunk_part)
     walls isa WallFaces && walls.handback !== nothing && _check_handback_grid!(walls.handback, walls, eq, pg)
     backend = get_backend()
     keq = _keq(ts, eq)
@@ -1385,7 +1385,7 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     moving  = _is_moving(pg)
     interp  = stages.divergence_interpolator
     walls   = _scheme_flux(interp)
-    _check_handback_rhs(walls, full, chunk_part)
+    _check_block_handback_rhs(ts, walls, pg, full, N, nb, chunk_part)
     isb     = pg.core.is_boundary
     mover   = _flux_mover(ts, pg)
     stride  = _slot_stride(stages, pg)
@@ -1445,6 +1445,7 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
         else
             args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), _BandFaces(walls), pg)
             foreach_block(_handback_emit_body!, backend, N, 1:nb, args; block_offset = off, list = _wall_layer_list!(walls, pg))
+            _check_handback_emission!(walls, pg, backend, UInt(i), stages.K_E_stages[i], nb)
         end
     end
     return nothing

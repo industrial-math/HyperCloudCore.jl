@@ -246,16 +246,20 @@ stage. Mixed boundary policies, mixtures, partial accommodation, gas-temperature
 free surfaces, grid movers, adaptivity, split devices, nonempty `shared_wall_tags` and partial
 RHS computations are rejected.
 
-The closure fails the stage with a row diagnostic if a residual lacks a receiver or a factor would
-leave `[-1, cap]`. At zero receiving capacity it permits a residual up to $64\epsilon(T)V_p$ in
+Geometry setup requires one reciprocal slot with the opposite displacement for each interior
+neighbor link. Hand-back checkpoints carry the MLS volume provenance. Restoring a checkpoint
+without that provenance requires updating MLS volumes before using the policy.
+
+The closure fails the stage with a row diagnostic if a residual lacks a receiver, a factor would
+leave `[-1, cap]`, or emission produces a nonfinite RHS. At zero receiving capacity it permits a residual up to $64\epsilon(T)V_p$ in
 unit-density, unit-rate units. The factor bound offers no positivity guarantee for the corrected
 transport update.
 
-This mode is opt-in. It stores one scalar per ghost and one scalar per packed near slot, including
-slot padding. Standard states also tabulate the equation's axis speeds and mass weights once.
+This mode is opt-in. It stores one scalar per particle for the ghost entering half and one scalar per packed
+near slot, including slot padding. Standard states also tabulate the equation's axis speeds and mass weights once.
 Block states reuse the block tables. A layer capacity pass replaces the pairwise half-flux and
-pair-flux passes. It reads the center population across all blocks for each eligible ghost slot. Stage validation adds a
-status reduction and synchronization on a device. Relative performance against pairwise closure
+pair-flux passes. It reads the center population across all blocks for each eligible ghost slot. Stage validation
+reduces status before and after emission on a device. Relative performance against pairwise closure
 depends on the stencil, quadrature and backend.
 
 ## API

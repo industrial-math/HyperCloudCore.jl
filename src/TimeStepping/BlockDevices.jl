@@ -177,6 +177,7 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     all(pt -> pt.pg.meta.N == N && pt.bs.N[] == N, parts) || throw(ArgumentError("BlockDevices: the parts' grids and states must hold the same particles"))
     p1 = first(parts)
     for (k, pt) in enumerate(parts)
+        _check_split_handback(pt.pg)
         _check_block_mover(pt.pg.mover)
         pt.ts.pde === eq || pt.ts.pde == eq || throw(ArgumentError("BlockDevices: every part's stepper must be built for the equation"))
         (pt.ts.stages.num_stages == p1.ts.stages.num_stages && pt.ts.stages.tableau == p1.ts.stages.tableau &&
@@ -448,6 +449,8 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 # =========================================================================
 function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     _check_split_bc_maps(devs.parts)
+    # Map agreement makes the first part's selection authoritative for all parts.
+    _check_split_handback(first(devs.parts).pg)
     if _CHUNK_E2[] && length(devs.parts) == 1
         pt = only(devs.parts)
         plan = _storage_plan(pt.ts, pt.pg)

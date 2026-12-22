@@ -187,7 +187,11 @@ struct _FullOrderDivDegree{DO, D, MAX_ORDER} end
 @inline (::_FullOrderDivDegree{DO, D, MO})(num_nb::Int) where {DO, D, MO} = _divergence_index(Val(DO), Val(D), MO, num_nb) - 1
 
 function prepare_geometry!(muscl::MUSCL{D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}, pg::ParticleGrid) where {D, M, T, B_LEN, MAX_ORDER, DIV_ORDER}
-    muscl.flux isa WallFaces && _check_handback_scheme(muscl.flux.handback, muscl)
+    if muscl.flux isa WallFaces
+        _check_handback_scheme(muscl.flux.handback, muscl)
+    else
+        _check_unwrapped_handback(pg)
+    end
     projection = muscl.projection_grid
     wd = muscl.div_weights
     reproject = false
