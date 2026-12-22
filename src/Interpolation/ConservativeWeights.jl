@@ -123,6 +123,59 @@ function _plain_normal_mul!(y, edges, p)
     return nothing
 end
 
+# Rows and edge sources are in geometric order, and a paired edge points to
+# a later row. A partition visits earlier incoming edges before its own
+# edges, preserving the serial addition order at each row.
+function _plain_normal_partitions(edges, n, blocks)
+    width = cld(n, blocks)
+    count = cld(n, width)
+    outgoing = Vector{UnitRange{Int}}(undef, count)
+    incoming = [Int[] for _ in 1:count]
+    k = 1
+    for part in 1:count
+        start = k
+        while k <= length(edges) && edges[k].i <= part * width
+            j = edges[k].j
+            if j > part * width
+                push!(incoming[cld(j, width)], k)
+            end
+            k += 1
+        end
+        outgoing[part] = start:(k - 1)
+    end
+    offsets = cumsum(vcat(1, length.(incoming)))
+    return (; width, outgoing, offsets, incoming = reduce(vcat, incoming))
+end
+
+function _plain_normal_partition_body!(part, y, edges, p, width, outgoing, offsets, incoming)
+    lo = (part - 1) * width + 1
+    hi = min(part * width, length(y))
+    @inbounds for i in lo:hi
+        y[i] = zero(eltype(y))
+    end
+    @inbounds for k in offsets[part]:(offsets[part + 1] - 1)
+        e = edges[incoming[k]]
+        y[e.j] += e.aj * transpose(_plain_edge_correction(e, p))
+    end
+    @inbounds for k in outgoing[part]
+        e = edges[k]
+        f = _plain_edge_correction(e, p)
+        y[e.i] += e.ai * transpose(f)
+        0 < e.j <= hi && (y[e.j] += e.aj * transpose(f))
+    end
+    return nothing
+end
+
+_plain_normal_mul!(y, edges, p, ::Nothing) = _plain_normal_mul!(y, edges, p)
+
+function _plain_normal_mul!(y, edges, p, partitions)
+    (; width, outgoing, offsets, incoming) = partitions
+    # The projection always works on host arrays, including with a device backend.
+    backend = get_backend() isa ThreadsBackend ? ThreadsBackend() : PolyesterBackend()
+    return foreach_particle(_plain_normal_partition_body!, backend, length(outgoing),
+                            (y, edges, p, width, outgoing, offsets, incoming))
+end
+
 function _plain_edge_correction(e, p)
     z = transpose(p[e.i]) * e.ai
     return iszero(e.j) ? z : z + transpose(p[e.j]) * e.aj
@@ -171,25 +224,9 @@ function _plain_elimination_order(positions, neighbours)
     return order
 end
 
-# Left-looking block Cholesky of AA'. Keep only the original upper triangle and
-# the filled columns of L. The elimination tree gives the blocks needed in each
-# row of L, including fill absent from the original neighbour graph.
-function _plain_factor(edges, diag, order)
-    B = eltype(diag)
-    S = eltype(B)
-    n = length(order)
-    perm = invperm(order)
-    upper = [Tuple{Int, B}[] for _ in order]
-    for e in edges
-        iszero(e.j) && continue
-        i, j = perm[e.i], perm[e.j]
-        block = e.ai * transpose(e.aj)
-        if i > j
-            i, j = j, i
-            block = transpose(block)
-        end
-        push!(upper[j], (i, block))
-    end
+# Build the fill pattern before forming normal blocks or applying numerical
+# updates. A wide 3-D component can hit the fill cap and go directly to CG.
+function _plain_factor_pattern(upper, n)
     parent = zeros(Int, n)
     ancestor = zeros(Int, n)
     for k in 1:n, (i, _) in upper[k]
@@ -200,33 +237,60 @@ function _plain_factor(edges, diag, order)
             i = next
         end
     end
-    rows = [Int[] for _ in order]
-    cols = [B[] for _ in order]
-    invlower = Vector{B}(undef, n)
     seen = zeros(Int, n)
     reach = Int[]
-    work = zeros(B, n)
-    fill_count = 0
+    filled = Int[]
+    ends = Vector{Int}(undef, n)
     for k in 1:n
         empty!(reach)
         seen[k] = k
-        for (i, a) in upper[k]
-            work[i] += a
+        for (i, _) in upper[k]
             while seen[i] != k
                 push!(reach, i)
                 seen[i] = k
                 i = parent[i]
             end
         end
-        sort!(reach)
-        fill_count += length(reach)
-        # Bound host scratch for dense or wide 3-D components.
-        fill_count <= 128n || return nothing
+        length(filled) + length(reach) <= 128n || return nothing
+        append!(filled, sort!(reach))
+        ends[k] = length(filled)
+    end
+    return (; filled, ends)
+end
+
+# Left-looking block Cholesky of AA'. Keep only the original upper triangle and
+# the filled columns of L. The symbolic pattern bounds scratch before factoring.
+function _plain_factor(edges, diag, order)
+    B = eltype(diag)
+    S = eltype(B)
+    n = length(order)
+    perm = invperm(order)
+    upper = [Tuple{Int, Int}[] for _ in order]
+    for (k, e) in enumerate(edges)
+        iszero(e.j) && continue
+        i, j = minmax(perm[e.i], perm[e.j])
+        push!(upper[j], (i, k))
+    end
+    pattern = _plain_factor_pattern(upper, n)
+    pattern === nothing && return nothing
+    (; filled, ends) = pattern
+    rows = [Int[] for _ in order]
+    cols = [B[] for _ in order]
+    invlower = Vector{B}(undef, n)
+    work = zeros(B, n)
+    start = 1
+    for k in 1:n
+        for (i, a) in upper[k]
+            e = edges[a]
+            block = e.ai * transpose(e.aj)
+            work[i] += perm[e.i] == i ? block : transpose(block)
+        end
         # A tiny shift stabilises singular pivots. It acts only in the solver;
         # iterative refinement and certification use the unshifted constraints.
         a = diag[order[k]]
         pivot = a + (8eps(S) * maximum(abs, a)) * one(B)
-        for j in reach
+        for q in start:ends[k]
+            j = filled[q]
             t = invlower[j] * work[j]
             work[j] = zero(B)
             for (i, l) in zip(rows[j], cols[j])
@@ -236,6 +300,7 @@ function _plain_factor(edges, diag, order)
             push!(rows[j], k)
             push!(cols[j], transpose(t))
         end
+        start = ends[k] + 1
         F = cholesky(Symmetric(pivot); check = false)
         issuccess(F) || return nothing
         invlower[k] = inv(F.L)
@@ -263,7 +328,7 @@ function _plain_direct_solve!(λ, r, work, factor)
     return nothing
 end
 
-function _plain_cg_solve!(λ, r, work, edges, diag, tolerance)
+function _plain_cg_solve!(λ, r, work, edges, diag, tolerance, partitions)
     invdiag = map(diag) do m
         F = cholesky(Symmetric(m); check = false)
         issuccess(F) || _no_projection("rank-deficient local linear constraints")
@@ -274,7 +339,7 @@ function _plain_cg_solve!(λ, r, work, edges, diag, tolerance)
     fill!(λ, zero(eltype(λ)))
     rr = dot(z, r)
     for iteration in 1:(2 * length(r) * size(first(r), 1))
-        _plain_normal_mul!(work, edges, p)
+        _plain_normal_mul!(work, edges, p, partitions)
         denom = dot(p, work)
         isfinite(denom) && denom > 0 || return iteration
         α = rr / denom
@@ -311,11 +376,14 @@ function _project_edge_vectors!(faces, edges, rhs, positions)
     end
     order = _plain_elimination_order(positions, neighbours)
     factor = _plain_factor(edges, diag, order)
+    # Leave small components on the serial sweep, where a launch costs more.
+    blocks = min(Threads.nthreads(), length(r) ÷ 512)
+    partitions = factor === nothing && blocks > 1 ? _plain_normal_partitions(edges, length(r), blocks) : nothing
     λ, work = similar(r), similar(r)
     iterations = 0
     for _ in 1:4
         if factor === nothing
-            iterations += _plain_cg_solve!(λ, r, work, edges, diag, tolerance)
+            iterations += _plain_cg_solve!(λ, r, work, edges, diag, tolerance, partitions)
         else
             _plain_direct_solve!(λ, r, work, factor)
             iterations += 1

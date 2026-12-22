@@ -142,9 +142,11 @@ For a pair of plain interior particles the projected face vectors satisfy $S_{ij
 $S_{ij}=2V_i c_{ij}$. Each plain row satisfies $\sum_j S_{ij}=0$ and $\sum_j S_{ij}d_{ij}^{\mathsf T}=2V_i I$.
 A host solve per connected plain component finds the minimum squared change from the original oriented edge
 averages. A geometry-ordered block Cholesky solve works on the normal equations, with a round-off-sized
-diagonal shift to handle redundant equations. If factorization fails or exceeds its fill budget of 128 blocks
-per particle, the solver uses block-preconditioned conjugate gradients. That budget applies to the Cholesky
-factor only. For a component of $N$ particles in $D$ dimensions, CG can make four attempts at up to
+diagonal shift to handle redundant equations. The symbolic fill is checked before numerical factorization.
+If the fill exceeds 128 blocks per particle or the factorization fails, the solver uses block-preconditioned
+conjugate gradients. CG sweeps for large components use partitions of the host rows, keeping the same
+summation order within each row as the serial sweep. The fill budget applies to the Cholesky factor.
+For a component of $N$ particles in $D$ dimensions, CG can make four attempts at up to
 $2N(D+1)$ edge sweeps each, plus a pass to certify each correction. Both paths check the original equations
 and the stored slot weights. Setup raises an error if it cannot certify the projection for a component. Slots from plain particles
 to wall rings or ghosts are free on the plain side. Conservative wall
@@ -159,8 +161,8 @@ first-order moment correction are incompatible with the option. Re-estimating vo
 the next geometry preparation. [`HyperCloudCore.conservation_defect`](@ref) reports the actual projected
 slot weights.
 
-Warm setup on periodic Float64 clouds with 20% jitter, Shepard volumes, $R=2.5h$ and one Polyester thread
-(Julia 1.13.5, standard optimization) took these times and total allocations.
+Before the symbolic fill check, warm setup on periodic Float64 clouds with 20% jitter, Shepard volumes,
+$R=2.5h$ and one Polyester thread (Julia 1.13.5, standard optimization) took these times and total allocations.
 
 | Cloud | Solver | Setup time | Allocated |
 |:--|:--|--:|--:|
@@ -168,8 +170,9 @@ Warm setup on periodic Float64 clouds with 20% jitter, Shepard volumes, $R=2.5h$
 | $16^3$ | CG | 2.4 s | 348 MB |
 | $32^3$ | CG | 130 s | 2.75 GB |
 
-Setup gets slow on 3-D clouds beyond about $16^3$ particles. For larger 3-D runs where setup cost matters,
-use a coarser cloud or leave the projection disabled if the ordinary weights meet your mass budget.
+The projection uses the grid's existing neighbour lists. The number of CG sweeps can grow with the
+size of the connected plain region, so setup can still get expensive on large 3-D clouds even with
+several host threads.
 
 ## Moment-corrected first-order dissipation
 

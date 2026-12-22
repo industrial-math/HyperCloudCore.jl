@@ -7,6 +7,10 @@ break.
 
 ## Unreleased
 
+- Conservative plain-weight setup uses host threads for large conjugate-gradient solves and skips
+  numeric Cholesky work if the fill budget would be exceeded. The iteration count can still grow with
+  the size of a connected 3-D cloud.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.

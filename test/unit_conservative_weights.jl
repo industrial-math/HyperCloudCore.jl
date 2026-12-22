@@ -221,6 +221,38 @@ end
     @test HC.conservation_defect(scheme, pg).total.rel < 1e-14
 end
 
+@testset "Plain-weight normal multiply preserves row sums across partitions" begin
+    HC = HyperCloudCore
+    rng = MersenneTwister(5367)
+    for D in (1, 2, 3)
+        edge(i, j) = HC._PlainEdge(i, j, 0, 0, SVector{D + 1}(1.0, randn(rng, SVector{D, Float64})...),
+                                    SVector{D + 1}(-1.0, randn(rng, SVector{D, Float64})...))
+        # A long link can skip a whole partition (periodic wrap). A free
+        # edge and a row with no outgoing edges also have to work.
+        edges = [edge(1, 2), edge(1, 6), edge(1, 0), edge(2, 3), edge(4, 5), edge(4, 6), edge(6, 0)]
+        p = [randn(rng, SMatrix{D + 1, D, Float64, (D + 1) * D}) for _ in 1:6]
+        serial, parallel = similar(p), similar(p)
+        HC._plain_normal_mul!(serial, edges, p)
+        for blocks in (2, 3, 6)
+            partitions = HC._plain_normal_partitions(edges, length(p), blocks)
+            HC._plain_normal_mul!(parallel, edges, p, partitions)
+            @test isequal(serial, parallel)
+        end
+    end
+end
+
+@testset "Plain-weight Cholesky checks symbolic fill before factoring" begin
+    HC = HyperCloudCore
+    upper = [Tuple{Int, Int}[], [(1, 1)], [(1, 2)]]
+    pattern = HC._plain_factor_pattern(upper, length(upper))
+    @test pattern.filled == [1, 1, 2]
+    @test pattern.ends == [0, 1, 3]
+    # A full graph with more than 128 strict upper blocks per row on average.
+    n = 258
+    dense = [[(i, 1) for i in 1:(k - 1)] for k in 1:n]
+    @test HC._plain_factor_pattern(dense, n) === nothing
+end
+
 @testset "Disconnected plain components project independently" begin
     HC = HyperCloudCore
     h = 1 / 12
