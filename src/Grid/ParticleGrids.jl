@@ -93,9 +93,10 @@ struct SharedBuffers{D, M, T, VS <: AbstractVector{State{M, T}}, VP <: AbstractV
     float_buffer2::VT
     bit_buffer::VB
     int_buffer::VI
+    load::Base.RefValue{Any}      # per-grid host handle to the compact load scratch
 end
 SharedBuffers{D, M, T}(rho, pos, f1::VT, f2::VT, bit, int) where {D, M, T, VT} =
-    SharedBuffers{D, M, T, typeof(rho), typeof(pos), VT, typeof(bit), typeof(int)}(rho, pos, f1, f2, bit, int)
+    SharedBuffers{D, M, T, typeof(rho), typeof(pos), VT, typeof(bit), typeof(int)}(rho, pos, f1, f2, bit, int, Ref{Any}(nothing))
 
 # ---------------------------------------------------------
 # 3. Neighbor Search Context

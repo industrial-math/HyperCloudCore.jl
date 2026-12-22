@@ -94,12 +94,12 @@ end
 function _body_scratch!(eq, pg::ParticleGrid)
     S = stress_moments_type(eq)
     (S === nothing || !has_free_bodies(pg.geometry)) && return nothing
-    b = first(free_bodies(pg))
-    if !(b.scratch isa _LoadScratch && eltype(b.scratch.moments) === S &&
-         typeof(parent(b.scratch.moments)).name.wrapper === typeof(parent(pg.core.positions)).name.wrapper)
-        b.scratch = _load_scratch(pg, S)
+    scratch = pg.shared.load[]
+    if !(scratch isa _LoadScratch && eltype(scratch.moments) === S)
+        scratch = _load_scratch(pg, S)
+        pg.shared.load[] = scratch
     end
-    return b.scratch
+    return scratch
 end
 
 # Search the facets sorted along the longest non-periodic axis. With every axis periodic, scan after the periodic

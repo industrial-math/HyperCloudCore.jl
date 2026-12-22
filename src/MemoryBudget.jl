@@ -33,13 +33,17 @@ particle_buffers(pg::ParticleGrid, ::Bool) = (
     pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.float_buffer2,
     pg.shared.bit_buffer, pg.shared.int_buffer,
     pg.neighbor.counts, pg.neighbor.offsets, pg.bins.cell_particles, pg.bins.bin_of,
-    Iterators.flatten((b.scratch.rows, b.scratch.moments) for b in free_bodies(pg) if b.scratch isa _LoadScratch)...)
+    _load_particle_buffers(pg.shared.load[])...)
+_load_particle_buffers(::Nothing) = ()
+_load_particle_buffers(s::_LoadScratch) = (s.rows, s.moments)
 slot_buffers(pg::ParticleGrid) = (pg.neighbor.indices, pg.neighbor.weights, pg.neighbor.distances)
 fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors,
-    (b.scratch.count for b in free_bodies(pg) if b.scratch isa _LoadScratch)...)
-fixed_buffers(pg::ParticleGrid) = Tuple(Iterators.flatten(
-    ((b.scratch.facets, length(b.scratch.facets)), (b.scratch.tags, length(b.scratch.tags)))
-    for b in free_bodies(pg) if b.scratch isa _LoadScratch))
+    _load_fixed_arrays(pg.shared.load[])...)
+_load_fixed_arrays(::Nothing) = ()
+_load_fixed_arrays(s::_LoadScratch) = (s.count,)
+fixed_buffers(pg::ParticleGrid) = _load_fixed_buffers(pg.shared.load[])
+_load_fixed_buffers(::Nothing) = ()
+_load_fixed_buffers(s::_LoadScratch) = ((s.facets, length(s.facets)), (s.tags, length(s.tags)))
 
 function _prepare_load_budget!(eq, pg)
     scratch = _body_scratch!(eq, pg)

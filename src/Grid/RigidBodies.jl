@@ -113,7 +113,6 @@ mutable struct RigidBody{D, T, L, A, IN, C}
     acc::Vector{Space{D, T}}
     wdot::Vector{SVector{A, T}}
     surface::Union{Nothing, BodySurface{D, T}}
-    scratch::Any                             # compact load buffers in the grid's storage, see `_body_scratch!`
 end
 
 Base.show(io::IO, b::RigidBody{D, T}) where {D, T} =
@@ -183,7 +182,7 @@ function free_body(shape::AbstractShape{D, T}; density = nothing, mass = nothing
     body = RigidBody{D, T, D * D, A, typeof(I_b), typeof(contact)}(
         m, I_b, com, tr, rotate, g, contact, T(clearance), fit_degree, V0, W0,
         T[zero(T)], [com], [SMatrix{D, D, T, D * D}(I)], [zero(SVector{A, T})], [V0], [V0], [W0], [zero(Space{D, T})], [zero(SVector{A, T})],
-        [zero(Space{D, T})], [zero(Space{D, T})], [zero(SVector{A, T})], nothing, nothing)
+        [zero(Space{D, T})], [zero(Space{D, T})], [zero(SVector{A, T})], nothing)
     return Moving(shape, body)
 end
 

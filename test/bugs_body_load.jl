@@ -238,7 +238,7 @@ end
             disc = Ball(Tuple(ctr), T(0.12))
             body = free_body(Tagged(disc, 7); mass = 1, center = Tuple(ctr), inertia = 0.02)
             box = Cuboid((zero(T), zero(T)), (one(T), one(T)); open = periodic)
-            bc = Dict{Int, AbstractBoundaryCondition}(tag => MirrorBC(ReflectOp()) for tag in (1, 2, 3, 4, 7))
+            bc = Dict{Int, AbstractBoundaryCondition}(tag => MirrorBC(ReflectOp()) for tag in (periodic ? (7,) : (1, 2, 3, 4, 7)))
             geometry(piece) = GeometricDomain(box - piece; mins = (0, 0), maxs = (1, 1), is_periodic = periodic, bc_map = bc)
             grid(piece) = ParticleGrid(geometry(piece), (h, h), ExponentialWeightFunction(one(T), T(2.5) * h), 4)
             eq = DiscreteTransport(Val(4), [(1, 0), (-1, 0), (0, 1), (0, -1)]; T)
