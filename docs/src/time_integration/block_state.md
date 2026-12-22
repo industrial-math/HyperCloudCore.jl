@@ -245,8 +245,11 @@ search settings. Reuse the same
 deterministic callable for prescribed motion, or use callables of the same type that compare equal with `isequal`
 (for example, `translating` with identical velocities).
 
-The sweep is host work that is not divided: each part sweeps in turn, a device part on a host copy of its whole grid, and
-downloads and uploads its blocks when particles come or go. The parts' share of a step therefore grows with their number.
+Each part sweeps in turn. An eligible device part queries the swept region and updates volumes on the device when
+the cloud keeps its topology and the volume update needs no redistribution. Fixed reservations and weight result
+types that differ from the grid's scalar type, on the host or after kernel adaptation, also trigger a host sweep
+(see [`sweep_boundaries!`](@ref)). A host sweep downloads the grid and transfers the part's blocks when particles
+come or go. The work of sweeping therefore grows with the number of parts.
 The load on a body adds one download of `K N` numbers per part and step (`K` = 3, 6, 10 stress moments of the kinetic
 equations in 1-D, 2-D, 3-D). The split exchange needs a device buffer of `K N` numbers per part plus host
 receive buffers and an accumulator. The per-stepper memory estimate excludes this exchange workspace.

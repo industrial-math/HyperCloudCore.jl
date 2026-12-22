@@ -113,7 +113,6 @@ mutable struct RigidBody{D, T, L, A, IN, C}
     acc::Vector{Space{D, T}}
     wdot::Vector{SVector{A, T}}
     surface::Union{Nothing, BodySurface{D, T}}
-    scratch::Any                             # the stress moments of the particles (a `Growable` in the grid's storage), see `_body_scratch!`
 end
 
 Base.show(io::IO, b::RigidBody{D, T}) where {D, T} =
@@ -183,7 +182,7 @@ function free_body(shape::AbstractShape{D, T}; density = nothing, mass = nothing
     body = RigidBody{D, T, D * D, A, typeof(I_b), typeof(contact)}(
         m, I_b, com, tr, rotate, g, contact, T(clearance), fit_degree, V0, W0,
         T[zero(T)], [com], [SMatrix{D, D, T, D * D}(I)], [zero(SVector{A, T})], [V0], [V0], [W0], [zero(Space{D, T})], [zero(SVector{A, T})],
-        [zero(Space{D, T})], [zero(Space{D, T})], [zero(SVector{A, T})], nothing, nothing)
+        [zero(Space{D, T})], [zero(Space{D, T})], [zero(SVector{A, T})], nothing)
     return Moving(shape, body)
 end
 
@@ -526,16 +525,6 @@ end
 # -------------------------------------------------------------------------
 # The load of the fluid
 # -------------------------------------------------------------------------
-# Kernel body: the stress moments of particle `p` (a standard state; a block state through `block_stress_moments`)
-@inline function _stress_moments_body!(p, out, U, eq)
-    @inbounds out[p] = stress_moments(eq, U[p])
-    return nothing
-end
-@inline function _block_stress_moments_body!(p, out, Y, eq, N, nb)
-    @inbounds out[p] = _sum_blocks(block_stress_moments, (eq,), Y, N, nb, 0, p)
-    return nothing
-end
-
 # A cell list of the interior particles near a box, for the fits at the surface points (host)
 struct _PointBins{D, T}
     cells::Dict{NTuple{D, Int}, Vector{Int}}
@@ -682,51 +671,72 @@ thins out does not switch the load.
 """
 function body_load(eq, pg::ParticleGrid{D, M, T}, piece::Moving{D, T}, moments::AbstractVector{SVector{K, T}}, positions,
                    is_boundary, t) where {D, M, T, K}
-    b    = piece.motion::RigidBody{D, T}
+    load = _body_quadrature(pg, piece, t)
+    N = pg.meta.N
+    pot = pg.geometry.piece_of_tag
+    tags = Array(view(parent(pg.core.tags), 1:N))
+    normals = Array(view(parent(pg.core.normals), 1:N))
+    ghosts = [is_boundary[i] && tags[i] < length(pot) && pot[tags[i] + 1] == load.piece for i in 1:N]
+    return _integrate_load(eq, pg, load, positions, normals, moments, ghosts, is_boundary, N)
+end
+
+function _body_quadrature(pg::ParticleGrid{D, M, T}, piece, t) where {D, M, T}
+    b = piece.motion::RigidBody{D, T}
     surf = _surface!(b, piece.shape, minimum(pg.meta.dx) / 2, pg.geometry)
     side = _fluid_side(pg.geometry.shape, piece)
     side == 0 && throw(ArgumentError("body_load: the piece is not part of the domain's shape"))
-    m    = b(t)
-    st   = body_state(b, t)
-    r    = T(pg.meta.R)
-    Xs   = [body_to_world(m, y) for y in surf.points]
-    lo   = Space{D, T}(ntuple(d -> minimum(x -> x[d], Xs) - r, Val(D)))
-    hi   = Space{D, T}(ntuple(d -> maximum(x -> x[d], Xs) + r, Val(D)))
-    N    = pg.meta.N
-    L, invL = pg.domain.L_wrap, pg.domain.invL_wrap
-    # the body's ghosts (the boundary particles of the piece's tags) with their wall normals, and the interior particles
-    k    = findfirst(p -> p === piece, pg.geometry.pieces)
-    pot  = pg.geometry.piece_of_tag
-    tags = Array(view(parent(pg.core.tags), 1:N))
-    nrm  = Array(view(parent(pg.core.normals), 1:N))
-    ghost(i) = is_boundary[i] && tags[i] < length(pot) && pot[tags[i] + 1] == k
-    gbins = _bin_points(positions, [!ghost(i) for i in 1:N], N, lo, hi, r, L, invL)
-    bins = _bin_points(positions, is_boundary, N, lo, hi, r, L, invL)
+    m = b(t)
     a, Ωd = _pose_derivatives(piece, T(t))
-    F = zero(Space{D, T}); τ = zero(SVector{_nang(Val(D)), T})
-    for s in eachindex(Xs)
-        x  = Xs[s]
-        n  = side * (m.R * surf.normals[s])                     # out of the fluid, into the wall
-        # (the ghosts of the faces on the other side of a thin body, or behind a corner, are not this facet's)
-        gf = _fit_at(gbins, positions, moments, x, r, b.fit_degree, @inline(i -> _align_weight(sum(nrm[i] .* n))))
-        # where the ghosts thin out (less weight than one ghost at half the reach), the fit of the interior particles
-        # takes over, continuously: none at all only for a facet without either
-        β  = gf === nothing ? zero(T) : min(one(T), last(gf) / _fit_weight(r * r / 4, r * r, T))
+    return (; points = [body_to_world(m, y) for y in surf.points], normals = [side * (m.R * n) for n in surf.normals],
+            weights = surf.weights, center = body_state(b, t).center, motion = m, acceleration = a, spin_rate = Ωd,
+            degree = b.fit_degree, reference_pressure = zero(T), piece = findfirst(p -> p === piece, pg.geometry.pieces))
+end
+
+function _load_box(points::Vector{Space{D, T}}, r) where {D, T}
+    lo = Space{D, T}(ntuple(d -> minimum(x -> x[d], points) - r, Val(D)))
+    hi = Space{D, T}(ntuple(d -> maximum(x -> x[d], points) + r, Val(D)))
+    return lo, hi
+end
+
+@inline _load_wall(load, ::Nothing, x::Space{D, T}, n) where {D, T} = WallPoint(x, n, zero(T), zero(x))
+@inline function _load_wall(load, m::RigidMotion, x::Space{D, T}, n) where {D, T}
+    a = load.acceleration + (load.spin_rate + m.Ω * m.Ω) * (x - m.c)
+    return WallPoint{D, T, D * D}(x, n, zero(T), body_velocity(m, x), a, m.Ω, zero(SMatrix{D, D, T, D * D}))
+end
+
+function _integrate_load(eq, pg::ParticleGrid{D, M, T}, load, pos, normals, moments, ghosts, is_boundary, N) where {D, M, T}
+    F, τ = zero(Space{D, T}), zero(SVector{_nang(Val(D)), T})
+    isempty(load.points) && return F, τ
+    r = T(pg.meta.R)
+    lo, hi = _load_box(load.points, r)
+    L, invL = pg.domain.L_wrap, pg.domain.invL_wrap
+    gbins = _bin_points(pos, .!ghosts, N, lo, hi, r, L, invL)
+    bins = _bin_points(pos, is_boundary, N, lo, hi, r, L, invL)
+    tag = get(load, :tag, nothing)
+    for s in eachindex(load.points)
+        x, n = load.points[s], load.normals[s]
+        gf = _fit_at(gbins, pos, moments, x, r, load.degree, @inline(i -> _align_weight(sum(normals[i] .* n))))
+        gf === nothing && tag !== nothing &&
+            throw(ArgumentError("patch_load: tag $tag has no ghost support for facet $s at $(Tuple(x))"))
+        β = gf === nothing ? zero(T) : min(one(T), last(gf) / _fit_weight(r * r / 4, r * r, T))
         if β < one(T)
-            fi = _fit_at(bins, positions, moments, x, r, b.fit_degree)
+            fi = _fit_at(bins, pos, moments, x, r, load.degree)
             fi === nothing && gf === nothing && continue
             mo = fi === nothing ? first(gf) : gf === nothing ? first(fi) : β * first(gf) + (one(T) - β) * first(fi)
         else
             mo = first(gf)
         end
-        wall = WallPoint{D, T, D * D}(x, n, zero(T), body_velocity(m, x), a + (Ωd + m.Ω * m.Ω) * (x - m.c), m.Ω,
-                                      zero(SMatrix{D, D, T, D * D}))
-        f  = surf.weights[s] * wall_traction(eq, mo, wall)
+        wall = _load_wall(load, load.motion, x, n)
+        traction = wall_traction(eq, mo, wall)
+        iszero(load.reference_pressure) || (traction -= load.reference_pressure * n)
+        f = load.weights[s] * traction
         F += f
-        τ += _cross(x - st.center, f)
+        τ += _cross(x - load.center, f)
     end
     return F, τ
 end
+
+include("PatchLoads.jl")
 
 # -------------------------------------------------------------------------
 # The other boundaries: contact and clearance
@@ -953,35 +963,14 @@ end
 # -------------------------------------------------------------------------
 # The step of the bodies (called by the time steppers at the start of a step)
 # -------------------------------------------------------------------------
-# The scratch of the stress moments of all particles: one per grid, kept by its first free body, a `Growable` in the
-# grid's storage (priced by `memory_estimate` and frozen by `reserve!` with the grid's other per-particle arrays);
-# `nothing` without a free body or for an equation without stress moments
-function _body_scratch!(eq, pg::ParticleGrid)
-    S = stress_moments_type(eq)
-    (S === nothing || !has_free_bodies(pg.geometry)) && return nothing
-    b = first(free_bodies(pg))
-    buf = b.scratch
-    if !(buf isa Growable{S})
-        buf = Growable(similar(parent(pg.core.volumes), S, 0))
-        b.scratch = buf
-    end
-    return buf
-end
-
-# The moments of all particles on the host: a kernel pass into the scratch, then a copy
-function _host_stress_moments(eq, pg::ParticleGrid{D, M, T}, launch!) where {D, M, T}
-    N   = pg.meta.N
-    buf = _body_scratch!(eq, pg)
+# Compatibility for an advance_bodies! caller that supplies a full-cloud moment kernel.
+function _host_stress_moments(eq, pg::ParticleGrid, launch!)
+    N = pg.meta.N
+    buf = _body_scratch!(eq, pg).moments
     ensure_capacity!(buf, N)
     launch!(parent(buf))
     return Array(view(parent(buf), 1:N))
 end
-# Moments that are on the host already, in place of a `launch!` (a state split over devices: the sums of the parts' partials,
-# BlockDevices.jl); `values` is `nothing` for an equation without stress moments
-struct _HostMoments{V}
-    values::V
-end
-_host_stress_moments(eq, pg::ParticleGrid, moments::_HostMoments) = moments.values
 
 """
     advance_bodies!(eq, pg, t, dt, launch!)
@@ -993,25 +982,29 @@ apply the boundary conditions at `t` to a copy of their state, at the scheme's o
 the ghosts of the state itself hold the conditions of the previous step's end, or the interpolated states of a sweep.)
 """
 function advance_bodies!(eq, pg::ParticleGrid{D, M, T}, t, dt, launch!) where {D, M, T}
+    has_free_bodies(pg.geometry) || return nothing
+    loaded = stress_moments_type(eq) !== nothing
+    moments = pos = isb = nothing
+    function load(pc)
+        if moments === nothing
+            moments = _host_stress_moments(eq, pg, launch!)
+            pos = Array(view(parent(pg.core.positions), 1:pg.meta.N))
+            isb = Array(view(parent(pg.core.is_boundary), 1:pg.meta.N))
+        end
+        return body_load(eq, pg, pc, moments, pos, isb, t)
+    end
+    return _advance_bodies!(pg, t, dt, loaded ? load : nothing)
+end
+
+function _advance_bodies!(pg::ParticleGrid{D, M, T}, t, dt, load) where {D, M, T}
     geom = pg.geometry
     has_free_bodies(geom) || return nothing
-    loaded = stress_moments_type(eq) !== nothing
-    moments = nothing
-    pos = isb = nothing
     prescribed = any(pc -> !(pc.motion isa RigidBody), geom.pieces)
     for pc in geom.pieces
         b = pc.motion
         b isa RigidBody || continue
         surf = _surface!(b, pc.shape, minimum(pg.meta.dx) / 2, geom)
-        F, τ = zero(Space{D, T}), zero(SVector{_nang(Val(D)), T})
-        if loaded
-            if moments === nothing
-                moments = _host_stress_moments(eq, pg, launch!)
-                pos = Array(view(parent(pg.core.positions), 1:pg.meta.N))
-                isb = Array(view(parent(pg.core.is_boundary), 1:pg.meta.N))
-            end
-            F, τ = body_load(eq, pg, pc, moments, pos, isb, t)
-        end
+        F, τ = load === nothing ? (zero(Space{D, T}), zero(SVector{_nang(Val(D)), T})) : load(pc)
         m    = b(t)
         Xc   = body_state(b, t).center
         check_clearance = b.clearance > zero(T) && dt > zero(T)

@@ -1297,7 +1297,7 @@ function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid
     parts = (_StandardPart(pg, ts),)
     if has_free_bodies(pg.geometry)
         _step_parts!(_NoExchange(), parts, eq, time, dt,
-                     (out, Y) -> foreach_particle(_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, eq)))
+                     (out, ids, n, Y) -> foreach_particle(_load_stress!, get_backend(), n, (out, ids, Y, eq)))
     else
         _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
@@ -1312,8 +1312,8 @@ end
 # a copy of the state in the first stage's buffer (after `_part_begin!`: the orders at the maximum and `rho_n` the
 # state, as in the step's first stage, whose predictor then overwrites the whole buffer), and the moments are taken
 # from there. Nothing else is written: the state, the orders and the MOOD state stay as they are.
-# `moments!(out, Y)` fills `out[p]` with the stress moments of particle `p` of the state array `Y` (of a part's layout); a
-# state split over devices has its own `_advance_bodies_from_load!` and form of `moments!` (BlockDevices.jl).
+# `moments!(out, ids, n, Y)` fills the stress moments of the n surface donors of the state array Y.
+# A state split over devices uses its own `_advance_bodies_from_load!` (BlockDevices.jl).
 function _advance_free_bodies!(ex, parts, eq, time, dt, moments!::F) where {F}
     _foreach_part(pt -> copyto!(parent(_part_stage(pt, 1)), 1, _part_state(pt), 1, _num_local(pt.ts) * pt.pg.meta.N), parts)
     _parts_apply_bcs!(ex, parts, eq, 1, time)
@@ -1322,7 +1322,12 @@ function _advance_free_bodies!(ex, parts, eq, time, dt, moments!::F) where {F}
 end
 function _advance_bodies_from_load!(::_NoExchange, parts, eq, time, dt, moments!::F) where {F}
     pt = only(parts)
-    advance_bodies!(eq, pt.pg, time, dt, out -> moments!(out, parent(_part_stage(pt, 1))))
+    stress_moments_type(eq) === nothing && return _advance_bodies!(pt.pg, time, dt, nothing)
+    launch!(out, ids, n) = moments!(out, ids, n, parent(_part_stage(pt, 1)))
+    _advance_bodies!(pt.pg, time, dt, pc -> begin
+        result = _compact_body_load(launch!, eq, pt.pg, pc, time)
+        result.force, result.torque
+    end)
     return nothing
 end
 
