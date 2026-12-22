@@ -7,8 +7,8 @@ break.
 
 ## Unreleased
 
-- Conservative wall faces use less memory by packing reverse vectors for the three wall rings.
-  The live estimate and static block reservations account for the compact cache.
+- Conservative wall faces pack reverse vectors for the three wall rings. Savings depend on the share of slots
+  outside those rings. Growable reservations budget every reverse slot and one row index per particle.
 
 ## 0.12.3 (2026-12-21)
 
