@@ -246,7 +246,13 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         @testset "Mismatched closing tags" begin
             pg = grid(2, true)
             pg.geometry.bc_map[1] = MirrorBC(EmitWall(false))
-            @test_throws "same conservative closing tags" BlockDevices(eq_b, [part(1:2, plain), part(3:4, plain; pg)])
+            first_part = part(1:2, plain)
+            parts = [first_part, part(3:4, plain; pg)]
+            Devices = typeof(BlockDevices(eq_b, [first_part, part(3:4, plain)]))
+            @test_throws "same conservative closing tags" BlockDevices(eq_b, parts)
+            @test_throws "same conservative closing tags" Devices(eq_b, parts)
+            @test_throws MethodError BlockDevices(eq_b, parts, Dict(), Dict())
+            @test_throws MethodError Devices(eq_b, parts, Dict(), Dict())
         end
         @testset "Mismatched compact face lists" begin
             function prepared_split()

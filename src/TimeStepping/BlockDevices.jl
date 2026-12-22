@@ -123,7 +123,8 @@ device, the mirrored ghost rows of the kinetic walls:
 - for pairwise conservative wall faces with prescribed, static faces, the parts sum incident half fluxes across
   blocks before closing the wall pairs. Then they sum the band residuals in part order and share one set of
   emission factors. Build a separate [`WallFaces`](@ref) on each part with `first_block = first(blocks)`.
-  The parts must have identical closing tags, prescribed face parameters, and ordered layer and band index lists.
+  Construction checks that the parts have identical closing tags and prescribed face parameters.
+  The first exchange after each list build checks that the ordered layer and band index lists match.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task
@@ -152,7 +153,28 @@ struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     parts::Vector{P}
     host::Dict{Any, Any}            # a key per exchange type: one host receive array per part and one accumulator
     ghosts::Dict{Any, Any}          # per wall tag (or group of tags): (the ghost indices, the geometry version they belong to)
+
+    function BlockDevices{D, W, T, EQ, P}(eq::EQ, parts::Vector{P}) where {D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
+        _validate_block_parts(eq, parts)
+        devs = new(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
+        if length(parts) > 1
+            p1 = first(parts)
+            for bc in values(p1.pg.geometry.bc_map)
+                _is_block_wall(bc, eq) || continue
+                _activate(p1)
+                op = _kop(p1.ts, bc)
+                wall_apply_reads_blocks(op, eq) && continue
+                S = wall_partial_type(op, eq)
+                S === nothing || _check_wall_partial(devs, op, _keq(p1.ts, eq), S, uses_wall_state(bc.op))
+            end
+        end
+        return devs
+    end
 end
+
+BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart} =
+    BlockDevices{D, W, T, typeof(eq), P}(eq, parts)
+
 # A caller with the geometry, MOOD settings and flux selection can validate these options before
 # building the parts or fitting their initial states. A diagnostics flag with MOOD off creates no recorder.
 # Keep the legacy flags for downstream callers that validate options before constructing their steppers.
@@ -185,7 +207,7 @@ function _check_split_face_parameters(parts)
     end
     return nothing
 end
-function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart}
+function _validate_block_parts(eq, parts)
     isempty(parts) && throw(ArgumentError("BlockDevices: no parts"))
     nb = num_blocks(eq)
     first(first(parts).bs.blocks) == 1 && last(last(parts).bs.blocks) == nb ||
@@ -241,18 +263,7 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     # Setup can enqueue initial state and grid uploads on the caller's streams.
     _sync_part_streams(parts)
     w1 isa WallFaces && length(parts) > 1 && _check_split_face_parameters(parts)
-    devs = BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
-    if length(parts) > 1
-        for bc in values(p1.pg.geometry.bc_map)
-            _is_block_wall(bc, eq) || continue
-            _activate(p1)
-            op = _kop(p1.ts, bc)
-            wall_apply_reads_blocks(op, eq) && continue
-            S = wall_partial_type(op, eq)
-            S === nothing || _check_wall_partial(devs, op, _keq(p1.ts, eq), S, uses_wall_state(bc.op))
-        end
-    end
-    return devs
+    return nothing
 end
 # Compare the CSG structure as well as the ordered pieces: an identical piece can bound the fluid on
 # either side, and the rest of the domain controls contact, clearance and which particles a sweep uncovers.

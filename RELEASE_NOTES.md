@@ -9,6 +9,8 @@ break.
 
 - Pairwise conservative wall faces with prescribed static faces work across `BlockDevices` parts. Each part must use
   the same closing tags, face settings and ordered layer and band indices.
+- Construct a split state with `BlockDevices(eq, parts)`. The constructor validates the parts and allocates its
+  exchange caches.
 
 ## 0.12.3 (2026-12-21)
 
