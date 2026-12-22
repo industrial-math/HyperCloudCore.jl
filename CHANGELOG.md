@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+- Add opt-in stage mass tracing for conservative walls, with receiving, clipping and pair counters, optional wall-patch moment fluxes, and a reflected interior point-cloud check.
+
 ## 0.12.3 (2026-12-21)
 
 ### Added

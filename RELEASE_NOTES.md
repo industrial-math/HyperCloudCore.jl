@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Use `wall_mass_trace!` to trace conservative-wall mass budgets and `unmatched_wall_mirrors` to check grid symmetry.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.

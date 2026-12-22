@@ -164,6 +164,7 @@ mutable struct _WallFacesHost
     nlayer::Int
     split::Any                   # the particles away from the walls and those of the band (`_wall_split_lists!`)
     blocks::Bool                 # built for the block pipeline
+    trace::Any                   # opt-in stage observer (host only)
 end
 
 """
@@ -215,8 +216,8 @@ end
 end
 
 # The same faces with another slot array and host part. SHARED is false or the selected box face bit mask.
-@inline _wall_with(w::WallFaces{F, SHARED, LOC}, slot, host) where {F, SHARED, LOC} =
-    WallFaces{F, SHARED, LOC}(w.inner, w.closing, w.loctag, w.faces, w.ehalf, w.motion, w.wtag, w.role, w.rev, w.half, w.lhalf, w.loc, slot,
+@inline _wall_with(w::WallFaces{F, SHARED, LOC}, slot, host, rev = w.rev) where {F, SHARED, LOC} =
+    WallFaces{F, SHARED, LOC}(w.inner, w.closing, w.loctag, w.faces, w.ehalf, w.motion, w.wtag, w.role, rev, w.half, w.lhalf, w.loc, slot,
                             w.resid, w.out, w.zz, w.r2, w.mu, w.mtab, w.cap, w.first, host)
 
 Adapt.adapt_structure(to, w::WallFaces{F, SHARED, LOC}) where {F, SHARED, LOC} =
@@ -330,7 +331,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block,
-                                               _WallFacesHost(moving, -1, -1, WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks))
+                                               _WallFacesHost(moving, -1, -1, WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, nothing))
 end
 # The block pipeline's table of the conserved quantity of every block: `wall_mass(BlockOf(eq, b), U)` is linear in `U`, so it
 # is `m_b ⋅ U`, and the species `wall_block_species(eq, b)`. The kernels read them from the table instead of evaluating the
@@ -1098,6 +1099,17 @@ end
 # no device kernel compiles)
 @inline _mark_unclosed(z::SVector{L, T}, m::T) where {L, T} = map(x -> ifelse(x > zero(x), x, m), z)
 @inline _hand_over(a::T, z::T, e::T) where {T} = z > zero(T) ? (a / z) * e : z < zero(T) ? a / -z : zero(T)
+# The unbounded return factor, also read by the host mass trace.
+@inline function _wall_unclipped_factor(p, r2, zz, role, indices, ranges)
+    @inbounds begin
+        μ = _safe_ratio.(r2[p], zz[p])
+        for k in ranges[p]
+            q = indices[k]
+            role[q] == 0x02 && (μ += _safe_ratio.(r2[q], zz[q]))
+        end
+        return μ
+    end
+end
 # The factor of a layer particle; `mu` gets what the emission pass has to apply now (the factor minus what the
 # right-hand side holds already: all of it after a full pass and for a particle whose fluxes were recomputed).
 # A partial pass (MOOD lowered orders) changes the residuals next to the particles it recomputes, and through the factors
@@ -1106,12 +1118,8 @@ end
 @inline function _wall_mu_body!(p, mu, applied, r2, zz, role, indices, ranges, cap, dirty, full)
     @inbounds begin
         role[p] == 0x02 || return nothing
-        μ = _safe_ratio.(r2[p], zz[p])
-        for k in ranges[p]
-            q = indices[k]
-            role[q] == 0x02 && (μ += _safe_ratio.(r2[q], zz[q]))
-        end
-        μ = clamp.(μ, -one(cap), cap)                 # (a wall emits no less than nothing)
+        raw = _wall_unclipped_factor(p, r2, zz, role, indices, ranges)
+        μ = clamp.(raw, -one(cap), cap)                 # (a wall emits no less than nothing)
         if full || dirty[p]
             mu[p] = μ
         else
@@ -1210,9 +1218,14 @@ end
 
 _wall_closure!(::Any, ts, eq, pg, K_E, Y, full::Bool) = nothing
 function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y, full::Bool) where {D, M, T}
-    _wall_factors!(w, pg, _wall_key(ts.K_E_stages, K_E), ts.work.dirty, full)
+    key = _wall_key(ts.K_E_stages, K_E)
     interp = ts.divergence_interpolator
+    trace = w.host.trace
+    trace === nothing || isempty(ts.explicit_sources) || throw(ArgumentError("wall mass tracing in the standard stepper requires no explicit sources"))
+    before = trace === nothing ? nothing : _wall_trace_rate(w, eq, pg, K_E, 1)
+    _wall_factors!(w, pg, key, ts.work.dirty, full)
     _wall_listed_paths(_wall_emit_body!, get_backend(), interp, _wall_layer_list!(w, pg), (eq, K_E, w, interp, pg, Val(:all), zero(State{M, T})), Val(6))
+    trace === nothing || _wall_trace_finish!(trace, w, eq, pg, interp, K_E, 1, key, full, before, Y, nothing)
     return nothing
 end
 # A pass of the wall faces over the listed particles that contracts flux differences with the scheme's slot weights: on a

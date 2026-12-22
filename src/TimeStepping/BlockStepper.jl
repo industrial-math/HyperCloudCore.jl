@@ -1342,10 +1342,14 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
             (walls.resid, walls.slot, walls.role, keq, N, first(blocks), length(blocks), off, stages.work.dirty, full))
     end
     if walls isa WallFaces
+        trace = walls.host.trace
+        K_E = stages.K_E_stages[i]
+        before = trace === nothing ? nothing : _wall_trace_rate(walls, keq, pg, K_E, nb)
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
         # (the emission pass over the layer and all blocks in one launch: it has no scratch per launch slot)
         args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
         _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
+        trace === nothing || _wall_trace_finish!(trace, walls, keq, pg, interp, K_E, nb, UInt(i), full, before, stages.Y_stages[i], table)
     end
     return nothing
 end

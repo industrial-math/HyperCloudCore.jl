@@ -689,6 +689,7 @@ end
 
 include("FluxFunctions.jl")
 include("WallFaces.jl")
+include("WallMassTrace.jl")
 
 include("Central.jl")
 
