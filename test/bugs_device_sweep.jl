@@ -69,6 +69,154 @@ const _SweepCore = HyperCloudCore
         @test device.core.positions[1:device.meta.N] == pg.core.positions[1:pg.meta.N]
         @test device.core.volumes[1:device.meta.N] ≈ pg.core.volumes[1:pg.meta.N] atol = 64eps(Float64) * h^2 rtol = 0
 
+        @testset "Positive remainder below the depletion threshold" begin
+            pg = _sweep_place!(_sweep_disc(32, Float64, 1), h / 16)
+            debit = -trial.shared.float_buffer[donor]
+            old_volume = nextfloat(debit)
+            @test 0 < old_volume - debit < 1e-12 * old_volume
+            x = pg.core.positions[donor]
+            pg.core.volumes[donor] = old_volume
+            device = _SweepCore.device_grid(_SweepVector, pg)
+            expected = sweep_boundaries!(pg, h / 16, 1)
+            _sweep_reset_bytes!()
+            actual = sweep_boundaries!(device, h / 16, 1)
+            @test actual.inserted == expected.inserted == 0
+            @test actual.removed == expected.removed == 1
+            @test _sweep_bytes().download > 4 * pg.meta.N * sizeof(Int)
+            @test x ∉ device.core.positions[1:device.meta.N]
+            @test isequal(device.core.volumes[1:device.meta.N], pg.core.volumes[1:pg.meta.N])
+        end
+
+        @testset "Float64 weights on a Float32 grid" begin
+            geom = _sweep_disc(32, Float32, 1).geometry
+            dx = Float32(h)
+            t = dx / 16
+            for (xy, volume, remainder, weight) in (
+                ((0.5625, 0.40625), 2.491946f-5, nothing, ExponentialWeightFunction(1.0, 2.5 / 32)),
+                ((0.65625, 0.5625), 2.1432212f-5, eps(2.1432212f-5), ExponentialWeightFunction(1.0, 2.5f0 / 32)),
+            )
+                pg = ParticleGrid(geom, (dx, dx), weight, 1)
+                x = Space{2, Float32}(xy)
+                i = findfirst(==(x), pg.core.positions[1:pg.meta.N])
+                pg.core.volumes[i] = volume
+                _sweep_place!(pg, t)
+                device = _SweepCore.device_grid(_SweepVector, pg)
+                N = pg.meta.N
+                expected = sweep_boundaries!(pg, t, 1)
+                _sweep_reset_bytes!()
+                actual = sweep_boundaries!(device, t, 1)
+                @test _sweep_bytes().download > 4 * N * sizeof(Int)
+                @test actual.inserted == expected.inserted == 0
+                @test actual.removed == expected.removed == Int(remainder === nothing)
+                @test device.meta.N == pg.meta.N == N - expected.removed
+                @test device.meta.N_ghost == pg.meta.N_ghost
+                for field in (:positions, :tags, :is_boundary, :volumes)
+                    @test isequal(getproperty(device.core, field)[1:device.meta.N],
+                                  getproperty(pg.core, field)[1:pg.meta.N])
+                end
+                i = findfirst(==(x), device.core.positions[1:device.meta.N])
+                @test (i === nothing ? nothing : device.core.volumes[i]) === remainder
+            end
+        end
+
+        @testset "Tight reservation takes the host sweep" begin
+            t = h / 16
+            pg = _sweep_place!(_sweep_disc(32, Float64, 1), t)
+            device = _SweepCore.device_grid(_SweepVector, pg)
+            N = pg.meta.N
+            limit = memory_estimate(device; particles = N).bytes
+            @test reserve!(device; limit, tolerance = 0).bytes == limit
+            expected = sweep_boundaries!(pg, t, 1; samples_per_dx = 32)
+            _sweep_reset_bytes!()
+            actual = sweep_boundaries!(device, t, 1; samples_per_dx = 32)
+            @test actual.inserted == expected.inserted == actual.removed == expected.removed == 0
+            @test _sweep_bytes().download > 4 * N * sizeof(Int)
+            @test _sweep_bytes().upload == N * (sizeof(eltype(pg.rhos)) + sizeof(eltype(pg.core.volumes)))
+            @test isequal(device.core.volumes[1:N], pg.core.volumes[1:N])
+        end
+
+        @testset "Insertion gap tie and next float" begin
+            for T in (Float32, Float64), beyond_gap in (false, true)
+                pg = _sweep_disc(32, T, 1)
+                x = Space{2, T}(0.25, 0.5)
+                i = findfirst(==(x), pg.core.positions[1:pg.meta.N])
+                tie = T(0.265625)
+                pg.core.positions[i] = Space{2, T}(beyond_gap ? nextfloat(tie) : tie, x[2])
+                t = T(h / 16)
+                _sweep_place!(pg, t)
+                device = _SweepCore.device_grid(_SweepVector, pg)
+                N = pg.meta.N
+                expected = sweep_boundaries!(pg, t, 1)
+                _sweep_reset_bytes!()
+                actual = sweep_boundaries!(device, t, 1)
+                bytes = _sweep_bytes()
+                @test actual.inserted == expected.inserted == Int(beyond_gap)
+                @test actual.removed == expected.removed == 0
+                @test (bytes.download > 4 * N * sizeof(Int)) == beyond_gap
+                @test (x in device.core.positions[1:device.meta.N]) == beyond_gap
+            end
+        end
+
+        @testset "Covered position in the upper bin" begin
+            pg = _sweep_disc(32, Float64, 1)
+            geom = pg.geometry
+            t = 0.0
+            posed = map(piece -> at_time(piece, t), geom.pieces)
+            shape = at_time(geom.shape, t)
+            x = Space{2, Float64}(0.47, 0.52)
+            lo = x - pg.bins.coarse_size
+            boxes = ((lo, x),)
+            # At rest a box with this upper corner needs no events until
+            # an interior particle is placed at the corner, inside the piece.
+            device = _SweepCore.device_grid(_SweepVector, pg)
+            @test _SweepCore._try_device_sweep!(device, geom, shape, posed, boxes, t, t, h / 4, h / 2, 2)
+            i = findfirst(==(Space{2, Float64}(0.75, 0.5)), pg.core.positions[1:pg.meta.N])
+            pg.core.positions[i] = x
+            pg.neighbor(pg)
+            device = _SweepCore.device_grid(_SweepVector, pg)
+            @test !_SweepCore._try_device_sweep!(device, geom, shape, posed, boxes, t, t, h / 4, h / 2, 2)
+        end
+
+        @testset "Exact cutoff queries in one bin" begin
+            # Binary coordinates give exact squared-distance ties. The query
+            # outside the ghost cutoff also has a closer ghost, which cannot
+            # serve as its interior donor.
+            point(x) = Space{1, Float64}(x)
+            grid = (point(0), point(1), (1,), SVector(false), point(0), point(0))
+            r = 0.25
+            cutoff = (r, r^2)
+            X = _SweepVector(point.([r, 0.75]))
+            isb = _SweepVector([false, true])
+            cells = (_SweepVector([1, 3]), _SweepVector([1, 2]))
+            flags = _SweepVector(fill(false, 2))
+            queries = _SweepVector([(point(0), true), (point(nextfloat(0.5)), true)])
+            backend = get_backend()
+            _SweepCore.foreach_particle(_SweepCore._sweep_lattice_event!, backend, 2,
+                                        (flags, queries, X, isb, cells, grid, (r / 4, (r / 4)^2), cutoff))
+            @test Array(flags) == [true, false]
+
+            # A donor at R contributes to both the normalization and the volume
+            # update. The next float beyond R contributes to neither.
+            X = _SweepVector(point.([0, r, nextfloat(r)]))
+            isb = _SweepVector(fill(false, 3))
+            cells = (_SweepVector([1, 4]), _SweepVector([1, 2, 3]))
+            lattice = _SweepVector([(point(0), true)])
+            scale = _SweepVector([0.0])
+            w = ExponentialWeightFunction(1.0, r)
+            ω = 1 / 16
+            S = w(0.0) + w(r^2)
+            _SweepCore.foreach_particle(_SweepCore._sweep_point_scale!, backend, 1,
+                                        (scale, lattice, X, isb, cells, grid, r, r^2, w))
+            @test only(Array(scale)) === S
+            δV, V = _SweepVector(zeros(3)), _SweepVector(ones(3))
+            flags = _SweepVector([false])
+            map = (_SweepVector([1]), _SweepVector([1, 2]), _SweepVector([1]))
+            _SweepCore.foreach_particle(_SweepCore._sweep_bin_delta!, backend, 1,
+                                        (flags, δV, V, X, isb, cells, map, lattice, scale, grid[5], grid[6], r^2, ω, w))
+            @test !any(flags)
+            @test isequal(Array(δV), [ω * w(0.0) / S, ω * w(r^2) / S, 0.0])
+        end
+
         # A static wall's ghost band can change while the interior set stays put.
         wall_box = Cuboid((0.0, 0.0), (1.0, 1.0))
         near_wall = Moving(Tagged(Ball((0.22, 0.52), 0.13), 5), translating((0.0, 0.0)))

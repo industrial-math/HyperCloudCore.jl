@@ -7,8 +7,9 @@ break.
 
 ## Unreleased
 
-- Device sweeps of moving boundaries keep the grid, neighbour slots and states resident when
-  the volume update needs neither a remap nor redistribution.
+- Moving-boundary sweeps on unreserved device grids with matching grid and weight precision
+  keep the grid, neighbour slots and states resident when the volume update needs neither a remap
+  nor redistribution.
 
 ## 0.12.3 (2026-12-21)
 

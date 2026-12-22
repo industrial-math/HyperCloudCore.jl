@@ -4,6 +4,12 @@
 # volumes rule out remaps and redistribution.
 function _try_device_sweep!(pg::ParticleGrid{D, M, T}, geom, shape_t, posed, boxes,
                             t_old, t, clear, gap, samples_per_dx) where {D, M, T}
+    # A reservation fixes the registered buffers. Its remaining byte allowance
+    # is not tracked on the grid, so do not allocate query or donor-map arrays.
+    pg.core.positions.fixed && return false
+    # The host keeps the denominator in the promoted precision and rounds each
+    # share into its volume buffer. The device sums and stores both in T.
+    Base.promote_op(pg.neighbor.weight_func, T) === T || return false
     gap_sq = gap^2
     isfinite(gap_sq) || return false
     storage = _storage_type(pg.rhos)
