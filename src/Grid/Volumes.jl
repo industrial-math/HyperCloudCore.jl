@@ -156,6 +156,7 @@ end
 # -------------------------------------------------------------------------
 @inline function _wrapped_diff(a::Space{D, T}, b::Space{D, T}, L::Space{D, T}, invL::Space{D, T}) where {D, T}
     return Space{D, T}(ntuple(Val(D)) do d
+        @inline
         dx = a[d] - b[d]
         dx - L[d] * round(dx * invL[d])
     end)
@@ -179,26 +180,9 @@ function _collect_near!(pg::ParticleGrid{D, M, T}, y::Space{D, T}, R_sq::T,
     r      = sqrt(R_sq)
     all(isfinite, y) || return 0                      # (a blown-up position has no neighbours; its bin range would throw)
 
-    ranges = ntuple(Val(D)) do d
-        if is_per[d]
-            lo = floor(Int, (y[d] - r - bins.mins[d]) / bins.coarse_size[d]) + 1
-            hi = floor(Int, (y[d] + r - bins.mins[d]) / bins.coarse_size[d]) + 1
-            span = min(hi - lo + 1, dims[d])          # never visit a bin twice
-            lo:(lo + span - 1)
-        else
-            # The bins of the ends, clamped as the cell list clamps the particles (`_bin_coordinate`): a particle
-            # beyond the canvas sits in the edge bin, and a query point beyond it (by more than `r`) clamped the range
-            # to nothing and found no particle at all
-            h = bins.coarse_size[d]
-            _bin_coordinate(y[d] - r, bins.mins[d], h, dims[d]):_bin_coordinate(y[d] + r, bins.mins[d], h, dims[d])
-        end
-    end
-    li = LinearIndices(dims)
-
     n = 0
-    for I in CartesianIndices(ranges)
-        cart = ntuple(d -> is_per[d] ? mod1(I[d], dims[d]) : I[d], Val(D))
-        b = li[CartesianIndex(cart)]
+    @inbounds for I in _point_bin_region(y, r, bins.mins, bins.coarse_size, dims, is_per)
+        b = _point_bin_index(I, dims, is_per)
         @inbounds for s in bins.cell_start[b]:(bins.cell_start[b + 1] - 1)
             j = bins.cell_particles[s]
             d = _wrapped_diff(pos[j], y, L, Li)
@@ -209,6 +193,28 @@ function _collect_near!(pg::ParticleGrid{D, M, T}, y::Space{D, T}, R_sq::T,
         end
     end
     return n
+end
+
+# Use the same bin window and order for host point queries and device sweep queries.
+@inline function _point_bin_region(y::Space{D}, r, mins, size, dims, is_per) where {D}
+    ranges = ntuple(Val(D)) do d
+        @inline
+        if is_per[d]
+            lo = floor(Int, (y[d] - r - mins[d]) / size[d]) + 1
+            hi = floor(Int, (y[d] + r - mins[d]) / size[d]) + 1
+            span = min(hi - lo + 1, dims[d])          # never visit a bin twice
+            lo:(lo + span - 1)
+        else
+            # As when binning the particles, keep off-canvas coordinates in the edge bins.
+            _bin_coordinate(y[d] - r, mins[d], size[d], dims[d]):_bin_coordinate(y[d] + r, mins[d], size[d], dims[d])
+        end
+    end
+    return CartesianIndices(ranges)
+end
+
+@inline function _point_bin_index(I::CartesianIndex{D}, dims, is_per) where {D}
+    cart = ntuple(@inline(d -> is_per[d] ? mod1(I[d], dims[d]) : I[d]), Val(D))
+    @inbounds return LinearIndices(dims)[CartesianIndex(cart)]
 end
 
 # Wrap a point into the primary cell on periodic axes (no-op otherwise)

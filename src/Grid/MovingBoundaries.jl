@@ -84,16 +84,8 @@ end
 # an error behind a receding face that did not converge (0.06 at N = 40 ... 160; 0.03 / 0.018 / 0.018 without the
 # blending, see `sweep_boundaries!`). A particle whose whole share is gone is removed right after: returns those
 # particles (indices), the ones this pass emptied.
-function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes, samples_per_dx::Int) where {D, M, T}
-    N    = hg.meta.N
-    isb  = hg.core.is_boundary
-    V    = hg.core.volumes
-    wf   = hg.neighbor.weight_func
-    R_sq = hg.meta.R^2
-    dx   = minimum(hg.meta.dx)
-    hq   = dx / samples_per_dx
-    ω    = hq^D
-    cd   = hg.domain
+function _changed_sweep_points(pg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes, hq::T) where {D, M, T}
+    cd = pg.domain
     # The lattice points that changed side. Each once: the boxes overlap (a set over several boxes), and on a
     # periodic axis the cell index runs over one period only (index 0 and n are one point after wrapping; a box
     # spanning the axis counted the seam twice and grew the region by 1/n of the swept volume).
@@ -112,11 +104,20 @@ function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes,
                 key in visited && continue
                 push!(visited, key)
             end
-            y = _wrap_point(hg, Space{D, T}(ntuple(d -> cd.canvas_mins[d] + (I[d] - T(0.5)) * hq, Val(D))))
+            y = _wrap_point(pg, Space{D, T}(ntuple(d -> cd.canvas_mins[d] + (I[d] - T(0.5)) * hq, Val(D))))
             in_new = _is_interior(geom, y, t)
             _is_interior(geom, y, t_old) == in_new || push!(changed, (y, in_new))
         end
     end
+    return changed
+end
+
+function _update_region!(hg::ParticleGrid{D, M, T}, geom, t_old::T, t::T, boxes, samples_per_dx::Int) where {D, M, T}
+    N, isb, V = hg.meta.N, hg.core.is_boundary, hg.core.volumes
+    wf, R_sq = hg.neighbor.weight_func, hg.meta.R^2
+    hq = minimum(hg.meta.dx) / samples_per_dx
+    ω = hq^D
+    changed = _changed_sweep_points(hg, geom, t_old, t, boxes, hq)
     isempty(changed) && return Int[]
     # The boxes locate changed quadrature points. Their donors come from the full
     # search ball, which can extend across a periodic seam beyond those boxes.
@@ -214,6 +215,10 @@ state arrays over the cloud (the blocks of a block state: host arrays of the gri
 and extended exactly like `pg.rhos` (the removed particles' entries dropped, the inserted ones reconstructed the same
 way); `mass_residual` is that of `pg.rhos`.
 
+On a device grid, the swept region is queried before copying the grid. If no topology change or volume
+redistribution is needed, the volumes update on the device and the state arrays stay resident. The per-point and
+per-particle volume sums retain their order, with device weight evaluations subject to backend round-off.
+
 Requires valid neighbour lists. Returns the counts and the content change of the call; `(0, 0, 0)` on a domain
 without moving pieces.
 
@@ -237,15 +242,10 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_new, max_order::Int;
     on_host = parent(pg.rhos) isa Array
     (on_host || _host_states(states)) ||
         throw(ArgumentError("sweep_boundaries!: extra state arrays of a device grid must be host arrays (the sweep runs on a host copy)"))
-    hg = on_host ? pg : device_grid(Array, pg)
-    N  = hg.meta.N
-    all_states = states isa _LazyStates ? states : _state_list(hg, states)     # (made by the first event that remaps)
+    all_states = states isa _LazyStates ? states : _state_list(pg, states)
     shape_t = at_time(geom.shape, t)
-    dx  = minimum(hg.meta.dx)
-    R   = hg.meta.R
-    pos = hg.core.positions
-    isb = hg.core.is_boundary
-    cd  = hg.domain
+    dx, R = minimum(pg.meta.dx), pg.meta.R
+    cd = pg.domain
     clear, gap = T(clearance) * dx, T(min_gap) * dx
 
     # The region the pieces can have changed: their boxes at `t_old` and `t`, widened by the band and a spacing
@@ -255,8 +255,16 @@ function sweep_boundaries!(pg::ParticleGrid{D, M, T}, t_new, max_order::Int;
         _clip_sweep_box(cd, min.(lo0, lo1), max.(hi0, hi1), R + 2dx)
     end
     inbox(x) = any(b -> all(b[1] .<= x .<= b[2]), boxes)
-    _check_periodic_pieces(hg, geom, t)
+    _check_periodic_pieces(pg, geom, t)
     posed = map(pc -> at_time(pc, t), geom.pieces)
+    if !on_host && _try_device_sweep!(pg, geom, shape_t, posed, boxes, t_old, t, clear, gap, samples_per_dx)
+        pg.meta.sweep_time = t
+        return (inserted = 0, removed = 0, mass_residual = interior_mass(pg) - mass0)
+    end
+
+    hg = on_host ? pg : device_grid(Array, pg)
+    N = hg.meta.N
+    all_states isa _LazyStates || (all_states[1] = hg.rhos)
 
     # 1. The region itself: what the pieces covered leaves the interior particles, what they uncovered joins them
     emptied = _update_region!(hg, geom, t_old, t, boxes, samples_per_dx)
@@ -439,11 +447,14 @@ function _covered_particles(hg::ParticleGrid{D, M, T}, geom, shape_t, posed, t::
     for i in 1:hg.meta.N
         (isb[i] || !inbox(pos[i])) && continue
         x = pos[i]
-        (!_is_interior(geom, x, t) ||
-         (signed_distance(shape_t, x) > -clear && any(p -> abs(signed_distance(p, x)) < clear, posed))) && push!(out, i)
+        _sweep_covers(geom, shape_t, posed, x, t, clear) && push!(out, i)
     end
     return out
 end
+
+_sweep_covers(geom, shape_t, posed, x, t, clear) =
+    !_is_interior(geom, x, t) ||
+    (signed_distance(shape_t, x) > -clear && any(p -> abs(signed_distance(p, x)) < clear, posed))
 
 # The static ghosts in the boxes take the wall geometry at `t` (those near where a piece was kept its normals and
 # distances of t = 0 after it left)
@@ -492,14 +503,22 @@ function _uncovered_points(hg::ParticleGrid{D, M, T}, geom, shape_t, posed, boxe
     idx, dvec = Int[], Space{D, T}[]
     for b in boxes
         _sweep_lattice(hg, geom, b) do x
-            _is_interior(geom, x, t) || return
-            dmin = minimum(p -> abs(signed_distance(p, x)), posed)
-            gap <= dmin <= reach || return
+            _sweep_insertable(geom, posed, x, t, gap, reach) || return
             _collect_near!(hg, x, gap^2, idx, dvec) == 0 || return
             push!(out, x)
         end
     end
     return out
+end
+
+_sweep_insertable(geom, posed, x, t, gap, reach) =
+    _is_interior(geom, x, t) && gap <= minimum(p -> abs(signed_distance(p, x)), posed) <= reach
+
+# Tag of an eligible point in the static wall band, before checking for neighbours.
+function _sweep_static_tag(geom, shape_t, x, t, h_snap)
+    _is_interior(geom, x, t) && return 0
+    φ, _, tag, pc = boundary_probe(shape_t, x)
+    return pc === nothing && φ >= h_snap ? tag : 0
 end
 
 # A subset of `centres` (by index) no two of which are closer than `spacing` (periodic axes wrap): remaps with
@@ -556,9 +575,8 @@ function _add_static_ghosts!(hg::ParticleGrid{D, M, T}, geom, shape_t, t::T, box
     xs, tg, us = Space{D, T}[], Int[], Int[]                  # (`us`: the donor index of the ghost's state)
     for b in boxes
         _sweep_lattice(hg, geom, b) do x
-            _is_interior(geom, x, t) && return
-            φ, _, tag, pc = boundary_probe(shape_t, x)
-            (pc === nothing && tag != 0 && φ >= h_snap) || return
+            tag = _sweep_static_tag(geom, shape_t, x, t, h_snap)
+            tag != 0 || return
             _collect_near!(hg, x, gap^2, idx, dvec) == 0 || return
             any(y -> sum(abs2, _wrapped_diff(y, x, L, Li)) < gap^2, xs) && return
             n = _collect_near!(hg, x, cutoff_sq, idx, dvec)

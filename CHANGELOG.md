@@ -10,6 +10,12 @@ changelog.
 
 ## [Unreleased]
 
+### Changed
+
+- Moving-boundary sweeps on device grids use compact swept-box queries and update volumes on the device when
+  no topology change or volume redistribution is needed. The queries use cell lists and keep arbitrary shape
+  evaluation on the host. Eventful sweeps still use the host remap, with lazy copies of the block states.
+
 ## 0.12.3 (2026-12-21)
 
 ### Added

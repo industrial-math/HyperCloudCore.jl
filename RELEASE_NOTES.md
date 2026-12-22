@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+- Device sweeps of moving boundaries keep the grid, neighbour slots and states resident between remaps.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
