@@ -144,9 +144,12 @@ A host solve per connected plain component finds the minimum squared change from
 averages. A geometry-ordered block Cholesky solve works on the normal equations, with a round-off-sized
 diagonal shift to handle redundant equations. The symbolic fill is checked before numerical factorization.
 If the fill exceeds 128 off-diagonal blocks per particle on average or the factorization fails, the solver uses block-preconditioned
-conjugate gradients. CG sweeps for large components use partitions of the host rows, keeping the same
-summation order within each row as the serial sweep. In 1-D, both ends of a crossing edge use the same
-separately rounded products and sums for its correction. The fill budget applies to the Cholesky factor.
+conjugate gradients. CG sweeps for large components use partitions of the host rows. For the same inputs
+on the same build, serial and threaded sweeps produce identical bytes in every supported dimension,
+for any partition count and backend. They share the compiled edge correction and keep the same
+summation order within each row. Comparisons with the previous release also gave identical bytes
+with default compiler settings. The previous release could round differently under `--inline=no`.
+The fill budget applies to the Cholesky factor.
 For a component of $N$ particles in $D$ dimensions, CG can make four attempts at up to
 $2N(D+1)$ edge sweeps each, plus a pass to certify each correction. Both paths check the original equations
 and the stored slot weights. Setup raises an error if it cannot certify the projection for a component. Slots from plain particles

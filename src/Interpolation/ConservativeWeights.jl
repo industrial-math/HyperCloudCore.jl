@@ -177,17 +177,20 @@ function _plain_normal_mul!(y, edges, p, partitions)
                             (y, edges, p, width, outgoing, offsets, incoming))
 end
 
-function _plain_edge_correction(e, p)
+# Keep the StaticArrays products in one compiled body for the serial sweep,
+# both partition loops, and the final correction. Inlining the body at each
+# call site would let muladd contract differently for the same edge.
+@noinline function _plain_edge_correction(e, p)
     z = transpose(p[e.i]) * e.ai
     return iszero(e.j) ? z : z + transpose(p[e.j]) * e.aj
 end
 
 @inline _plain_normal_correction(e, p) = _plain_edge_correction(e, p)
 
-# In a one-dimensional sweep the serial dot product uses separate multiplies
-# and additions. Express that rounding explicitly: StaticArrays uses muladd,
-# which can fuse in one partition loop even when it does not fuse in the other.
-@inline function _plain_normal_correction(e::_PlainEdge{<:SVector{2}}, p)
+# The 1-D normal sweep uses the separate products and sums observed in the
+# previous release under default compiler settings. The final correction
+# continues to use the StaticArrays products.
+@noinline function _plain_normal_correction(e::_PlainEdge{<:SVector{2}}, p)
     pi = p[e.i]
     z = pi[1] * e.ai[1] + pi[2] * e.ai[2]
     if !iszero(e.j)

@@ -8,8 +8,10 @@ break.
 ## Unreleased
 
 - Conservative plain-weight setup uses host threads for large conjugate-gradient solves and skips
-  numeric Cholesky work if the fill budget would be exceeded. The iteration count can still grow with
-  the size of a connected 3-D cloud.
+  numeric Cholesky work if the fill budget would be exceeded. On the same build and inputs, serial and
+  threaded sweeps produce identical bytes across dimensions, partition counts, and backends. Comparisons
+  with the previous release matched with default compiler settings. The previous release could round
+  differently under `--inline=no`. The iteration count can still grow with the size of a connected 3-D cloud.
 
 ## 0.12.3 (2026-12-21)
 

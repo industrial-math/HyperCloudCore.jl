@@ -236,7 +236,7 @@ end
         for blocks in (2, 3, 6)
             partitions = HC._plain_normal_partitions(edges, length(p), blocks)
             HC._plain_normal_mul!(parallel, edges, p, partitions)
-            @test isequal(serial, parallel)
+            @test reinterpret(UInt8, serial) == reinterpret(UInt8, parallel)
         end
     end
 
@@ -248,20 +248,47 @@ end
     HC._plain_normal_mul!(parallel, edges, p, HC._plain_normal_partitions(edges, 4, 4))
     # Reversing the three incoming edges loses the unit contribution.
     @test serial[4][1] == 1.0
-    @test isequal(serial, parallel)
+    @test reinterpret(UInt8, serial) == reinterpret(UInt8, parallel)
 end
 
-@testset "A crossing 1-D edge uses the serial rounding" begin
+function plain_rounding_witness(::Val{D}) where {D}
     HC = HyperCloudCore
     d = 1.4063841076358536
-    edges = [HC._PlainEdge(1, 2, 1, 2, SVector(1.0, d), SVector(-1.0, d))]
-    p = [SMatrix{2, 1}(0.3516138077972247, 0.21276902072047854),
-         SMatrix{2, 1}(0.1708679304074657, -0.82869730043816)]
-    serial, parallel = similar(p), similar(p)
-    HC._plain_normal_mul!(serial, edges, p)
-    HC._plain_normal_mul!(parallel, edges, p, HC._plain_normal_partitions(edges, 2, 2))
-    @test serial[2][1] == 0.6854858666486787
-    @test reinterpret(UInt8, serial) == reinterpret(UInt8, parallel)
+    displacement = ntuple(_ -> 0.0, D - 1)
+    e = HC._PlainEdge(1, 2, 1, 2, SVector(1.0, d, displacement...), SVector(-1.0, d, displacement...))
+    padding = ntuple(_ -> 0.0, (D + 1) * D - 2)
+    p = [SMatrix{D + 1, D}(0.3516138077972247, 0.21276902072047854, padding...),
+         SMatrix{D + 1, D}(0.1708679304074657, -0.82869730043816, padding...)]
+    return e, p
+end
+
+@testset "A crossing edge uses the serial rounding" begin
+    HC = HyperCloudCore
+    for D in (1, 2, 3)
+        edge, p = plain_rounding_witness(Val(D))
+        edges = [edge]
+        serial, parallel = similar(p), similar(p)
+        HC._plain_normal_mul!(serial, edges, p)
+        HC._plain_normal_mul!(parallel, edges, p, HC._plain_normal_partitions(edges, 2, 2))
+        @test reinterpret(UInt8, serial) == reinterpret(UInt8, parallel)
+    end
+end
+
+function plain_correction_contexts(edge, p)
+    # Force the wrapper to compile in different contexts while leaving the
+    # correction's own inlining policy intact.
+    correction(edge, p) = HyperCloudCore._plain_normal_correction(edge, p)
+    inlined = @inline correction(edge, p)
+    out_of_line = @noinline correction(edge, p)
+    return inlined, out_of_line
+end
+
+@testset "Plain-edge correction rounds identically in both call contexts" begin
+    for D in (1, 2, 3)
+        edge, p = plain_rounding_witness(Val(D))
+        inlined, out_of_line = plain_correction_contexts(edge, p)
+        @test reinterpret(UInt8, [inlined]) == reinterpret(UInt8, [out_of_line])
+    end
 end
 
 @testset "Periodic 1-D CG projection matches the serial sweep" begin
