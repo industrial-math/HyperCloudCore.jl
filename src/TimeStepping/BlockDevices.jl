@@ -129,9 +129,10 @@ wall parameters on the row paths are copied between parts, with peer access or s
 backend. On the wall sum path, parameters pass through a host buffer by default.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`), and each part moves its own positions and orders. Moving boundary pieces and free bodies run
-on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks (the sweeps are host
-work, one part after the other). The step checks particle counts and checksums of the ordered geometry after each
-sweep, including each synchronisation sub-interval. The load on a free body is the sum of the parts' partial stress
+on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks, one part after
+the other. Device sweeps query the swept region and perform host remaps when needed. The step checks particle counts
+and checksums of the ordered geometry after each sweep, including each synchronisation sub-interval. The load on a
+free body is the sum of the parts' partial stress
 moments ([`block_stress_moments`](@ref)), formed on the host in part order. The parts' grids must have matching pieces
 and motions, and moving pieces require a static interior (`NoGridMover`). Share the entire geometry across parts or
 give each geometry independent copies of its free bodies. A split state refuses conservative wall faces, on static
@@ -511,8 +512,8 @@ function _sync_split_boundaries!(devs::BlockDevices, t::T, max_order) where {T}
     return nothing
 end
 
-# The sweep `f(pt)` on one part after the other, not in concurrent tasks: it is host work, and the parts of a `device_grid`
-# share the geometry object. Then the comparison of the clouds.
+# Sweep one part at a time: shape evaluations run on the host and the parts of a `device_grid`
+# share the geometry. Then compare the clouds.
 function _parts_sweep!(f::F, devs::BlockDevices, what::String, t) where {F}
     foreach(pt -> _on_part(f, pt), devs.parts)
     _check_same_cloud(devs, what, t)

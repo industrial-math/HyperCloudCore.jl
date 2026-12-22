@@ -69,6 +69,24 @@ const _SweepCore = HyperCloudCore
         @test device.core.positions[1:device.meta.N] == pg.core.positions[1:pg.meta.N]
         @test device.core.volumes[1:device.meta.N] ≈ pg.core.volumes[1:pg.meta.N] atol = 64eps(Float64) * h^2 rtol = 0
 
+        # A static wall's ghost band can change while the interior set stays put.
+        wall_box = Cuboid((0.0, 0.0), (1.0, 1.0))
+        near_wall = Moving(Tagged(Ball((0.22, 0.52), 0.13), 5), translating((0.0, 0.0)))
+        pg = ParticleGrid(GeometricDomain(wall_box - near_wall), (h, h), ExponentialWeightFunction(1.0, 2.5h), 1)
+        ghost = findfirst(p -> pg.core.is_boundary[p] && pg.core.positions[p] ≈ Space{2, Float64}(-h, 0.5), 1:pg.meta.N)
+        @test ghost !== nothing
+        pg.core.positions[ghost] -= Space{2, Float64}(10h, 0.0)
+        _sweep_place!(pg, h / 16)
+        device = _SweepCore.device_grid(_SweepVector, pg)
+        initial_ghosts = pg.meta.N_ghost
+        expected = sweep_boundaries!(pg, h / 16, 1)
+        actual = sweep_boundaries!(device, h / 16, 1)
+        @test pg.meta.N_ghost > initial_ghosts
+        @test actual.inserted == expected.inserted == actual.removed == expected.removed == 0
+        @test device.meta.N_ghost == pg.meta.N_ghost
+        @test device.core.positions[1:device.meta.N] == pg.core.positions[1:pg.meta.N]
+        @test device.core.tags[1:device.meta.N] == pg.core.tags[1:pg.meta.N]
+
         # A changed lattice point's support reaches the other end of the periodic cell.
         T = Float32
         piece = Moving(Tagged(Cuboid((T(0.031),), (T(0.30),)), 3), translating((one(T),)))

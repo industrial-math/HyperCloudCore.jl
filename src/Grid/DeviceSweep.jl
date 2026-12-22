@@ -28,9 +28,10 @@ function _try_device_sweep!(pg::ParticleGrid{D, M, T}, geom, shape_t, posed, box
     end
     if !isempty(queries)
         flags = storage{Bool}(undef, length(queries))
+        cutoff_sq = (pg.meta.R + maximum(pg.meta.dx))^2
         foreach_particle(_sweep_lattice_event!, backend, length(queries),
                          (flags, adapt(storage, queries), c.positions, c.is_boundary, cells, query_grid,
-                          gap_sq, (pg.meta.R + maximum(pg.meta.dx))^2))
+                          (sqrt(gap_sq), gap_sq), (sqrt(cutoff_sq), cutoff_sq)))
         any(flags) && return false
     end
 
@@ -86,19 +87,20 @@ _sweep_bin_coords(x::Space{D}, bins) where {D} =
     return nothing
 end
 
-@inline function _sweep_lattice_event!(i, flags, queries, X, isb, cells, grid, gap_sq, cutoff_sq)
+@inline function _sweep_lattice_event!(i, flags, queries, X, isb, cells, grid, gap, cutoff)
     @inbounds begin
         x, ghost = queries[i]
-        empty = !_sweep_has_near(x, gap_sq, Val(false), X, isb, cells, grid)
-        flags[i] = empty && (!ghost || _sweep_has_near(x, cutoff_sq, Val(true), X, isb, cells, grid))
+        empty = !_sweep_has_near(x, gap, Val(false), X, isb, cells, grid)
+        flags[i] = empty && (!ghost || _sweep_has_near(x, cutoff, Val(true), X, isb, cells, grid))
     end
     return nothing
 end
 
-@inline function _sweep_has_near(x, r_sq, ::Val{interior}, X, isb, cells, grid) where {interior}
+@inline function _sweep_has_near(x, radius, ::Val{interior}, X, isb, cells, grid) where {interior}
     starts, indices = cells
     mins, size, dims, periodic, L, Li = grid
-    @inbounds for I in _point_bin_region(x, sqrt(r_sq), mins, size, dims, periodic)
+    r, r_sq = radius
+    @inbounds for I in _point_bin_region(x, r, mins, size, dims, periodic)
         b = _point_bin_index(I, dims, periodic)
         for s in starts[b]:(starts[b + 1] - 1)
             p = indices[s]
@@ -135,7 +137,7 @@ function _sweep_device_volumes!(pg::ParticleGrid{D, M, T}, backend, storage, cha
     wf = pg.neighbor.weight_func
     c = pg.core
     foreach_particle(_sweep_point_scale!, backend, length(changed),
-                     (scale, lattice, c.positions, c.is_boundary, cells, grid, R_sq, wf))
+                     (scale, lattice, c.positions, c.is_boundary, cells, grid, r, R_sq, wf))
 
     δV = pg.shared.float_buffer
     flags = storage{Bool}(undef, length(active))
@@ -146,13 +148,13 @@ function _sweep_device_volumes!(pg::ParticleGrid{D, M, T}, backend, storage, cha
     return true
 end
 
-@inline function _sweep_point_scale!(q, scale, lattice, X, isb, cells, grid, R_sq, wf)
+@inline function _sweep_point_scale!(q, scale, lattice, X, isb, cells, grid, r, R_sq, wf)
     starts, indices = cells
     mins, size, dims, periodic, L, Li = grid
     S = zero(R_sq)
     @inbounds begin
         x, _ = lattice[q]
-        for I in _point_bin_region(x, sqrt(R_sq), mins, size, dims, periodic)
+        for I in _point_bin_region(x, r, mins, size, dims, periodic)
             b = _point_bin_index(I, dims, periodic)
             for s in starts[b]:(starts[b + 1] - 1)
                 p = indices[s]

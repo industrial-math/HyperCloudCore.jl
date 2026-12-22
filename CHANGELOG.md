@@ -15,6 +15,9 @@ changelog.
 - Moving-boundary sweeps on device grids use compact swept-box queries and update volumes on the device when
   no topology change or volume redistribution is needed. The queries use cell lists and keep arbitrary shape
   evaluation on the host. Eventful sweeps still use the host remap, with lazy copies of the block states.
+  For a translating disc (32² box, displacement `dx/16`, eight scalar blocks, KA CPU with counted transfers),
+  median event-free sweep payload dropped from 1.67 MB to 11.7 KB. Median payload with remaps rose from
+  1.973 MB to 1.978 MB. The cloud and states matched the original bit for bit over the measured run.
 
 ## 0.12.3 (2026-12-21)
 
