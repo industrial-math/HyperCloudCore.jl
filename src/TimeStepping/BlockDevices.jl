@@ -605,8 +605,9 @@ end
 function _advance_bodies_from_load!(devs::BlockDevices, parts, eq, time, dt, moments!::F) where {F}
     p1 = first(parts)
     first_geom = p1.pg.geometry
+    stressed = stress_moments_type(eq) !== nothing
     loads = map(first_geom.pieces) do pc
-        (pc.motion isa RigidBody && stress_moments_type(eq) !== nothing) || return nothing
+        (pc.motion isa RigidBody && stressed) || return nothing
         quad = _body_quadrature(p1.pg, pc, time)
         tags = findall(==(quad.piece), first_geom.piece_of_tag) .- 1
         scratch = _on_part(p -> _body_scratch!(eq, p.pg), p1)
@@ -618,7 +619,7 @@ function _advance_bodies_from_load!(devs::BlockDevices, parts, eq, time, dt, mom
         geom = pt.pg.geometry
         geom in advanced && continue
         push!(advanced, geom)
-        load = stress_moments_type(eq) === nothing ? nothing : pc -> loads[findfirst(p -> p === pc, geom.pieces)]
+        load = stressed ? (pc -> loads[findfirst(p -> p === pc, geom.pieces)]) : nothing
         _advance_bodies!(pt.pg, time, dt, load)
     end
     return nothing

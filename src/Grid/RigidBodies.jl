@@ -979,6 +979,7 @@ apply the boundary conditions at `t` to a copy of their state, at the scheme's o
 the ghosts of the state itself hold the conditions of the previous step's end, or the interpolated states of a sweep.)
 """
 function advance_bodies!(eq, pg::ParticleGrid{D, M, T}, t, dt, launch!) where {D, M, T}
+    has_free_bodies(pg.geometry) || return nothing
     loaded = stress_moments_type(eq) !== nothing
     moments = pos = isb = nothing
     function load(pc)
