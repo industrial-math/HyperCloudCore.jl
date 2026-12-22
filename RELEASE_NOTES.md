@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+## 0.12.4 (2026-12-22)
+
 - Conservative plain-weight setup uses host threads for large conjugate-gradient solves and skips
   numeric Cholesky work if the fill budget would be exceeded. On the same build and inputs, serial and
   threaded sweeps produce identical bytes across dimensions, partition counts, and backends. Comparisons
