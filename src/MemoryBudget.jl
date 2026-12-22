@@ -56,7 +56,16 @@ function _prepare_load_budget!(eq, pg)
     return nothing
 end
 
-function _prepare_patch_load_budget!(eq, pg, patches)
+"""
+    prepare_patch_loads!(eq, pg::ParticleGrid, patches)
+
+Register the scratch for a [`PatchLoad`](@ref) or collection of patches on the storage of `pg`.
+Call before [`memory_estimate`](@ref) and [`reserve!`](@ref) to include the donor buffers and space
+for the largest patch's facets. A fixed reservation can only evaluate patches that fit the
+registered scratch for the equation's stress moment type.
+"""
+prepare_patch_loads!(eq, pg::ParticleGrid, patch::PatchLoad) = prepare_patch_loads!(eq, pg, (patch,))
+function prepare_patch_loads!(eq, pg::ParticleGrid, patches)
     isempty(patches) && return nothing
     scratch = _patch_scratch(eq, pg)
     ensure_capacity!(scratch.facets, maximum(p -> length(p.points), patches))
@@ -241,6 +250,7 @@ per-block scratch. `allocated` includes growth headroom when estimating unreserv
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
+Include optional static patch scratch with [`prepare_patch_loads!`](@ref) before estimating or reserving.
 The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
 `BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps, or one sum per ghost
 on the [wall sum path](@ref wall_partial_type)) and

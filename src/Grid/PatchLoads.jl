@@ -1,4 +1,4 @@
-export PatchLoad, patch_load
+export PatchLoad, patch_load, prepare_patch_loads!
 
 """
     PatchLoad(tag, facets; center, fit_degree = 1, reference_pressure = 0)
@@ -71,7 +71,7 @@ function _patch_quadrature(pg::ParticleGrid{D, M, T}, patch::PatchLoad{D}) where
         throw(ArgumentError("patch_load: tag $tag belongs to a moving piece"))
     return (; points = convert(Vector{Space{D, T}}, patch.points), normals = convert(Vector{Space{D, T}}, patch.normals),
             weights = convert(Vector{T}, patch.weights), center = Space{D, T}(patch.center), patch.degree,
-            reference_pressure = T(patch.reference_pressure), motion = nothing)
+            reference_pressure = T(patch.reference_pressure), motion = nothing, tag)
 end
 _patch_quadrature(pg::ParticleGrid, patch::PatchLoad) = throw(ArgumentError("patch_load: patch and grid dimensions differ"))
 
@@ -87,7 +87,11 @@ end
 const _LoadRow{D, T} = Tuple{Int, Space{D, T}, Space{D, T}, Bool}
 function _load_scratch(pg::ParticleGrid{D, M, T}, ::Type{S}) where {D, M, T, S}
     raw = parent(pg.core.positions)
-    buffer(P) = Growable(similar(raw, P, 0))
+    function buffer(P)
+        g = Growable(similar(raw, P, 0))
+        g.exact = _exact_run(pg)
+        return g
+    end
     return _LoadScratch(buffer(_LoadRow{D, T}), buffer(S), buffer(Tuple{Space{D, T}, Space{D, T}}),
                         buffer(Int), similar(raw, Int, 1))
 end
@@ -99,10 +103,12 @@ end
 
 function _grid_load_scratch!(pg, ::Type{S}) where {S}
     scratch = pg.shared.load[]
-    if !(scratch isa _LoadScratch && eltype(scratch.moments) === S)
-        scratch = _load_scratch(pg, S)
-        pg.shared.load[] = scratch
+    if scratch isa _LoadScratch && eltype(scratch.moments) === S
+        return scratch
     end
+    pg.rhos.fixed && throw(CapacityError(S, 0, pg.meta.N))
+    scratch = _load_scratch(pg, S)
+    pg.shared.load[] = scratch
     return scratch
 end
 
@@ -247,13 +253,18 @@ end
 
 """
     patch_load(eq, pg, patch::PatchLoad)
-    patch_load(eq, pg, patch::PatchLoad, bs::BlockState)
+    patch_load(eq, pg, patch::PatchLoad, bs::BlockState; timestepper = nothing)
     patch_load(devs::BlockDevices, patch::PatchLoad)
 
 Integrate the force and torque on a static patch from the current state, including its
 stored ghosts. Apply the boundary conditions first if the state needs its ghosts refreshed.
-The same host fit as [`body_load`](@ref) uses nearby ghosts of the patch tag and the interior
-donors. For device states only compact donor records and their stress moments are copied back.
+The equation must supply stress moments. The same host fit as [`body_load`](@ref) uses nearby
+ghosts of the patch tag and interior donors. Every facet must have at least one positively
+weighted ghost of that tag, or the diagnostic throws an `ArgumentError` identifying the facet.
+Call [`prepare_patch_loads!`](@ref) before reserving a grid. For the block state, pass its
+`timestepper` to reuse its kernel equation and tables, as required on a reserved grid.
+The split form checks that the live states match the ordered cloud before using shared donor
+indices. For device states the fit copies back compact donor records and their stress moments.
 Returns `(; force, torque, ghost_donors, interior_donors, host_bytes)`. The donor counts describe
 the gathered stencils before blending. `host_bytes` gives the payload copied to the host by
 this diagnostic, including the donor count reads, on both host and device backends.

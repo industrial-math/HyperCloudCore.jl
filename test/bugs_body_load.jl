@@ -275,7 +275,7 @@ end
             end
             patch = PatchLoad(7, zip(quads.points, quads.normals, quads.weights); center = ctr)
             if T === Float64 && !periodic
-                H._prepare_patch_load_budget!(eq, pg0, (patch,))
+                prepare_patch_loads!(eq, pg0, patch)
                 scratch = pg0.shared.load[]
                 budget = memory_estimate(pg0)
                 reserve!(pg0; limit = 2 * budget.bytes, tolerance = 0.0)
@@ -294,4 +294,43 @@ end
     finally
         set_backend!(old)
     end
+end
+
+
+# Distinguish no tag support from failure to find interior donors too. A supported facet must not
+# mask any unsupported facet of the same patch.
+@testset "Static patch coverage and reservations" begin
+    bc = Dict{Int, AbstractBoundaryCondition}(t => MirrorBC(ReflectOp()) for t in (1, 2))
+    eq = DiscreteTransport(Val(2), [(-1.0,), (1.0,)])
+    function grid()
+        pg = block_pg_1d(40, 2; bc)
+        fill!(pg.rhos, State{2, Float64}(1, 1))
+        return pg
+    end
+    good = ((-1.0,), (-1.0,), 1.0)
+    wrong = ((1.0,), (1.0,), 1.0)
+    outside = ((3.0,), (1.0,), 1.0)
+    patch = PatchLoad(1, [good])
+    pg = grid()
+    @test patch_load(eq, pg, patch).force ≈ SVector(-2.0)
+    @test_throws ["tag 1", "facet 1"] patch_load(eq, pg, PatchLoad(1, [wrong]))
+    @test_throws ["tag 1", "facet 1"] patch_load(eq, pg, PatchLoad(1, [outside]))
+    @test_throws ["tag 1", "facet 2"] patch_load(eq, pg, PatchLoad(1, [good, wrong]))
+
+    fixed = grid()
+    limit = memory_estimate(fixed).bytes + 100
+    reserve!(fixed; limit, tolerance = 0)
+    @test_throws CapacityError patch_load(eq, fixed, patch)
+    @test fixed.shared.load[] === nothing
+
+    exact = grid()
+    HyperCloudCore._exact_sizes!(exact)
+    prepare_patch_loads!(eq, exact, (patch,))
+    scratch = exact.shared.load[]
+    @test scratch.rows.exact && scratch.moments.exact && length(scratch.facets) == 1
+    reserve!(exact; limit = memory_estimate(exact).bytes, tolerance = 0)
+    @test patch_load(eq, exact, patch).force ≈ SVector(-2.0)
+    @test_throws CapacityError patch_load(eq, exact, PatchLoad(1, [good, good]))
+    @test_throws CapacityError HyperCloudCore._grid_load_scratch!(exact, SVector{2, Float64})
+    @test exact.shared.load[] === scratch
 end

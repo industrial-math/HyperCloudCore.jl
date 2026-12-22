@@ -358,3 +358,23 @@ end
         end
     end
 end
+
+@testset "Split patch diagnostics validate the live cloud and state" begin
+    eq = DiscreteTransport(Val(2), _MV_SYM)
+    bc = Dict{Int, AbstractBoundaryCondition}(t => MirrorBC(ReflectOp()) for t in (1, 2))
+    grid() = block_pg_1d(40, 2; bc)
+    patch = PatchLoad(1, [((-1.0,), (-1.0,), 1.0)])
+    single = _mv_single(eq, grid, _mv_stepper, _mv_ic)
+    devs = _mv_split(eq, grid, _mv_stepper, _mv_ic, [1:1, 2:4])
+    expected = patch_load(eq, single.pg, patch, single.bs)
+    @test patch_load(eq, single.pg, patch, single.bs; timestepper = single.ts) == expected
+    @test patch_load(devs, patch).force ≈ expected.force
+    pt = devs.parts[2]
+    pt.bs.N[] -= 1
+    @test_throws ["part 2", "particles"] patch_load(devs, patch)
+    pt.bs.N[] += 1
+    # Change entry order without changing counts or the set of positions.
+    x = pt.pg.core.positions
+    x[1], x[2] = x[2], x[1]
+    @test_throws ["clouds differ", "positions of parts 1 and 2"] patch_load(devs, patch)
+end

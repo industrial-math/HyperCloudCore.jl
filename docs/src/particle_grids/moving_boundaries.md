@@ -105,8 +105,14 @@ solid obstacle subtracted from the fluid. Supply the facets explicitly when the 
 
 Call [`patch_load`](@ref) with the grid and the equation, with an additional block state for the
 block pipeline, or with a split `BlockDevices` state. Use the center keyword to set the origin for
-torque. The diagnostic uses the stored ghost states and reports the donor counts and the bytes
-copied back for the host fit.
+torque. The diagnostic requires the equation's stress moment hooks and uses the stored ghost
+states, including the initial-condition ghosts at time zero. It reports the donor counts and the
+bytes copied back for the host fit. Every facet needs positively weighted ghosts of the
+specified tag. If support is missing, the error names the tag and facet.
+
+For a fixed memory reservation, call [`prepare_patch_loads!`](@ref) on the grid, equation and
+patches before [`memory_estimate`](@ref) or [`reserve!`](@ref). For a block state, pass
+`timestepper = ts` to `patch_load` to reuse its kernel tables.
 
 ## Reference
 
@@ -114,4 +120,8 @@ copied back for the host fit.
 Modules = [HyperCloudCore]
 Pages   = ["MovingBoundaries.jl", "RigidBodies.jl", "PatchLoads.jl"]
 Private = false
+```
+
+```@docs
+prepare_patch_loads!
 ```

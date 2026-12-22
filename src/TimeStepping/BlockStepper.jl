@@ -1137,7 +1137,7 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
     has_moving_pieces(pg.geometry) &&
         _with_block_vectors(v -> _sync_boundaries!(pg, T(time), max_order; states = v), bs, pg)
     # the step of the one part that holds the whole state, without exchanges (with free bodies: their step from the load
-    # at its start, the moments of every particle over its blocks)
+    # at its start, the donor moments over all blocks)
     parts = (_OnePart(pg, ts, bs, _storage_plan(ts, pg)),)
     if has_free_bodies(pg.geometry)
         _step_parts!(_NoExchange(), parts, eq, time, dt,
@@ -1793,13 +1793,22 @@ end
     return nothing
 end
 
-function patch_load(eq, pg::ParticleGrid, patch::PatchLoad, bs::BlockState)
-    bs.N[] == pg.meta.N || throw(ArgumentError("patch_load: block state and grid particle counts differ"))
-    first(bs.blocks) == 1 && bs.nb == num_blocks(eq) ||
+function patch_load(eq, pg::ParticleGrid, patch::PatchLoad, bs::BlockState; timestepper::Union{Nothing, BlockTimeStepper} = nothing)
+    bs.N[] == pg.meta.N && length(bs.data) >= bs.nb * pg.meta.N ||
+        throw(ArgumentError("patch_load: block state and grid particle counts differ"))
+    bs.blocks == 1:num_blocks(eq) && bs.nb == num_blocks(eq) ||
         throw(ArgumentError("patch_load: supply all blocks, or call patch_load with BlockDevices"))
     load = _patch_quadrature(pg, patch)
-    keq = kernel_tables(typeof(parent(bs.data)).name.wrapper, eq)
-    return _compact_load(eq, pg, load, patch.tag, _patch_scratch(eq, pg)) do out, ids, n
+    scratch = _patch_scratch(eq, pg)
+    keq = if timestepper === nothing
+        pg.rhos.fixed && throw(ArgumentError("patch_load: pass the block timestepper to reuse its kernel tables on a reserved grid"))
+        kernel_tables(typeof(parent(bs.data)).name.wrapper, eq)
+    else
+        (timestepper.pde === eq || timestepper.pde == eq) && timestepper.blocks == bs.blocks ||
+            throw(ArgumentError("patch_load: use the timestepper for the equation and block state"))
+        timestepper.kernel_pde
+    end
+    return _compact_load(eq, pg, load, patch.tag, scratch) do out, ids, n
         foreach_particle(_load_block_stress!, _launch_backend(pg), n, (out, ids, bs.data, keq, bs.N[], bs.nb, 0))
     end
 end

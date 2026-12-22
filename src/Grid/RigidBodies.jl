@@ -712,9 +712,12 @@ function _integrate_load(eq, pg::ParticleGrid{D, M, T}, load, pos, normals, mome
     L, invL = pg.domain.L_wrap, pg.domain.invL_wrap
     gbins = _bin_points(pos, .!ghosts, N, lo, hi, r, L, invL)
     bins = _bin_points(pos, is_boundary, N, lo, hi, r, L, invL)
+    tag = get(load, :tag, nothing)
     for s in eachindex(load.points)
         x, n = load.points[s], load.normals[s]
         gf = _fit_at(gbins, pos, moments, x, r, load.degree, @inline(i -> _align_weight(sum(normals[i] .* n))))
+        gf === nothing && tag !== nothing &&
+            throw(ArgumentError("patch_load: tag $tag has no ghost support for facet $s at $(Tuple(x))"))
         β = gf === nothing ? zero(T) : min(one(T), last(gf) / _fit_weight(r * r / 4, r * r, T))
         if β < one(T)
             fi = _fit_at(bins, pos, moments, x, r, load.degree)

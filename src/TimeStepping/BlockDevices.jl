@@ -549,12 +549,13 @@ function _cloud_checksum(pg::ParticleGrid)
                                                            c.normals, c.wall_distances, c.wall_curvatures))
     return sum(view(parent(buf), 1:N))
 end
-function _check_same_cloud(devs::BlockDevices, what::String, t)
+function _check_same_cloud(devs::BlockDevices, what::String, t = nothing)
     length(devs.parts) == 1 && return nothing
     clouds = map(pt -> _on_part(p -> (p.pg.meta.N, p.pg.meta.N_ghost, _cloud_checksum(p.pg)), pt), devs.parts)
     k = findfirst(!=(first(clouds)), clouds)
     k === nothing && return nothing
-    throw(ErrorException("BlockDevices: the parts' clouds differ after the $what at t = $t: " *
+    when = t === nothing ? "during $what" : "after the $what at t = $t"
+    throw(ErrorException("BlockDevices: the parts' clouds differ $when: " *
                          "$(_cloud_difference(devs.parts[1], devs.parts[k], k)). Every part sweeps its own copy of the cloud and must " *
                          "take the same decisions, so the run cannot go on. A grid was changed on one part only, the parts' " *
                          "pieces move differently, or a device's neighbour search or ghost placement is not reproducible."))
@@ -627,6 +628,18 @@ end
 
 function patch_load(devs::BlockDevices, patch::PatchLoad)
     p1 = first(devs.parts)
+    N = p1.pg.meta.N
+    next_block = 1
+    for (k, pt) in enumerate(devs.parts)
+        pt.pg.meta.N == pt.bs.N[] == N && length(pt.bs.data) >= N * pt.bs.nb ||
+            throw(ArgumentError("patch_load: part $k's grid and block state must hold $N particles"))
+        pt.ts.blocks == pt.bs.blocks && pt.bs.nb == length(pt.bs.blocks) &&
+            first(pt.bs.blocks) == next_block && pt.bs.nb > 0 ||
+            throw(ArgumentError("patch_load: part $k's stepper and state must hold the same consecutive blocks starting at $next_block"))
+        next_block += pt.bs.nb
+    end
+    next_block == num_blocks(devs.pde) + 1 || throw(ArgumentError("patch_load: the parts must hold all blocks"))
+    _check_same_cloud(devs, "the patch load")
     load = _patch_quadrature(p1.pg, patch)
     scratch = _on_part(p -> _patch_scratch(devs.pde, p.pg), p1)
     return _split_compact_load(_part_state_stress!, devs, devs.parts, devs.pde, load, patch.tag, scratch)
