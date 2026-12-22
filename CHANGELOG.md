@@ -17,6 +17,8 @@ changelog.
 ### Fixed
 
 - The block mass-table check uses the local emission sample when the first conservative wall tag needs a local face.
+- Split conservative wall exchanges reject mismatched closing tags, prescribed face settings, and ordered layer or
+  band particle indices before packing face data.
 
 ## 0.12.3 (2026-12-21)
 

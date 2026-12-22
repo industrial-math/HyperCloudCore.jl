@@ -7,7 +7,8 @@ break.
 
 ## Unreleased
 
-- Pairwise conservative wall faces with prescribed static faces work across `BlockDevices` parts.
+- Pairwise conservative wall faces with prescribed static faces work across `BlockDevices` parts. Each part must use
+  the same closing tags, face settings and ordered layer and band indices.
 
 ## 0.12.3 (2026-12-21)
 

@@ -123,6 +123,7 @@ device, the mirrored ghost rows of the kinetic walls:
 - for pairwise conservative wall faces with prescribed, static faces, the parts sum incident half fluxes across
   blocks before closing the wall pairs. Then they sum the band residuals in part order and share one set of
   emission factors. Build a separate [`WallFaces`](@ref) on each part with `first_block = first(blocks)`.
+  The parts must have identical closing tags, prescribed face parameters, and ordered layer and band index lists.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task
@@ -167,6 +168,21 @@ function _check_split_wall_faces(walls::WallFaces)
         throw(ArgumentError("BlockDevices: conservative wall faces across parts require prescribed static faces (moving or gas-temperature faces are unsupported)"))
     _has_shared_wall_tags(walls) &&
         throw(ArgumentError("BlockDevices: conservative wall faces across parts require pairwise closure (omit `shared_wall_tags`)"))
+    return nothing
+end
+function _check_split_face_parameters(parts)
+    descriptors(pt) = _on_part(pt) do p
+        w = _part_wall_faces(p)
+        return Array(w.closing), Array(w.faces)
+    end
+    closing, faces = descriptors(first(parts))
+    for k in 2:length(parts)
+        tags, prescribed = descriptors(parts[k])
+        tags == closing ||
+            throw(ArgumentError("BlockDevices: part $k needs the same conservative closing tags as part 1"))
+        all(i -> !closing[i] || isequal(prescribed[i], faces[i]), eachindex(closing)) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same prescribed wall face parameters as part 1"))
+    end
     return nothing
 end
 function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart}
@@ -224,6 +240,7 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         throw(ArgumentError("BlockDevices: a Lagrangian mover in the block pipeline needs the equation's `block_moments` (and `finalize_fluid_velocity`)"))
     # Setup can enqueue initial state and grid uploads on the caller's streams.
     _sync_part_streams(parts)
+    w1 isa WallFaces && length(parts) > 1 && _check_split_face_parameters(parts)
     devs = BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
     if length(parts) > 1
         for bc in values(p1.pg.geometry.bc_map)
@@ -365,7 +382,35 @@ _exchange_or!(devs::BlockDevices, get::F, N::Int) where {F} = _exchange!(|, devs
 @inline _wall_pack_body!(j, compact, values, list) = (@inbounds compact[j] = values[list[j]]; nothing)
 @inline _wall_unpack_body!(j, values, compact, list) = (@inbounds values[list[j]] = compact[j]; nothing)
 _face_list(pt, name) = getproperty(_wall_split_lists!(_part_wall_faces(pt), pt.pg), name)
+# The geometry pass replaces the cached lists on a rebuild. Compare their active prefixes on the
+# host once per set of lists, before any compact pack or upload uses their positions interchangeably.
+function _check_split_face_lists!(devs, parts)
+    checked = get(devs.host, :face_lists, nothing)
+    if checked !== nothing
+        matching = all(eachindex(parts)) do k
+            lists = _part_wall_faces(parts[k]).host.split
+            lists !== nothing && checked[k].value === lists
+        end
+        matching && return nothing
+    end
+
+    read_lists(pt) = _on_part(pt) do p
+        lists = _wall_split_lists!(_part_wall_faces(p), p.pg)
+        map(((g, n),) -> Array(view(parent(g), 1:n)), (lists.layer, lists.near))
+    end
+    layer, near = read_lists(first(parts))
+    for k in 2:length(parts)
+        other_layer, other_near = read_lists(parts[k])
+        layer == other_layer ||
+            throw(ArgumentError("BlockDevices: part $k needs the same ordered conservative wall layer indices as part 1"))
+        near == other_near ||
+            throw(ArgumentError("BlockDevices: part $k needs the same ordered conservative wall band indices as part 1"))
+    end
+    devs.host[:face_lists] = [WeakRef(_part_wall_faces(pt).host.split) for pt in parts]
+    return nothing
+end
 function _reduce_face_list!(devs::BlockDevices, parts, field, name, ::Type{S}) where {S}
+    _check_split_face_lists!(devs, parts)
     n = last(_face_list(first(parts), name))
     n == 0 && return S[]
     _foreach_part(parts) do pt
