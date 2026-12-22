@@ -397,6 +397,60 @@ end
         @test estimate.fixed - constant.fixed == length(w.static_field.tags) + length(v) * sizeof(first(v))
     end
 
+    @testset "Split conservative parts each cache the full field emission" begin
+        function field_part(blocks; bc = bcs())
+            pg = grid(2; bc)
+            w = wall_faces(inner, eq_b, pg; first_block = first(blocks))
+            sc = MUSCL(Float64, 2, 2, 2, NoLimiter(), w)
+            ts = BlockTimeStepper(eq_b, sc, MOOD(), (), RK3_SSP_Tableau(Float64); blocks)
+            bs = BlockState(eq_b, pg; blocks)
+            set_block_states!((x, b) -> State{2, Float64}(init(x, 2b - 1), init(x, 2b)), bs, pg)
+            return BlockPart(pg, ts, bs)
+        end
+        previous = get_backend()
+        try
+            for backend in (PolyesterBackend(), KABackend(_WV.KA.CPU()))
+                set_backend!(backend)
+                whole = field_part(1:4)
+                expected = BlockDevices(eq_b, [whole])
+                parts = [field_part(1:1), field_part(2:4)]
+                changed = bcs(RigidWallRotation((0., 0.), 0.1))
+                @test_throws "same conservative wall velocity fields" BlockDevices(eq_b, [first(parts), field_part(2:4; bc = changed)])
+                split = BlockDevices(eq_b, parts)
+                full_cache = _WV._part_wall_faces(whole).static_field
+                caches = map(pt -> _WV._part_wall_faces(pt).static_field, parts)
+                ghosts = findall(j -> whole.pg.core.is_boundary[j] && whole.pg.core.tags[j] == 4, 1:whole.pg.meta.N)
+                @test !isempty(ghosts)
+                @test caches[1].params !== caches[2].params && caches[1].halves !== caches[2].halves
+                for (pt, cache) in zip(parts, caches)
+                    @test all(j -> cache.params[j] ≈ recipe(pt.pg, j), ghosts)
+                    @test parent(cache.halves)[ghosts] == parent(full_cache.halves)[ghosts]
+                    estimate(p) = memory_estimate(p.pg, p.ts, p.bs, p.ts.stages.divergence_interpolator)
+                    budget = estimate(pt)
+                    constant = estimate(field_part(pt.bs.blocks; bc = bcs(nothing)))
+                    table = _WV._part_wall_faces(pt).host.field_setup.table
+                    table_bytes = table === nothing ? 0 : length(table) * sizeof(eltype(table))
+                    @test budget.per_particle - constant.per_particle == sizeof(eltype(cache.params)) + sizeof(eltype(cache.halves))
+                    @test budget.fixed - constant.fixed == length(cache.tags) + table_bytes
+                end
+                dt = 0.001
+                for t in (0., dt, 2dt)
+                    expected(t, dt)
+                    split(t, dt)
+                end
+                before = host_state(split)
+                @test before ≈ host_state(expected) rtol = 5e-14
+                for pt in parts
+                    pt.pg.geometry.bc_map[4] = changed[4]
+                end
+                @test_throws ["tag 4", "Rebuild"] split(3dt, 0.)
+                @test isequal(host_state(split), before)
+            end
+        finally
+            set_backend!(previous)
+        end
+    end
+
     @testset "Tagged ghost feet drive the slot closure and hand-back" begin
         pg = grid(8)
         w = wall_faces(inner, eq_f, pg)

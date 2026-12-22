@@ -91,6 +91,27 @@ cached fits (see the option's documentation). MOOD order drops can change the de
 pairs and where the plain interior meets the outer ring. Local return can perturb a matching state
 on jittered clouds. At a corner each diagonal slot uses the single face tag stored on its ghost.
 
+## Known limitation: sliding walls
+
+HyperCloud's `conservative = true` uses the per-pair closure by default. This closure can
+underpredict shear and torque at tangentially sliding diffuse walls, including lids with a constant
+wall velocity. It uses coordinate-wise half fluxes along oblique MLS slots and scales the emission
+to cancel the full slot mass flux. This cancels a tangential mass contribution as well and changes
+the tangential momentum exchange.
+
+In free-molecular CPU runs with 24 × 24 velocity nodes over ±5, a flat periodic channel with lid
+speed 0.04 gave shear errors of −16.7 % with the pair closure, +0.11 % with mirror-only walls and
++0.20 % with the shared planar closure, relative to the discrete reference. Both conservative
+closures preserved MLS mass to roundoff. The mirror-only run had an MLS mass change of
+`+1.43e-6`. Rotating a wall by 45° roughly doubled the pair closure's shear with quiescent
+incidence. In an annulus with radii 1 and 1.5 and inner-wall speed 0.04, the pair closure preserved
+MLS mass to roundoff but gave torque about 18 % low and an imbalance between the inner and outer
+walls. The mirror-only torque error was −0.15 %.
+
+Use mirror-only diffuse walls for shear or torque. For supported flat box faces, use the
+[shared planar closure](@ref "Experimental shared wall density") (`:Flux_shared_wall_tags` in
+HyperCloud) when you also need conservative closure.
+
 ## Known limit: moving diffusive walls on jittered clouds
 
 Both options below are off by default, and the defaults are unchanged. A conservative diffuse wall that moves
@@ -148,7 +169,7 @@ With wall faces the vessel of the orifice keeps its content to about $10^{-4}$ (
 
 ## Scope
 
-A static interior cloud (a grid mover is refused); the walls may be at rest or move, as prescribed pieces or free bodies. MUSCL schemes, the standard and the block pipeline on one device (not yet on a state split over devices). The physics package decides which conditions close their pairs and what a wall emits.
+Wall faces use MUSCL schemes and a static interior cloud. On one device, the standard and block pipelines support static walls, prescribed moving pieces and free bodies. Across devices, the block pipeline supports static, prescribed faces with pairwise closure. Each part must use the same closing tags, face parameters, velocity fields and ordered layer and band index lists. Each part caches the full emission half flux at each field ghost foot and applies the emission to its own block range. The physics package decides which conditions close their pairs and what a wall emits.
 
 Two assumptions of the closure, met by the kinetic models it was written for:
 
@@ -196,9 +217,9 @@ cache stores its parameters and half fluxes by ghost. Each slot reads the entry 
 pair closure and the residual return. The field is incompatible with gas-dependent conservative faces,
 moving pieces, and `shared_wall_tags`. Rebuild the flux and stepper when changing a closing tag's
 velocity field or using a different equation with a field. Pass the original host equation to the
-stepper and keep its data and derived kernel tables fixed for the lifetime of the cache. Both the
-standard and whole-block steppers check the equation and live boundary conditions before synchronizing
-moving pieces. Geometry preparation also checks that every field is on a static tag. The live checks
+stepper and keep its data and derived kernel tables fixed for the lifetime of the cache. The
+standard, whole-block and split-block steppers check the equation and live boundary conditions before
+synchronizing moving pieces. Geometry preparation also checks that every field is on a static tag. The live checks
 detect replacements made through bulk edits of the boundary map.
 For bits operators, `wall_velocity_field`, `wall_face`, `wall_face_local` and `closes_wall_pairs`
 must depend only on the operator's stored values and the fixed equation where applicable. To change

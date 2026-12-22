@@ -811,14 +811,11 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         off_parts = [mkp(1:2, off), mkp(3:4, off)]
         @test all(pt -> isnothing(mood_diagnostics(pt.ts)), off_parts)
         @test BlockDevices(eq2, off_parts) isa BlockDevices
-        @test_throws "wall faces (`wall_faces`, conservative walls) are not available" validate(off; wall_faces = true, moving_pieces = false, free_bodies = false)
         @test_throws "the MOOD diagnostics are not available" validate(on; wall_faces = false, moving_pieces = false, free_bodies = false)
         @test_throws "the MOOD diagnostics are not available" BlockDevices(eq2, [mkp(1:2, on), mkp(3:4, on)])
 
-        # moving pieces and free bodies run on a split state (the keywords of 0.11.1 are still taken); conservative faces on
-        # their walls do not
+        # Moving pieces and free bodies run on a split state (the keywords of 0.11.1 are still taken).
         @test isnothing(validate(off; wall_faces = false)) && isnothing(validate(off; wall_faces = false, moving_pieces = true, free_bodies = true))
-        @test_throws "wall faces (`wall_faces`, conservative walls) are not available" validate(off; wall_faces = true, moving_pieces = true, free_bodies = true)
 
         # reserved stage buffers (sized for one block) are refused when the block stepper is built
         inner_r = GeneralRKTimeStepper(BlockOf(eq2, 1), interp(2), MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))

@@ -202,8 +202,12 @@ work-items per group (private memory or registers grow with the state size: on P
 kernel's limit, and keeps that choice; the limit is checked before anything runs, so the first launch has
 no side effects.
 
-A split `BlockDevices` state runs moving boundary pieces and free bodies on every part in lockstep. It refuses
-conservative wall faces and active MOOD diagnostics. When MOOD is off, the diagnostics flag creates no recorder and is accepted. Adaptivity and reordering
+A split `BlockDevices` state runs moving boundary pieces and free bodies on every part in lockstep. It supports
+pairwise conservative wall faces with prescribed static faces. The `_wall_pack_body!` and `_wall_unpack_body!`
+kernels in `TimeStepping/BlockDevices.jl` transfer compact lists of half fluxes, band residuals and emission factors
+between device arrays and the part-ordered host exchange. The host checks closing tags and face parameters at
+construction and compares ordered index lists after each build. The first part computes one correction per right-hand-side evaluation.
+Active MOOD diagnostics require a single stepper. When MOOD is off, the diagnostics flag creates no recorder and is accepted. Adaptivity and reordering
 are single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. See
 [Block state](@ref "A state split over devices") for the supported reductions, movers and restart behavior.
 
@@ -330,7 +334,7 @@ with the Polyester path to round-off (the OpenCL compiler contracts floating-poi
 
 | part | status | plan |
 |---|---|---|
-| [Conservative plain-pair weights](@ref) | optional sparse solve on the host once per fixed cloud | copy the result into the existing device slot-weight buffer |
+| [Conservative plain-pair weights](@ref) | optional sparse solve on the host once per fixed cloud. Check symbolic Cholesky fill before numerical factorization. On large CG components, launch the normal-operator sweep across disjoint host row partitions | copy the result into the existing device slot-weight buffer |
 | the initial cloud next to moving pieces (`_settle_initial_cloud!`: the sweep's own removal, insertion and static-ghost tests at `t = 0`, without states) | host; only runs when a grid is constructed (the `ParticleGrid` constructor, before the volumes and before `device_grid`) | stays there (once per run; a zero-velocity sweep afterwards changes nothing) |
 | shape queries (`signed_distance`, `boundary_probe`, `boundary_hessian` of every `AbstractShape`, `Cylinder`, `Extruded` and the surface meshes `TriangleSurface` / `PolylineShape` with their bounding-volume trees included): the wall geometry, tags and curvature of the particles | host: grid construction uses the threads backend for independent lattice classification and final tag and wall arrays on large built-in shape trees; RNG draws, stable compaction, snap conflicts and user callbacks are serial. Queries also run on the host when particles are inserted and in the sweeps of moving pieces; device kernels read the per-particle arrays these queries fill (`normals`, `wall_distances`, `wall_curvatures`, `tags`) | stays there (shapes are not bits types; a lattice cache of the distance if a moving body ever needs it per step) |
 | [Geometry preflight](@ref) (`check_geometry`): facet sampling, exposed tags, crossing links and donor fits | host, after initial settling and before `device_grid`, enabled by default for mesh trees | also available as a surface-only query before grid construction |
@@ -344,3 +348,11 @@ with the Polyester path to round-off (the OpenCL compiler contracts floating-poi
 
 Measured step times on CPUs and GPUs, and the history of the block kernels on NVIDIA GPUs, are on the
 [Benchmarks](@ref) page.
+
+### Static fit rows for external diagnostics
+
+HyperCloud's lagged open-flow runs build compact, indexed fit rows from the same weighted support used
+by the host body-load fit. The host computes the row weights once from the static geometry. HyperCloud
+launches the donor moment gather, fit evaluation and tagged Maxwellian write with `foreach_particle`.
+A single part keeps donor moments on its device. A split exchanges partial moments of the indexed
+donors across parts. Snapshots and checkpoints follow the normal block-run data path.
