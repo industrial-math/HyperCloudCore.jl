@@ -1,11 +1,11 @@
 export wall_mass_trace!, unmatched_wall_mirrors
 
 # The observer belongs to the host copy of a run's flux. No diagnostic buffers or extra arguments enter solver kernels.
-mutable struct _WallMassTrace{F}
+mutable struct _WallMassTrace{F, L}
     observe::F
     patch_moments::Bool
     geometry::Any
-    version::Tuple{Int, Int}
+    source_rows::Dict{Int, Tuple{Vector{SVector{L, Float64}}, Vector{SVector{L, Float64}}}}
 end
 
 """
@@ -24,7 +24,8 @@ actual and reference fluxes. On a partial evaluation any emission already in the
 applied factors and the measured increment. `handover`, `receiving`, `clipping` and `return_error` break
 down `band + emission`. The counters include failed closing slots by patch, receiving sums by role and
 species, both clip bounds and live particle orders. `geometry` summarizes the cached face-vector defects,
-reciprocity and tied axes beyond the band. It is refreshed when the geometry or the volumes change.
+reciprocity and tied axes beyond the band. It is refreshed when the wall geometry, volumes or derivative
+weights are rebuilt.
 
 With `patch_moments = true` on a block equation with linear `block_moments`, the sample also includes
 `patches.base` and `patches.emission`: signed moment rates from the closing wall slots and their
@@ -32,16 +33,18 @@ corrective emission, indexed by tag. These exclude the interior pair defects. Fo
 rest, the energy entry of the combined patch rates is heat into the gas and mechanical work is zero.
 
 For a fixed grid with stationary walls and a standard (without explicit sources) or single-device
-block MUSCL stepper. Device arrays are copied to the host on an enabled run. The tracer is intended for diagnosis and adds readback and replay
-time. Attach it to the flux belonging to the configured stepper after any backend conversion.
+block MUSCL stepper. On the block pipeline, the trace tracks the mass added to the RHS by explicit
+sources when MOOD can reuse rows. Device arrays are copied to the host on an enabled run. The tracer
+adds readback and replay time. Attach it to the configured stepper's flux before running, after any
+backend conversion.
 """
-function wall_mass_trace!(observe, walls::WallFaces; patch_moments::Bool = false)
+function wall_mass_trace!(observe, walls::WallFaces{F, SHARED, LOC, P, L}; patch_moments::Bool = false) where {F, SHARED, LOC, P, L}
     host = walls.host
     host === nothing && throw(ArgumentError("attach the wall mass trace to the stepper's host flux"))
     !isempty(host.moving) && throw(ArgumentError("wall mass tracing requires stationary walls"))
     walls.first == 1 || throw(ArgumentError("wall mass tracing requires a complete block state"))
     patch_moments && !host.blocks && throw(ArgumentError("wall patch moments require the block pipeline"))
-    host.trace = observe === nothing ? nothing : _WallMassTrace(observe, patch_moments, nothing, (-1, -1))
+    host.trace = observe === nothing ? nothing : _WallMassTrace{typeof(observe), L}(observe, patch_moments, nothing, Dict())
     return walls
 end
 
@@ -82,27 +85,75 @@ function _wall_trace_block_rate(K, v, ghost, table, z::SVector{L}) where {L}
     return z
 end
 
-function _wall_trace_finish!(trace::_WallMassTrace, w, eq, pg, interp, K, nb, stage, full, before, Y, table)
-    total = _wall_trace_rate(w, eq, pg, K, nb)
-    applied = _wall_trace_view(_wall_applied!(w, stage, pg.meta.N), pg.meta.N)
+# The source kernels add to the transport RHS in place. Measure their increments, and on a retry
+# discard the old increments only for the rows the flux pass overwrote. Capture that mask before
+# the wall factors can mark additional rows dirty.
+function _wall_trace_source_carry!(trace::_WallMassTrace{F, L}, pg, dirty, stage, full) where {F, L}
+    N = pg.meta.N
+    z = zero(SVector{L, Float64})
+    carried, _ = get!(trace.source_rows, stage) do
+        (fill(z, N), fill(z, N))
+    end
+    if full
+        resize!(carried, N)
+        fill!(carried, z)
+        return z
+    end
+    mask = _wall_trace_view(dirty, N)
+    for p in eachindex(carried)
+        mask[p] && (carried[p] = z)
+    end
+    return sum(carried)
+end
+
+# Snapshot volume-weighted mass by particle before the source passes. After them, add the
+# measured change to any source contribution the row already held.
+function _wall_trace_source_rows!(trace::_WallMassTrace{F, L}, w, pg, rhs, nb, stage, after) where {F, L}
+    N = pg.meta.N
+    carried, before = trace.source_rows[stage]
+    z = zero(SVector{L, Float64})
+    K = _wall_trace_view(rhs, N * nb)
+    v = _wall_trace_view(pg.core.volumes, N)
+    ghost = _wall_trace_view(pg.core.is_boundary, N)
+    table = _wall_trace_storage(w.mtab, nb)
+    resize!(before, N)
+    for p in 1:N
+        ghost[p] && continue
+        mass = z
+        for (b, (m, s)) in enumerate(table)
+            mass = setindex(mass, mass[s] + Float64(_tab_mass(m, K[(b - 1) * N + p])), s)
+        end
+        rate = Float64(v[p]) * mass
+        if after
+            carried[p] += rate - before[p]
+        else
+            before[p] = rate
+        end
+    end
+    return nothing
+end
+
+function _wall_trace_finish!(trace::_WallMassTrace, w, eq, pg, interp, K, nb, key, stage, full, before, Y, table,
+                             source_carry = zero(before))
+    rhs_rate = _wall_trace_rate(w, eq, pg, K, nb)
+    total = rhs_rate - source_carry
+    applied = _wall_trace_view(_wall_applied!(w, key, pg.meta.N), pg.meta.N)
     # On a device adapt the read-only inputs in bulk, skipping the large slot scratch and cached reverse vectors.
     on_host = parent(w.role) isa Array
     hw = on_host ? w : adapt(Array, _wall_with(w, eltype(w.slot)[], nothing, eltype(w.rev)[]))
     hg = on_host ? pg : adapt(Array, pg)
     hi = on_host ? interp : adapt(Array, _with_flux(interp, w.inner))
-    version = (pg.meta.geometry_version, pg.meta.volume_version)
-    if trace.geometry === nothing || trace.version != version
+    if trace.geometry === nothing
         trace.geometry = _wall_trace_geometry(hw, hg, hi)
-        trace.version = version
     end
     patch = trace.patch_moments ? _wall_trace_patch_setup(hw, on_host ? eq : adapt(Array, eq), Y, nb, pg.meta.N,
                                                         on_host ? table : adapt(Array, table), applied) : nothing
     data = _wall_trace_layers(hw, hg, hi, applied, patch)
-    emission_increment = total - before
+    emission_increment = rhs_rate - before
     inherited = full ? zero(total) : data.applied - data.increment
     emission = emission_increment + inherited
     band = -sum(data.booked)
-    plain = before - inherited - band
+    plain = before - source_carry - inherited - band
     trace.observe((; stage, full, total, plain, band, emission, emission_increment,
                    handover = data.handed + band, receiving = data.unclipped - data.handed,
                    clipping = data.applied - data.unclipped, return_error = emission_increment - data.increment,
@@ -266,14 +317,22 @@ function unmatched_wall_mirrors(pg::ParticleGrid{D}, axis::Integer; center::Real
     x = _wall_trace_view(pg.core.positions, pg.meta.N)
     ghost = _wall_trace_view(pg.core.is_boundary, pg.meta.N)
     inside = findall(!, ghost)
-    bin(x) = ntuple(d -> floor(Int, x[d] / atol), D)
+    isempty(inside) && return inside
+    # Keep quotients well within the exact-integer range of the floating-point type as well as Int.
+    scale = max(abs(float(center)), maximum(i -> maximum(abs, x[i]), inside))
+    bin_width = max(atol, 8eps(float(scale)), scale / (typemax(Int) ÷ 8))
+    bin(x) = ntuple(d -> floor(Int, x[d] / bin_width), D)
     bins = Dict{NTuple{D, Int}, Vector{Int}}()
     for i in inside
         push!(get!(Vector{Int}, bins, bin(x[i])), i)
     end
     unmatched = Int[]
     for i in inside
-        y = setindex(x[i], 2 * center - x[i][axis], axis)
+        y = setindex(x[i], center + (center - x[i][axis]), axis)
+        if !isfinite(y[axis])
+            push!(unmatched, i)
+            continue
+        end
         cell = bin(y)
         cells = CartesianIndices(ntuple(d -> (cell[d] - 1):(cell[d] + 1), D))
         present = any(cells) do c

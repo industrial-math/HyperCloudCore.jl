@@ -938,6 +938,7 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     host.weight_owner = WeakRef(dw)
     host.layer = nothing
     host.split = nothing
+    host.trace === nothing || (host.trace.geometry = nothing)
     return nothing
 end
 # The motion of the moving pieces at the time of the pass (the boundary time of the grid: the ghosts were placed there):
@@ -1216,8 +1217,8 @@ function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::
     return nothing
 end
 
-_wall_closure!(::Any, ts, eq, pg, K_E, Y, full::Bool) = nothing
-function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y, full::Bool) where {D, M, T}
+_wall_closure!(::Any, ts, eq, pg, K_E, Y, full::Bool, stage) = nothing
+function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y, full::Bool, stage) where {D, M, T}
     key = _wall_key(ts.K_E_stages, K_E)
     interp = ts.divergence_interpolator
     trace = w.host.trace
@@ -1225,7 +1226,7 @@ function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y,
     before = trace === nothing ? nothing : _wall_trace_rate(w, eq, pg, K_E, 1)
     _wall_factors!(w, pg, key, ts.work.dirty, full)
     _wall_listed_paths(_wall_emit_body!, get_backend(), interp, _wall_layer_list!(w, pg), (eq, K_E, w, interp, pg, Val(:all), zero(State{M, T})), Val(6))
-    trace === nothing || _wall_trace_finish!(trace, w, eq, pg, interp, K_E, 1, key, full, before, Y, nothing)
+    trace === nothing || _wall_trace_finish!(trace, w, eq, pg, interp, K_E, 1, key, something(stage, key), full, before, Y, nothing)
     return nothing
 end
 # A pass of the wall faces over the listed particles that contracts flux differences with the scheme's slot weights: on a

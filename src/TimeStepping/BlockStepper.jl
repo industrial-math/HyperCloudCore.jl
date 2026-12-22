@@ -1345,11 +1345,17 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
         trace = walls.host.trace
         K_E = stages.K_E_stages[i]
         before = trace === nothing ? nothing : _wall_trace_rate(walls, keq, pg, K_E, nb)
+        track_sources = trace !== nothing && !isempty(ts.explicit_sources) && !(stages.mood.criterion isa NoMOOD)
+        carry = track_sources ? _wall_trace_source_carry!(trace, pg, stages.work.dirty, i, full) : nothing
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
         # (the emission pass over the layer and all blocks in one launch: it has no scratch per launch slot)
         args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), walls, interp, pg, Val(:all), zero(State{W, T}))
         _wall_block_paths(_wall_emit_body!, backend, interp, N, 1:nb, args, Val(6), off, _wall_layer_list!(walls, pg))
-        trace === nothing || _wall_trace_finish!(trace, walls, keq, pg, interp, K_E, nb, UInt(i), full, before, stages.Y_stages[i], table)
+        if trace !== nothing
+            track_sources && _wall_trace_source_rows!(trace, walls, pg, K_E, nb, i, false)
+            _wall_trace_finish!(trace, walls, keq, pg, interp, K_E, nb, UInt(i), i, full, before, stages.Y_stages[i], table,
+                                carry === nothing ? zero(before) : carry)
+        end
     end
     return nothing
 end
@@ -1639,6 +1645,15 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     for n in eachindex(p1.ts.explicit_sources)
         full && _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
         _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full), parts)
+    end
+    if !isempty(p1.ts.explicit_sources) && !(p1.ts.stages.mood.criterion isa NoMOOD)
+        _foreach_part(parts) do pt
+            walls = _scheme_flux(pt.ts.stages.divergence_interpolator)
+            trace = walls isa WallFaces ? walls.host.trace : nothing
+            if trace !== nothing && haskey(trace.source_rows, i)
+                _wall_trace_source_rows!(trace, walls, pt.pg, pt.ts.stages.K_E_stages[i], _num_local(pt.ts), i, true)
+            end
+        end
     end
     return nothing
 end

@@ -204,11 +204,14 @@ the second pass returned. The handover, receiving-sum, clip and emission errors 
 role plus one, in order plain, band, layer and outer ring. Failed closing slots are counted per
 species and patch. The geometry summary gives the sum of norms of the plain-pair face-vector
 defects. The fit and volume terms use the decomposition
-`2Vᵢcᵢⱼ + 2Vⱼcⱼᵢ = (Vᵢ+Vⱼ)(cᵢⱼ+cⱼᵢ) + (Vᵢ−Vⱼ)(cᵢⱼ−cⱼᵢ)` and their norms may cancel in the total.
+`2Vᵢcᵢⱼ + 2Vⱼcⱼᵢ = (Vᵢ+Vⱼ)(cᵢⱼ+cⱼᵢ) + (Vᵢ−Vⱼ)(cᵢⱼ−cⱼᵢ)`.
+The fit and volume vectors can cancel before the norm of their sum is taken.
 
 For a fixed grid, multiply each stage's latest sample by its explicit tableau weight and the step
 size. The sum is the transport contribution to the change in `Σ Vρ`. A partial MOOD evaluation
 replaces that stage's earlier sample. Collision and any other sources need their own budget.
+The standard pipeline requires an empty explicit source tuple when tracing. The single-device
+block pipeline tracks explicit source increments separately when MOOD can reuse rows.
 Use `unmatched_wall_mirrors` separately to test point-cloud symmetry. It works with both closing
 walls and ordinary ghost boundaries. The trace copies device data to the host when enabled.
 

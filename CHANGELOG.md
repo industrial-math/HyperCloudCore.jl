@@ -11,6 +11,7 @@ changelog.
 ## [Unreleased]
 
 - Add opt-in stage mass tracing for conservative walls, with receiving, clipping and pair counters, optional wall-patch moment fluxes, and a reflected interior point-cloud check.
+  The trace reports logical tableau stages with low storage and excludes explicit block source increments from MOOD retry budgets.
 
 ## 0.12.3 (2026-12-21)
 
