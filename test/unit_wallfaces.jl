@@ -233,6 +233,141 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         @test dev < 1e-12 && abs(cf) < 1e-12 && abs(cb) < 1e-12
     end
 
+    @testset "Conservative faces share halves and band correction across block parts" begin
+        tb = RK3_SSP_Tableau(Float64)
+        function part(blocks, mood; first_block = first(blocks), pg = grid(2, true))
+            walls = wall_faces(RusanovFlux(), eq_b, pg; first_block)
+            ts = BlockTimeStepper(eq_b, scheme(2, walls), mood, (), tb; blocks)
+            bs = BlockState(eq_b, pg; blocks)
+            set_block_states!((x, b) -> State{2, Float64}(ic(x[1], 2b - 1), ic(x[1], 2b)), bs, pg)
+            return BlockPart(pg, ts, bs)
+        end
+        core = HyperCloudCore
+        plain = MOOD(NoMOOD())
+        @test_throws "first_block = 2" BlockDevices(eq_b, [part(1:1, plain), part(2:4, plain; first_block = 1)])
+        @testset "Mismatched closing tags" begin
+            pg = grid(2, true)
+            pg.geometry.bc_map[1] = MirrorBC(EmitWall(false))
+            first_part = part(1:2, plain)
+            parts = [first_part, part(3:4, plain; pg)]
+            Devices = typeof(BlockDevices(eq_b, [first_part, part(3:4, plain)]))
+            @test_throws "same conservative closing tags" BlockDevices(eq_b, parts)
+            @test_throws "same conservative closing tags" Devices(eq_b, parts)
+            @test_throws MethodError BlockDevices(eq_b, parts, Dict(), Dict())
+            @test_throws MethodError Devices(eq_b, parts, Dict(), Dict())
+        end
+        @testset "Mismatched compact face lists" begin
+            function prepared_split()
+                devs = BlockDevices(eq_b, [part(1:2, plain), part(3:4, plain)])
+                for pt in devs.parts
+                    prepare_geometry!(pt.ts.stages.divergence_interpolator, pt.pg)
+                    w = core._part_wall_faces(pt)
+                    fill!(w.half, zero(eltype(w.half)))
+                end
+                return devs
+            end
+            function change_roles!(pt, change)
+                w = core._part_wall_faces(pt)
+                change(view(w.role, 1:pt.pg.meta.N))
+                w.host.layer = nothing
+                w.host.split = nothing
+            end
+            reduce_halves!(devs) = core._reduce_face_list!(devs, devs.parts, :half, :layer,
+                                                          eltype(core._part_wall_faces(first(devs.parts)).half))
+
+            unequal = prepared_split()
+            change_roles!(first(unequal.parts), role -> role[findfirst(==(0x02), role)] = 0x01)
+            @test_throws "same ordered conservative wall layer indices" reduce_halves!(unequal)
+
+            rebuilt = prepared_split()
+            @test all(iszero, reduce_halves!(rebuilt))
+            # Keep both counts and all layer indices intact. One band entry moves to a plain interior particle.
+            change_roles!(last(rebuilt.parts), role -> begin
+                band = findfirst(==(0x01), role)
+                interior = first(filter(p -> role[p] == 0x00, interior_indices(last(rebuilt.parts).pg)))
+                role[band], role[interior] = role[interior], role[band]
+            end)
+            @test_throws "same ordered conservative wall band indices" reduce_halves!(rebuilt)
+        end
+        for md in (plain, MOOD(EPD1(), MOODu1(1e-3)))
+            whole = part(1:4, md)
+            expected = BlockDevices(eq_b, [whole])
+            split = BlockDevices(eq_b, [part(1:1, md), part(2:3, md), part(4:4, md)])
+            p1, p2 = split.parts
+            w, w1, w2 = core._part_wall_faces(whole), core._part_wall_faces(p1), core._part_wall_faces(p2)
+            init = content(whole.pg, whole.bs)
+            max_error = 0.0
+            partial_pass = false
+            for step in 1:ceil(Int, 1 / dt)
+                t = (step - 1) * dt
+                expected(t, dt)
+                split(t, dt)
+                deviation = maximum(u -> maximum(abs, u), host_state(split) - host_state(expected))
+                max_error = max(max_error, deviation)
+                partial_pass = w1.host.passes > step * size(tb.a, 1)
+                step >= 5 && (md === plain || partial_pass) && break
+            end
+            @test max_error < 1e-12
+            @test abs(sum(content(pt.pg, pt.bs) for pt in split.parts) / init - 1) < 1e-12
+            @test w1.host.passes == w.host.passes && w2.host.passes == 0
+            md === plain || @test partial_pass
+            layer = findall(==(0x02), view(w.role, 1:whole.pg.meta.N))
+            halves_match = all(p -> w1.half[p] ≈ w.half[p] && w1.half[p] == w2.half[p], layer)
+            correction_matches = all(p -> isapprox(w1.mu[p], w.mu[p]; atol = 1e-13) && w1.mu[p] == w2.mu[p], layer)
+            @test halves_match
+            @test correction_matches
+            @test any(p -> !iszero(w1.mu[p]), layer)
+        end
+    end
+
+    @testset "A split order drop exchanges newly dirty wall particles" begin
+        core = HyperCloudCore
+        # Same order drop as bugs_walls.jl, partitioned unevenly across the velocity blocks.
+        function drop_part(blocks)
+            pg = block_pg_1d(60, 2; bc = bc(true), range = 3.5, jitter = 0.05)
+            w = wall_faces(RusanovFlux(), eq_b, pg; first_block = first(blocks))
+            g = MUSCL(Float64, 1, 2, 3, NoLimiter(), w)
+            ts = BlockTimeStepper(eq_b, g, MOOD(MOODPAD()), (), RK1_Euler_Tableau(Float64); blocks)
+            bs = BlockState(eq_b, pg; blocks)
+            set_block_states!((x, b) -> State{2, Float64}(ic(x[1] - 0.2, 2b - 1), ic(x[1] - 0.2, 2b)), bs, pg)
+            return BlockPart(pg, ts, bs)
+        end
+        devs = BlockDevices(eq_b, [drop_part(1:1), drop_part(2:3), drop_part(4:4)])
+        parts = devs.parts
+        leader = first(parts)
+        N = leader.pg.meta.N
+        for pt in parts
+            core._part_begin!(pt, eq_b, 0.0, dt)
+        end
+        core._parts_form_candidate!(devs, parts, eq_b, 1, dt, 0.0)
+        faces = core._part_wall_faces(leader)
+        rhs!(full) = core._parts_flux!(devs, parts, eq_b, 1, 0.0, full, N, faces)
+        rhs!(true)
+        rhs(pt) = reshape(view(parent(pt.ts.stages.K_E_stages[1]), 1:(N * pt.bs.nb)), N, pt.bs.nb)
+        initial = [copy(rhs(pt)) for pt in parts]
+        p = argmin(i -> leader.pg.core.is_boundary[i] ? Inf : abs(leader.pg.core.positions[i][1] - 0.758), 1:N)
+        for pt in parts
+            stages = pt.ts.stages
+            pt.pg.core.particle_orders[p] = 2
+            dirty = parent(stages.work.dirty)
+            fill!(dirty, false)
+            dirty[p] = true
+            core.expand_mask!(dirty, parent(stages.work.scratch), pt.pg, order_reach(stages.divergence_interpolator, EPD1()))
+        end
+        before = copy(parent(leader.ts.stages.work.dirty)[1:N])
+        rhs!(false)
+        moved = [i for i in 1:N if !before[i] &&
+                 any(maximum(abs, rhs(pt)[i, b] - K[i, b]) > 1e-10 for (pt, K) in zip(parts, initial) for b in 1:pt.bs.nb)]
+        @test !isempty(moved) && all(i -> faces.role[i] == 0x02, moved)
+        after = view(parent(leader.ts.stages.work.dirty), 1:N)
+        @test all(i -> after[i], moved)
+        for pt in parts
+            dirty = view(parent(pt.ts.stages.work.dirty), 1:N)
+            @test dirty == after
+            @test all(i -> dirty[i], moved)
+        end
+    end
+
     @testset "The KernelAbstractions CPU backend runs the same kernels" begin
         function run(backend)
             set_backend!(backend)
