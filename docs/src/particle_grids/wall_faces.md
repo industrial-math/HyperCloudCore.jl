@@ -91,6 +91,27 @@ cached fits (see the option's documentation). MOOD order drops can change the de
 pairs and where the plain interior meets the outer ring. Local return can perturb a matching state
 on jittered clouds. At a corner each diagonal slot uses the single face tag stored on its ghost.
 
+## Known limitation: sliding walls
+
+HyperCloud's `conservative = true` uses the per-pair closure by default. This closure can
+underpredict shear and torque at tangentially sliding diffuse walls, including lids with a constant
+wall velocity. It uses coordinate-wise half fluxes along oblique MLS slots and scales the emission
+to cancel the full slot mass flux. This cancels a tangential mass contribution as well and changes
+the tangential momentum exchange.
+
+In free-molecular CPU runs with 24 × 24 velocity nodes over ±5, a flat periodic channel with lid
+speed 0.04 gave shear errors of −16.7 % with the pair closure, +0.11 % with mirror-only walls and
++0.20 % with the shared planar closure, relative to the discrete reference. Both conservative
+closures preserved MLS mass to roundoff. The mirror-only run had an MLS mass change of
+`+1.43e-6`. Rotating a wall by 45° roughly doubled the pair closure's shear with quiescent
+incidence. In an annulus with radii 1 and 1.5 and inner-wall speed 0.04, the pair closure preserved
+MLS mass to roundoff but gave torque about 18 % low and an imbalance between the inner and outer
+walls. The mirror-only torque error was −0.15 %.
+
+Use mirror-only diffuse walls for shear or torque. For supported flat box faces, use the
+[shared planar closure](@ref "Experimental shared wall density") (`:Flux_shared_wall_tags` in
+HyperCloud) when you also need conservative closure.
+
 ## Known limit: moving diffusive walls on jittered clouds
 
 Both options below are off by default, and the defaults are unchanged. A conservative diffuse wall that moves
