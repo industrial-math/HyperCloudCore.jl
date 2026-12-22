@@ -324,6 +324,19 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         j = only(filter(k -> pg.core.positions[k][1] == q, inside))
         pg.core.positions[i] += SVector(dx / 10)
         @test sort(unmatched_wall_mirrors(pg, 1)) == sort([i, j])
+
+        # With a small nonzero centre, rounding the intermediate difference loses the exact mirror.
+        for T in (Float32, Float64)
+            pair = block_pg_1d(40, 2; T)
+            pair.core.is_boundary[1:pair.meta.N] .= true
+            pair.core.is_boundary[1:2] .= false
+            pair.core.positions[1] = SVector(one(T))
+            pair.core.positions[2] = SVector(-prevfloat(one(T)))
+            center = eps(T) / 4
+            for atol in (eps(T) / 16, eps(T) / 10000)
+                @test isempty(unmatched_wall_mirrors(pair, 1; center, atol))
+            end
+        end
     end
 
     @testset "Trace geometry follows the derivative weights" begin

@@ -8,6 +8,7 @@ break.
 ## Unreleased
 
 - Use `wall_mass_trace!` to trace conservative-wall mass budgets and `unmatched_wall_mirrors` to check grid symmetry.
+  The symmetry check supports tight tolerances about nonzero centres, and split block runs retain their usual synchronization phases.
 
 ## 0.12.3 (2026-12-21)
 

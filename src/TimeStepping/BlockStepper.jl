@@ -1646,13 +1646,12 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
         full && _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
         _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full), parts)
     end
-    if !isempty(p1.ts.explicit_sources) && !(p1.ts.stages.mood.criterion isa NoMOOD)
-        _foreach_part(parts) do pt
-            walls = _scheme_flux(pt.ts.stages.divergence_interpolator)
-            trace = walls isa WallFaces ? walls.host.trace : nothing
-            if trace !== nothing && haskey(trace.source_rows, i)
-                _wall_trace_source_rows!(trace, walls, pt.pg, pt.ts.stages.K_E_stages[i], _num_local(pt.ts), i, true)
-            end
+    # Conservative wall faces require a whole-state stepper. Split runs finish with the source launches above.
+    if ex isa _NoExchange && !isempty(p1.ts.explicit_sources) && !(p1.ts.stages.mood.criterion isa NoMOOD)
+        walls = _scheme_flux(p1.ts.stages.divergence_interpolator)
+        trace = walls isa WallFaces ? walls.host.trace : nothing
+        if trace !== nothing && haskey(trace.source_rows, i)
+            _wall_trace_source_rows!(trace, walls, p1.pg, p1.ts.stages.K_E_stages[i], _num_local(p1.ts), i, true)
         end
     end
     return nothing

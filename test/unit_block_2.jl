@@ -603,6 +603,16 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         advance!((t, d) -> (devc(t, d); devq(t, d)), 0.2, dt)
         @test host_state(devc) == host_state(devq)
         @test all(pt -> mood_flags(pt.ts) == mood_flags(first(devq.parts).ts), devc.parts)
+
+        # Explicit sources with MOOD keep the original split phases. The constant state needs no MOOD retries.
+        activations = Threads.Atomic{Int}(0)
+        source_devs = split(eq2, [1:2, 3:4], () -> block_pg_1d(40, 2), (x, k) -> 1.0; mood,
+                            sources = () -> (BlockSourceTerm(ExplicitMeanRelaxation(0.1)),),
+                            activate = () -> Threads.atomic_add!(activations, 1))
+        activations[] = 0
+        source_devs(0.0, dt)
+        @test activations[] == 98  # 92 synchronized activations and 6 for the MOOD drop passes
+
         # parts sharing a grid are refused (every part's drop pass lowered the shared orders again: 0.09 off, silently)
         pgs = grid(N, 2; periodic = true)
         sh = map([1:2, 3:4]) do r

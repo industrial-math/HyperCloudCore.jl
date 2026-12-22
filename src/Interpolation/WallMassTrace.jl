@@ -309,6 +309,7 @@ end
 Return the indices of interior particles whose reflection about coordinate `center` along `axis`
 has no interior particle within `atol` in the maximum norm. Ghosts are excluded. This host geometry
 diagnostic also works on ordinary ghost-wall grids. Device positions and boundary flags are copied in bulk.
+The reflected coordinate is evaluated as `2center - x[axis]` with a fused multiply-add.
 """
 function unmatched_wall_mirrors(pg::ParticleGrid{D}, axis::Integer; center::Real = 0,
                                 atol::Real = minimum(pg.meta.dx) / 1000) where {D}
@@ -328,7 +329,8 @@ function unmatched_wall_mirrors(pg::ParticleGrid{D}, axis::Integer; center::Real
     end
     unmatched = Int[]
     for i in inside
-        y = setindex(x[i], center + (center - x[i][axis]), axis)
+        c, xi = promote(center, x[i][axis])
+        y = setindex(Space{D, typeof(c)}(x[i]), fma(oftype(c, 2), c, -xi), axis)
         if !isfinite(y[axis])
             push!(unmatched, i)
             continue

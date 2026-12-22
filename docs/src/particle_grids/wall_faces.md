@@ -212,8 +212,10 @@ size. The sum is the transport contribution to the change in `Σ Vρ`. A partial
 replaces that stage's earlier sample. Collision and any other sources need their own budget.
 The standard pipeline requires an empty explicit source tuple when tracing. The single-device
 block pipeline tracks explicit source increments separately when MOOD can reuse rows.
+Split block runs retain their usual source and MOOD phases.
 Use `unmatched_wall_mirrors` separately to test point-cloud symmetry. It works with both closing
-walls and ordinary ghost boundaries. The trace copies device data to the host when enabled.
+walls and ordinary ghost boundaries and supports nonzero reflection centres at tight tolerances.
+The trace copies device data to the host when enabled.
 
 On the block pipeline, `patch_moments = true` additionally replays the wall slots and reports
 their signed moment rates in `sample.patches.base[tag]` and
