@@ -129,9 +129,11 @@ wall parameters on the row paths are copied between parts, with peer access or s
 backend. On the wall sum path, parameters pass through a host buffer by default.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`), and each part moves its own positions and orders. Moving boundary pieces and free bodies run
-on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks (the sweeps are host
-work, one part after the other). The step checks particle counts and checksums of the ordered geometry after each
-sweep, including each synchronisation sub-interval. The load on a free body is the sum of the parts' partial stress
+on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks, one part after
+the other. Eligible device parts query the swept region and update volumes on the device when possible (see
+[`sweep_boundaries!`](@ref) for eligibility and host fallback conditions). The step checks particle counts
+and checksums of the ordered geometry after each sweep, including each synchronisation sub-interval. The load on a
+free body is the sum of the parts' partial stress
 moments ([`block_stress_moments`](@ref)), formed on the host in part order. The parts' grids must have matching pieces
 and motions, and moving pieces require a static interior (`NoGridMover`). Share the entire geometry across parts or
 give each geometry independent copies of its free bodies. A split state refuses conservative wall faces, on static
@@ -141,6 +143,9 @@ with the single stepper to round-off because the per-part partial sums are group
 The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
 buffers have a separate footprint. `checkpoint_state` stores the global block order, and `restore_checkpoint!`
 can distribute it over a different number of parts.
+
+Boundary passes use the first part's boundary map. Every step checks that each part has the same
+tags and condition objects (`===`). Update the maps together when changing a condition.
 """
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
@@ -442,6 +447,7 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 # exchanges below where a phase reduces over all blocks of a particle
 # =========================================================================
 function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
+    _check_split_bc_maps(devs.parts)
     if _CHUNK_E2[] && length(devs.parts) == 1
         pt = only(devs.parts)
         plan = _storage_plan(pt.ts, pt.pg)
@@ -454,6 +460,24 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     geom = first(devs.parts).pg.geometry
     has_moving_pieces(geom) && return _step_moving_parts!(devs, time, dt, has_free_bodies(geom))
     return _step_parts!(devs, devs.parts, devs.pde, time, dt)
+end
+
+# Read the map through the concrete part type, even for a Vector{BlockPart}.
+_part_bc_map(pt::BlockPart) = pt.pg.geometry.bc_map
+
+function _check_split_bc_maps(parts)
+    ref = _part_bc_map(first(parts))::Dict{Int, AbstractBoundaryCondition}
+    for k in 2:length(parts)
+        bcs = _part_bc_map(parts[k])::Dict{Int, AbstractBoundaryCondition}
+        bcs === ref && continue
+        length(bcs) == length(ref) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same boundary tags as part 1"))
+        for (tag, bc) in ref
+            get(bcs, tag, nothing) === bc ||
+                throw(ArgumentError("BlockDevices: part $k needs the same boundary condition as part 1 for tag $tag"))
+        end
+    end
+    return nothing
 end
 
 # =========================================================================
@@ -511,8 +535,8 @@ function _sync_split_boundaries!(devs::BlockDevices, t::T, max_order) where {T}
     return nothing
 end
 
-# The sweep `f(pt)` on one part after the other, not in concurrent tasks: it is host work, and the parts of a `device_grid`
-# share the geometry object. Then the comparison of the clouds.
+# Sweep one part at a time: shape evaluations run on the host and the parts of a `device_grid`
+# share the geometry. Then compare the clouds.
 function _parts_sweep!(f::F, devs::BlockDevices, what::String, t) where {F}
     foreach(pt -> _on_part(f, pt), devs.parts)
     _check_same_cloud(devs, what, t)
@@ -549,12 +573,13 @@ function _cloud_checksum(pg::ParticleGrid)
                                                            c.normals, c.wall_distances, c.wall_curvatures))
     return sum(view(parent(buf), 1:N))
 end
-function _check_same_cloud(devs::BlockDevices, what::String, t)
+function _check_same_cloud(devs::BlockDevices, what::String, t = nothing)
     length(devs.parts) == 1 && return nothing
     clouds = map(pt -> _on_part(p -> (p.pg.meta.N, p.pg.meta.N_ghost, _cloud_checksum(p.pg)), pt), devs.parts)
     k = findfirst(!=(first(clouds)), clouds)
     k === nothing && return nothing
-    throw(ErrorException("BlockDevices: the parts' clouds differ after the $what at t = $t: " *
+    when = t === nothing ? "during $what" : "after the $what at t = $t"
+    throw(ErrorException("BlockDevices: the parts' clouds differ $when: " *
                          "$(_cloud_difference(devs.parts[1], devs.parts[k], k)). Every part sweeps its own copy of the cloud and must " *
                          "take the same decisions, so the run cannot go on. A grid was changed on one part only, the parts' " *
                          "pieces move differently, or a device's neighbour search or ghost placement is not reproducible."))
@@ -572,31 +597,78 @@ function _cloud_difference(p1::BlockPart, pk::BlockPart, k::Int)
     return "the checksums of parts 1 and $k"
 end
 
-# The load on the free bodies on a split state (`_advance_free_bodies!`): the stress moments of every particle over the
-# part's blocks, summed over the parts on the host in part order. The bodies are host objects of the geometry and are
-# advanced from the sums once per distinct geometry: the parts of a `device_grid` share it, copied host grids have one each.
-@inline function _part_stress_moments_body!(p, out, Y, eq, N, nb, off)
-    @inbounds out[p] = _sum_blocks(block_stress_moments, (eq,), Y, N, nb, off, p)
-    return nothing
+# Every part has the same ordered cloud. Select donors on the first part, then form each part's
+# compact partial stresses using those indices. Sum over the parts in the original order.
+_part_stress_moments!(out, ids, n, pt::_BlockStepPart, eq) =
+    _part_load_moments!(out, ids, n, pt, eq, parent(_part_stage(pt, 1)))
+_part_state_stress!(out, ids, n, pt::BlockPart, eq) =
+    _part_load_moments!(out, ids, n, pt, eq, _part_state(pt))
+
+function _part_load_moments!(out, ids, n, pt, eq, Y)
+    foreach_particle(_load_block_stress!, get_backend(), n,
+                     (out, ids, Y, _keq(pt.ts, eq), pt.pg.meta.N, _num_local(pt.ts), _block_offset(pt.ts)))
 end
-_part_stress_moments!(out, pt::_BlockStepPart, eq) =
-    foreach_particle(_part_stress_moments_body!, get_backend(), pt.pg.meta.N,
-                     (out, parent(_part_stage(pt, 1)), _keq(pt.ts, eq), pt.pg.meta.N, _num_local(pt.ts), _block_offset(pt.ts)))
+
+function _split_compact_load(moments!, devs::BlockDevices, parts, eq, load, tags, scratch)
+    p1 = first(parts)
+    pg = p1.pg
+    rows, bytes = _on_part(p -> _load_donors!(scratch, p.pg, load, tags), p1)
+    n = length(rows)
+    S = eltype(scratch.moments)
+    n == 0 && return _finish_compact_load(eq, pg, load, rows, S[], bytes)
+    ids = first.(rows)
+    _foreach_part(parts) do pt
+        dst = pt.pg.shared.int_buffer
+        ensure_capacity!(dst, n)
+        copyto!(dst, 1, ids, 1, n)
+        moments!(_part_scratch!(pt, S, n), dst, n, pt, eq)
+    end
+    values = _host_reduce!(+, devs, (:load, S), S, zero(S), pt -> parent(pt.scratch[S]::Growable{S}), n)
+    return _finish_compact_load(eq, pg, load, rows, values, bytes + n * sizeof(S) * length(parts))
+end
+
 function _advance_bodies_from_load!(devs::BlockDevices, parts, eq, time, dt, moments!::F) where {F}
-    N = first(parts).pg.meta.N
-    S = stress_moments_type(eq)
-    sums = nothing
-    if S !== nothing
-        _foreach_part(pt -> moments!(_part_scratch!(pt, S, N), pt, eq), parts)
-        sums = _host_reduce!(+, devs, S, S, zero(S), pt -> parent(pt.scratch[S]::Growable{S}), N)
+    p1 = first(parts)
+    first_geom = p1.pg.geometry
+    stressed = stress_moments_type(eq) !== nothing
+    loads = map(first_geom.pieces) do pc
+        (pc.motion isa RigidBody && stressed) || return nothing
+        quad = _body_quadrature(p1.pg, pc, time)
+        tags = findall(==(quad.piece), first_geom.piece_of_tag) .- 1
+        scratch = _on_part(p -> _body_scratch!(eq, p.pg), p1)
+        result = _split_compact_load(moments!, devs, parts, eq, quad, tags, scratch)
+        (result.force, result.torque)
     end
     advanced = Base.IdSet{Any}()
     for pt in parts
-        pt.pg.geometry in advanced && continue
-        push!(advanced, pt.pg.geometry)
-        _on_part(p -> advance_bodies!(eq, p.pg, time, dt, _HostMoments(sums)), pt)
+        geom = pt.pg.geometry
+        geom in advanced && continue
+        push!(advanced, geom)
+        load = stressed ? (pc -> loads[findfirst(p -> p === pc, geom.pieces)]) : nothing
+        _advance_bodies!(pt.pg, time, dt, load)
     end
     return nothing
+end
+
+function patch_load(devs::BlockDevices, patch::PatchLoad)
+    p1 = first(devs.parts)
+    N = p1.pg.meta.N
+    next_block = 1
+    for (k, pt) in enumerate(devs.parts)
+        pt.pg.meta.N == pt.bs.N[] == N && length(pt.bs.data) >= N * pt.bs.nb ||
+            throw(ArgumentError("patch_load: part $k's grid and block state must hold $N particles"))
+        pt.ts.blocks == pt.bs.blocks && pt.bs.nb == length(pt.bs.blocks) &&
+            first(pt.bs.blocks) == next_block && pt.bs.nb > 0 ||
+            throw(ArgumentError("patch_load: part $k's stepper and state must hold the same consecutive blocks starting at $next_block"))
+        next_block += pt.bs.nb
+    end
+    next_block == num_blocks(devs.pde) + 1 || throw(ArgumentError("patch_load: the parts must hold all blocks"))
+    _check_same_cloud(devs, "the patch load")
+    load = _patch_quadrature(p1.pg, patch)
+    scratch = _on_part(p -> _patch_scratch(devs.pde, p.pg), p1)
+    result = _split_compact_load(_part_state_stress!, devs, devs.parts, devs.pde, load, patch.tag, scratch)
+    checksums = N > 0 && length(devs.parts) > 1 ? length(devs.parts) * sizeof(Int) : 0
+    return (; result..., host_bytes = result.host_bytes + checksums)
 end
 
 _exchange_part(::BlockDevices, pt::BlockPart) = pt

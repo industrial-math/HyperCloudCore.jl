@@ -318,7 +318,7 @@ end
         pg = first(devs.parts).pg
         # In Float64, ((2^54 + 1) - 2^54) + 2 = 2. In reverse order the sum is 4.
         partials = (2.0^54, 1.0, -2.0^54, 2.0)
-        moments!(out, pt, _) = fill!(parent(out), SVector(0.0, 0.0, partials[first(pt.bs.blocks)]))
+        moments!(out, ids, n, pt, _) = fill!(view(out, 1:n), SVector(0.0, 0.0, partials[first(pt.bs.blocks)]))
         N, c = pg.meta.N, pg.core
         expected, _ = body_load(eq, pg, only(pg.geometry.pieces), fill(SVector(0.0, 0.0, 2.0), N),
                                 c.positions, c.is_boundary, 0.0)
@@ -357,4 +357,27 @@ end
             @test _mv_cloud(s.pg)[1:2] == cloud[1:2] == _mv_cloud(b.parts[2].pg)[1:2]
         end
     end
+end
+
+@testset "Split patch diagnostics validate the live cloud and state" begin
+    eq = DiscreteTransport(Val(2), _MV_SYM)
+    bc = Dict{Int, AbstractBoundaryCondition}(t => MirrorBC(ReflectOp()) for t in (1, 2))
+    grid() = block_pg_1d(40, 2; bc)
+    patch = PatchLoad(1, [((-1.0,), (-1.0,), 1.0)])
+    single = _mv_single(eq, grid, _mv_stepper, _mv_ic)
+    devs = _mv_split(eq, grid, _mv_stepper, _mv_ic, [1:1, 2:4])
+    expected = patch_load(eq, single.pg, patch, single.bs)
+    @test patch_load(eq, single.pg, patch, single.bs; timestepper = single.ts) == expected
+    split = patch_load(devs, patch)
+    @test split.force ≈ expected.force
+    donors = split.ghost_donors + split.interior_donors
+    @test split.host_bytes == expected.host_bytes + donors * sizeof(stress_moments_type(eq)) + 2sizeof(Int)
+    pt = devs.parts[2]
+    pt.bs.N[] -= 1
+    @test_throws ["part 2", "particles"] patch_load(devs, patch)
+    pt.bs.N[] += 1
+    # Change entry order without changing counts or the set of positions.
+    x = pt.pg.core.positions
+    x[1], x[2] = x[2], x[1]
+    @test_throws ["clouds differ", "positions of parts 1 and 2"] patch_load(devs, patch)
 end

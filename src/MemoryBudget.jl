@@ -33,10 +33,44 @@ particle_buffers(pg::ParticleGrid, ::Bool) = (
     pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.float_buffer2,
     pg.shared.bit_buffer, pg.shared.int_buffer,
     pg.neighbor.counts, pg.neighbor.offsets, pg.bins.cell_particles, pg.bins.bin_of,
-    # (the stress moments of the particles for the load on free bodies, once a stepper has made them: `_body_scratch!`)
-    (b.scratch for b in free_bodies(pg) if b.scratch isa Growable)...)
+    _load_particle_buffers(pg.shared.load[])...)
+_load_particle_buffers(::Nothing) = ()
+_load_particle_buffers(s::_LoadScratch) = (s.rows, s.moments)
 slot_buffers(pg::ParticleGrid) = (pg.neighbor.indices, pg.neighbor.weights, pg.neighbor.distances)
-fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors)
+fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors,
+    _load_fixed_arrays(pg.shared.load[])...)
+_load_fixed_arrays(::Nothing) = ()
+_load_fixed_arrays(s::_LoadScratch) = (s.count,)
+fixed_buffers(pg::ParticleGrid) = _load_fixed_buffers(pg.shared.load[])
+_load_fixed_buffers(::Nothing) = ()
+_load_fixed_buffers(s::_LoadScratch) = ((s.facets, length(s.facets)), (s.tags, length(s.tags)))
+
+function _prepare_load_budget!(eq, pg)
+    scratch = _body_scratch!(eq, pg)
+    scratch === nothing && return nothing
+    spacing = minimum(pg.meta.dx) / 2
+    nfacets = maximum(length(_surface!(pc.motion, pc.shape, spacing, pg.geometry).points)
+                      for pc in pg.geometry.pieces if pc.motion isa RigidBody)
+    ensure_capacity!(scratch.facets, nfacets)
+    ensure_capacity!(scratch.tags, count(!iszero, pg.geometry.piece_of_tag))
+    return nothing
+end
+
+"""
+    prepare_patch_loads!(eq, pg::ParticleGrid, patches)
+
+Register the scratch for a [`PatchLoad`](@ref) or collection of patches on the storage of `pg`.
+Call before [`memory_estimate`](@ref) and [`reserve!`](@ref) to include the donor buffers and space
+for the largest patch's facets. A fixed reservation can only evaluate patches that fit the
+registered scratch for the equation's stress moment type.
+"""
+prepare_patch_loads!(eq, pg::ParticleGrid, patch::PatchLoad) = prepare_patch_loads!(eq, pg, (patch,))
+function prepare_patch_loads!(eq, pg::ParticleGrid, patches)
+    isempty(patches) && return nothing
+    scratch = _patch_scratch(eq, pg)
+    ensure_capacity!(scratch.facets, maximum(p -> length(p.points), patches))
+    return nothing
+end
 
 # The stage buffers from their declaration (`StageBuffers`): the state buffers `nb` entries per particle (`_Blocked`), the
 # positions and volumes of a moving grid and the MOOD masks one, the diagnostics per (particle, block)
@@ -58,42 +92,60 @@ particle_buffers(m::MUSCL, moving::Bool) = (m.gradients, particle_buffers(m.grad
     (m.div_weights === m.grad_weights ? () : particle_buffers(m.div_weights, moving))..., particle_buffers(m.flux, moving)...)
 slot_buffers(m::MUSCL) = (m.dweights, (_moment_active(m) ? (m.mweights,) : ())..., slot_buffers(m.flux)...)
 # Wall faces (the scheme's flux, `WallFaces`): the roles, the residuals and the factors per particle, the partners' face
-# vectors per slot. The factors that every stage's right-hand side holds are made by `_prepare_budget!` of the stepper;
-# the residuals of a launch's blocks are the block stepper's (`_Blocked`).
-particle_buffers(w::WallFaces, ::Bool) = (w.role, w.wtag, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
-slot_buffers(w::WallFaces) = (w.rev,)
+# vectors per slot of the three wall rings. The factors that every stage's right-hand side holds are made by
+# `_prepare_budget!` of the stepper; the residuals of a launch's blocks are the block stepper's (`_Blocked`).
+particle_buffers(w::WallFaces, ::Bool) =
+    (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
+struct _WallSlots{G <: Growable}
+    g::G
+    used::Int
+end
+slot_buffers(w::WallFaces) = (_WallSlots(w.rev, w.host.rev_slots),)
+_element_bytes(b::_WallSlots) = _element_bytes(b.g)
 _wall_budget!(::Any, K_stages) = nothing
 _wall_budget!(w::WallFaces, K_stages) = foreach(i -> _wall_applied!(w, UInt(i), 0), eachindex(K_stages))
 
 # `_prepare_budget!(x, pg)`: makes the buffers of `x` that the run on `pg` will need but that are created lazily (before
 # `memory_estimate` prices and `reserve!` freezes them)
 _prepare_budget!(::Any, pg) = nothing
+_prepare_budget!(m::MUSCL, pg) = _prepare_budget!(m.flux, pg)
+function _prepare_budget!(w::WallFaces, pg)
+    # A host preflight may run while a device backend is selected. Check the arrays before using
+    # the host fallback, whose particle loop does not perform its own residency checks.
+    backend = _launch_backend(pg)
+    resident = backend isa KABackend ? backend.backend : KA.CPU()
+    args = (_wall_row_buffers(w)..., w.closing, w.loctag, pg.core.positions, pg.core.is_boundary, pg.core.tags,
+            pg.neighbor.indices, pg.neighbor.ranges, pg.neighbor.counts)
+    check_resident(resident, kernel_view(args))
+    return _prepare_wall_rows!(w, pg, backend)
+end
 _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
-    (_body_scratch!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
+    (_prepare_load_budget!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
 
 # The block pipeline: the state arrays are block-major, `nb` elements per particle (`_Blocked`); the positions, volumes,
 # MOOD masks and the source parameters are per particle. With a `MirrorBC` that reduces over the blocks (the kinetic
 # walls) the block-major scratch of the mirrored states and the wall parameters per tag count too: they are made for
 # the grid's conditions first (a full copy of the state grew outside the reservation at the first wall pass).
 function _prepare_budget!(ts::BlockTimeStepper, pg)
-    _body_scratch!(ts.pde, pg)
+    _prepare_load_budget!(ts.pde, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
-    _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
+    _tag_list!(ts, pg, 0; budgeting = true); _tag_list!(ts, pg, -1; budgeting = true)   # (the flux pass's lists)
     _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)
-    # The scratch is reused across launches. A block wall can fit a group of tags in one launch.
-    # A count of −1 means no condition uses this buffer, including on a cloud that grows.
-    target_rows, wall_rows = -1, -1
+    # Cached fits keep all their rows. Other runs reuse the largest span of each buffer.
+    reuse = _reuse_ghost_fits(ts, pg)
+    target_rows, wall_rows = -1, -1       # −1: no condition needs the buffer
     for (tag, bc) in pg.geometry.bc_map
         bc isa Union{ExtrapolationBC, MirrorBC} || continue
-        _, n = _tag_list!(ts, pg, tag)
+        _, n = _tag_list!(ts, pg, tag; budgeting = true)
         if _is_block_wall(bc, ts.pde)
             _wall_params!(ts, bc, tag, ts.pde)
             group = _wall_group(pg.geometry, tag, bc)
-            length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group))
+            tag == first(group) || continue
+            length(group) > 1 && ((_, n) = _tag_list!(ts, pg, group; budgeting = true))
         end
-        target_rows = max(target_rows, n)
+        target_rows = reuse ? max(target_rows, 0) + n : max(target_rows, n)
         if bc isa MirrorBC && uses_wall_state(bc.op)
-            wall_rows = max(wall_rows, n)
+            wall_rows = reuse ? max(wall_rows, 0) + n : max(wall_rows, n)
             ensure_capacity!(ts.ghost_scratch_w, 1)
         end
     end
@@ -171,9 +223,13 @@ _held_bytes(x) = 0                                          # (a geometry versio
 _element_bytes(b::_Blocked) = b.nb * _element_bytes(b.g)
 
 _buffer(g::Growable) = g
-_buffer(b::Union{_Blocked, _GhostShare, _GhostFitWeights}) = b.g
+_buffer(b::Union{_Blocked, _GhostShare, _GhostFitWeights, _WallSlots}) = b.g
 _capacity(::Growable, n) = n
 _capacity(b::_Blocked, n) = b.nb * n
+_budget_slot_capacity(b, slots, layout) = _capacity(b, slots)
+_budget_slot_capacity(b::_WallSlots, slots, ::Nothing) = b.used
+# With changing geometry any row can enter a wall ring. Its reverse layout is bounded by the neighbour capacity.
+_budget_slot_capacity(b::_WallSlots, slots, layout) = slots
 _capacity(b::_GhostShare, n) = max(b.nb * cld(n * b.ng, b.N), 1)
 _particle_capacity(b, n, slots, layout) = _capacity(b, n)
 _particle_capacity(b::_GhostFitWeights, n, slots, ::Nothing) = clamp(b.rows, 0, n) * b.stride
@@ -207,16 +263,25 @@ end
     memory_estimate(pg::ParticleGrid, objs...; particles = pg.meta.N, slots = _slots_needed(pg)) -> NamedTuple
 
 Prices registered grid, stepper and interpolator buffers for the current layout. Supplying `particles`
-or `slots` prices a reservation of those capacities. Ghost-fit scratch prices the largest launch
-that uses each array. For growable reservations, every particle may be in one such launch and
-use the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
+or `slots` prices a reservation of those capacities. Reused ghost fits reserve the sum of the rows
+across fitted groups, counted separately for target and wall-point weights. With reuse disabled,
+each weight array is sized for its largest launch. Growable reservations allow every particle in
+one such launch and use the largest stencil the reservation can hold. The reported `per_particle` and `per_slot` rates
 describe the current stencil and ghost share. The total `bytes` prices the integer ghost rows and, for a
 reservation, the full stencil allowance. It includes `fixed` bytes for such arrays as the cell list and
 per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
+After a boundary change, the estimate describes the new layout. Existing reserved buffers keep
+their capacities until the next `reserve!`. Reserve again before stepping after replacing a
+per-block wall operator with one that reduces over blocks, since it can allocate a new wall
+parameter buffer for the existing tag.
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
+Include optional static patch scratch with [`prepare_patch_loads!`](@ref) before estimating or reserving.
 The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
+The estimate covers registered array payloads. Temporary device query and donor-map arrays used by
+unreserved moving-boundary sweeps are outside this estimate. A device grid fixed by [`reserve!`](@ref)
+uses the host sweep and avoids those arrays. A `BlockDevices` run also holds the capacities of
 `BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps, or one sum per ghost
 on the [wall sum path](@ref wall_partial_type)) and
 `BlockPart.scratch` (device reduction exchange arrays). The host also holds cached ghost lists and
@@ -235,9 +300,15 @@ function memory_estimate(pg::ParticleGrid, objs...; particles::Union{Int, Nothin
     exact = _exact_run(pg)
     layout = reservation && !exact ? eltype(pg.neighbor.ranges) : nothing
     bytes = Int(_budget_bytes(budget, big(particles), big(slots), layout, true))
-    allocated = Int(_budget_bytes(budget, big(particles), big(slots), layout, exact))
-    return (; bytes, budget.per_particle, budget.per_slot, budget.fixed, particles, slots, allocated)
+    allocated = _budget_bytes(budget, big(particles), big(slots), layout, exact)
+    if !reservation
+        allocated += sum(_retained_wall_bytes, budget.slots; init = 0)
+    end
+    return (; bytes, budget.per_particle, budget.per_slot, budget.fixed, particles, slots, allocated = Int(allocated))
 end
+
+_retained_wall_bytes(::Any) = 0
+_retained_wall_bytes(b::_WallSlots) = b.g.fixed ? max(0, length(b.g) - b.used) * _element_bytes(b) : 0
 
 _budget_particle_buffers(o, pg, moving) = particle_buffers(o, moving)
 _budget_particle_buffers(ts::BlockTimeStepper, pg, moving) =
@@ -261,7 +332,7 @@ end
 function _budget_bytes(budget, n, slots, layout, exact::Bool)
     priced(g, count) = ceil(BigInt, count * _growth(g, exact)) * _element_bytes(g)
     particle_bytes = sum(b -> priced(_buffer(b), _particle_capacity(b, n, slots, layout)), budget.particles; init = 0)
-    slot_bytes = sum(b -> priced(_buffer(b), _capacity(b, slots)), budget.slots; init = 0)
+    slot_bytes = sum(b -> priced(_buffer(b), _budget_slot_capacity(b, slots, layout)), budget.slots; init = 0)
     # `fixed` already includes the extra range sentinel.
     range_bytes = priced(budget.ranges, n + 1) - _element_bytes(budget.ranges)
     return budget.fixed + particle_bytes + slot_bytes + range_bytes
@@ -278,7 +349,8 @@ Marks the run on `pg` as one that cannot grow its buffers (a static grid: no gri
 adaptivity; the caller decides, HyperCloud's runners for the block form): every buffer of the grid and of `objs` is
 sized exactly when it grows, without the headroom `GROWTH_HEADROOM`, and so are the buffers made later for the grid (a
 `BlockState`, the buffers of a block stepper at its first step). The grid keeps fixed reservations. Other existing grid buffers
-shrink to their live lengths if they have spare capacity. A growable buffer normally takes 25 % headroom.
+and wall-row buffers prepared by a memory estimate shrink to their live lengths if they have spare capacity.
+A growable buffer normally takes 25 % headroom.
 `memory_estimate(…).allocated` accounts for the headroom of the registered buffers.
 """
 function _exact_sizes!(pg::ParticleGrid, objs...)
@@ -289,9 +361,21 @@ function _exact_sizes!(pg::ParticleGrid, objs...)
     foreach(g -> _cut!(g, N), particle_buffers(pg, false))
     foreach(g -> _cut!(g, _slots_needed(pg)), slot_buffers(pg))
     _cut!(pg.neighbor.ranges, N + 1)
+    foreach(o -> _cut_wall_rows!(o, N), objs)
     return nothing
 end
 _cut!(g::Growable, n::Int) = (length(g.data) > n && !g.fixed && (g.data = _resized(g.data, n)); nothing)
+_cut_wall_rows!(::Any, n) = nothing
+_cut_wall_rows!(m::MUSCL, n) = _cut_wall_rows!(m.flux, n)
+function _cut_wall_rows!(w::WallFaces, n)
+    for g in _wall_row_buffers(w)
+        if length(g) > n && !g.fixed
+            w.host.rows_version = -1
+            _cut!(g, n)
+        end
+    end
+    return nothing
+end
 function _mark_exact!(pg::ParticleGrid, objs...)
     moving = _is_moving(pg)
     pg.neighbor.ranges.exact = true
@@ -332,7 +416,8 @@ and the new array at the same time). Call it on the objects of the run that live
 after construction and before the first step. `slots_per_particle` defaults to what the current
 neighbour lists occupy (the host grid's search is the "CPU pretest" of the run); raise it for a moving or
 adaptive run whose neighbourhoods grow. Reserve again before stepping after a change of boundary
-operators that requires more ghost-fit scratch. Throws an `ArgumentError` if the current particle count or
+operators that requires more ghost-fit scratch or a new boundary group list, even when the number of fit
+rows stays the same. Throws an `ArgumentError` if the current particle count or
 neighbour lists do not fit the limit. Returns `(; particles, slots, bytes, limit)`: the reserved
 capacities and the bytes the buffers occupy.
 
@@ -376,12 +461,16 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
         "raise `slots_per_particle` (now $slots_per_particle, the lists occupy $(_slots_per_particle(pg)))"))
 
     bytes = Int(bytes_for(particles))
+    # A reservation can shrink or repurpose the buffers that hold a fitted wall group's weights.
+    for obj in objs
+        obj isa BlockTimeStepper && (obj.ghost_fit_cache.version = -1)
+    end
     _reserve_ranges!(pg.neighbor, particles)            # N + 1 entries, the new tail marked empty
     for b in budget.particles
         _reserve!(_buffer(b), Int(_particle_capacity(b, big(particles), big(slots), layout)))
     end
     for b in budget.slots
-        _reserve!(_buffer(b), _capacity(b, slots))
+        _reserve!(_buffer(b), _budget_slot_capacity(b, slots, layout))
     end
     for (g, n) in budget.buffers
         _reserve!(g, n)
