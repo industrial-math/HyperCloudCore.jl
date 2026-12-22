@@ -427,7 +427,7 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
         hc = HyperCloudCore
         eq = DiscreteTransport(Val(2), [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)])
         function build_fit_test(criterion = NoMOOD(); exact = true)
-            bc = Dict{Int, AbstractBoundaryCondition}(1 => ExtrapolationBC(2), 2 => MirrorBC(WallSumOp()))
+            bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(WallSumOp(); degree = 2), 2 => MirrorBC(WallSumOp()))
             pg = block_pg_1d(40, 2; bc, jitter = 0.05)
             exact && hc._exact_sizes!(pg)
             bs = BlockState(eq, pg)
@@ -453,7 +453,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             objs = (run.pg, run.ts, run.bs, run.sc)
             bytes = memory_estimate(objs...).bytes
             reserve!(objs...; limit = bytes, tolerance = 0)
-            @test length(run.ts.ghost_geom.wt) == run.pg.meta.N_ghost * (run.pg.meta.max_nb + 1)
+            weight_entries = run.pg.meta.N_ghost * (run.pg.meta.max_nb + 1)
+            @test length(run.ts.ghost_geom.wt) == length(run.ts.ghost_geom.wt_w) == weight_entries
             @test fit_step(run, 0.0) == 2
             ck = checkpoint_state(run.pg, run.bs)
             @test fit_step(run, 0.01) == 0
@@ -470,6 +471,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             # Replacing a boundary condition keeps the geometry version but changes the fitted points or degree.
             run.pg.geometry.bc_map[1] = MirrorBC(; degree = 2)
             @test fit_step(run, 0.04) == 2
+            reserve!(objs...; limit = bytes, tolerance = 0)
+            @test fit_step(run, 0.05) == 2
             @test fit_step(build_fit_test(; exact = false), 0.0) == 6
             @test fit_step(build_fit_test(MOODu1(1e-3)), 0.0) >= 6
         finally

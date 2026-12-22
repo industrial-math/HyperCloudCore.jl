@@ -377,6 +377,10 @@ function reserve!(pg::ParticleGrid, objs...; limit::Integer, tolerance::Real = 0
         "raise `slots_per_particle` (now $slots_per_particle, the lists occupy $(_slots_per_particle(pg)))"))
 
     bytes = Int(bytes_for(particles))
+    # A reservation can shrink or repurpose the buffers that hold a fitted wall group's weights.
+    for obj in objs
+        obj isa BlockTimeStepper && (obj.ghost_fit_cache.version = -1)
+    end
     _reserve_ranges!(pg.neighbor, particles)            # N + 1 entries, the new tail marked empty
     for b in budget.particles
         _reserve!(_buffer(b), Int(_particle_capacity(b, big(particles), big(slots), layout)))
