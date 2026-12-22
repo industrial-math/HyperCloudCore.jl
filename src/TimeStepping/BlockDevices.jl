@@ -143,6 +143,9 @@ with the single stepper to round-off because the per-part partial sums are group
 The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
 buffers have a separate footprint. `checkpoint_state` stores the global block order, and `restore_checkpoint!`
 can distribute it over a different number of parts.
+
+Boundary passes use the first part's boundary map. Every step checks that each part has the same
+tags and condition objects (`===`). Update the maps together when changing a condition.
 """
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
@@ -444,6 +447,7 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 # exchanges below where a phase reduces over all blocks of a particle
 # =========================================================================
 function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
+    _check_split_bc_maps(devs.parts)
     if _CHUNK_E2[] && length(devs.parts) == 1
         pt = only(devs.parts)
         plan = _storage_plan(pt.ts, pt.pg)
@@ -456,6 +460,24 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     geom = first(devs.parts).pg.geometry
     has_moving_pieces(geom) && return _step_moving_parts!(devs, time, dt, has_free_bodies(geom))
     return _step_parts!(devs, devs.parts, devs.pde, time, dt)
+end
+
+# Read the map through the concrete part type, even for a Vector{BlockPart}.
+_part_bc_map(pt::BlockPart) = pt.pg.geometry.bc_map
+
+function _check_split_bc_maps(parts)
+    ref = _part_bc_map(first(parts))::Dict{Int, AbstractBoundaryCondition}
+    for k in 2:length(parts)
+        bcs = _part_bc_map(parts[k])::Dict{Int, AbstractBoundaryCondition}
+        bcs === ref && continue
+        length(bcs) == length(ref) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same boundary tags as part 1"))
+        for (tag, bc) in ref
+            get(bcs, tag, nothing) === bc ||
+                throw(ArgumentError("BlockDevices: part $k needs the same boundary condition as part 1 for tag $tag"))
+        end
+    end
+    return nothing
 end
 
 # =========================================================================

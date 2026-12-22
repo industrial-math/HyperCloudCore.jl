@@ -300,4 +300,9 @@ HyperCloudCore.foreach_particle(body::F, b::RecordingBackend, N::Int, args::Tupl
     (HyperCloudCore.record_launch!(b.launches, body, args); foreach_particle(body, PolyesterBackend(), N, args))
 struct CountingBackend <: HyperCloudCore.ExecutionBackend end
 const LAUNCHES = Ref(0)
-HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple) = (LAUNCHES[] += 1; foreach_particle(body, PolyesterBackend(), N, args))
+const GHOST_GEOMETRY_LAUNCHES = Ref(0)
+function HyperCloudCore.foreach_particle(body, ::CountingBackend, N::Int, args::Tuple)
+    LAUNCHES[] += 1
+    body === HyperCloudCore._ghost_geometry_body! && (GHOST_GEOMETRY_LAUNCHES[] += 1)
+    return foreach_particle(body, PolyesterBackend(), N, args)
+end
