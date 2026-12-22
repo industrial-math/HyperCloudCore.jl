@@ -233,9 +233,10 @@ changes the diffuse population. A constant slide must be tangent to every active
 tag. For a curved patch use [`wall_velocity_field`](@ref), sampled and projected at each foot.
 
 With reciprocal neighbours, positive mass quadrature, fixed MLS volumes and opposing volume-weighted
-coefficients of the unbooked plain pairs, the return cancels the volume-weighted mass rate to
-roundoff at each complete stage. Enable `conservative_plain_weights = true` to project the
-plain weights when necessary. The check covers integrated mass in a closed domain. Individual ghost
+coefficients of the unbooked plain pairs, the return cancels the volume-weighted transport mass rate
+to roundoff at each complete stage. Sources contribute their own mass rates. Enable
+`conservative_plain_weights = true` to project the plain weights when necessary. The check covers
+integrated mass in a closed domain. Individual ghost
 slots can carry raw mass and the wall can exchange momentum and energy with the gas.
 
 Use a static cloud and surface, a single discrete-velocity gas, `RusanovFlux()`, streamed MUSCL2,
