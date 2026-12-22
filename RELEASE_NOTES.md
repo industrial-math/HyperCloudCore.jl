@@ -7,6 +7,9 @@ break.
 
 ## Unreleased
 
+- Conservative wall faces pack reverse vectors for the three wall rings. Savings depend on the share of slots
+  outside those rings. Growable reservations budget every reverse slot and one row index per particle.
+
 ## 0.12.3 (2026-12-21)
 
 - Call `check_geometry(geom, dx, R)` to screen CAD-derived domains before building a particle cloud.
