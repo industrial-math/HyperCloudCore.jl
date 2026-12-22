@@ -318,7 +318,7 @@ end
         pg = first(devs.parts).pg
         # In Float64, ((2^54 + 1) - 2^54) + 2 = 2. In reverse order the sum is 4.
         partials = (2.0^54, 1.0, -2.0^54, 2.0)
-        moments!(out, pt, _) = fill!(parent(out), SVector(0.0, 0.0, partials[first(pt.bs.blocks)]))
+        moments!(out, ids, n, pt, _) = fill!(view(out, 1:n), SVector(0.0, 0.0, partials[first(pt.bs.blocks)]))
         N, c = pg.meta.N, pg.core
         expected, _ = body_load(eq, pg, only(pg.geometry.pieces), fill(SVector(0.0, 0.0, 2.0), N),
                                 c.positions, c.is_boundary, 0.0)

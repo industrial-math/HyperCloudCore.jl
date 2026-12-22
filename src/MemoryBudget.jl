@@ -33,10 +33,24 @@ particle_buffers(pg::ParticleGrid, ::Bool) = (
     pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.float_buffer2,
     pg.shared.bit_buffer, pg.shared.int_buffer,
     pg.neighbor.counts, pg.neighbor.offsets, pg.bins.cell_particles, pg.bins.bin_of,
-    # (the stress moments of the particles for the load on free bodies, once a stepper has made them: `_body_scratch!`)
-    (b.scratch for b in free_bodies(pg) if b.scratch isa Growable)...)
+    Iterators.flatten((b.scratch.rows, b.scratch.moments) for b in free_bodies(pg) if b.scratch isa _LoadScratch)...)
 slot_buffers(pg::ParticleGrid) = (pg.neighbor.indices, pg.neighbor.weights, pg.neighbor.distances)
-fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors)
+fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors,
+    (b.scratch.count for b in free_bodies(pg) if b.scratch isa _LoadScratch)...)
+fixed_buffers(pg::ParticleGrid) = Tuple(Iterators.flatten(
+    ((b.scratch.facets, length(b.scratch.facets)), (b.scratch.tags, length(b.scratch.tags)))
+    for b in free_bodies(pg) if b.scratch isa _LoadScratch))
+
+function _prepare_load_budget!(eq, pg)
+    scratch = _body_scratch!(eq, pg)
+    scratch === nothing && return nothing
+    spacing = minimum(pg.meta.dx) / 2
+    nfacets = maximum(length(_surface!(pc.motion, pc.shape, spacing, pg.geometry).points)
+                      for pc in pg.geometry.pieces if pc.motion isa RigidBody)
+    ensure_capacity!(scratch.facets, nfacets)
+    ensure_capacity!(scratch.tags, count(!iszero, pg.geometry.piece_of_tag))
+    return nothing
+end
 
 # The stage buffers from their declaration (`StageBuffers`): the state buffers `nb` entries per particle (`_Blocked`), the
 # positions and volumes of a moving grid and the MOOD masks one, the diagnostics per (particle, block)
@@ -69,14 +83,14 @@ _wall_budget!(w::WallFaces, K_stages) = foreach(i -> _wall_applied!(w, UInt(i), 
 # `memory_estimate` prices and `reserve!` freezes them)
 _prepare_budget!(::Any, pg) = nothing
 _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
-    (_body_scratch!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
+    (_prepare_load_budget!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
 
 # The block pipeline: the state arrays are block-major, `nb` elements per particle (`_Blocked`); the positions, volumes,
 # MOOD masks and the source parameters are per particle. With a `MirrorBC` that reduces over the blocks (the kinetic
 # walls) the block-major scratch of the mirrored states and the wall parameters per tag count too: they are made for
 # the grid's conditions first (a full copy of the state grew outside the reservation at the first wall pass).
 function _prepare_budget!(ts::BlockTimeStepper, pg)
-    _body_scratch!(ts.pde, pg)
+    _prepare_load_budget!(ts.pde, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
     _tag_list!(ts, pg, 0); _tag_list!(ts, pg, -1)          # (the flux pass's lists of interior and boundary particles)
     _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)

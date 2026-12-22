@@ -572,31 +572,63 @@ function _cloud_difference(p1::BlockPart, pk::BlockPart, k::Int)
     return "the checksums of parts 1 and $k"
 end
 
-# The load on the free bodies on a split state (`_advance_free_bodies!`): the stress moments of every particle over the
-# part's blocks, summed over the parts on the host in part order. The bodies are host objects of the geometry and are
-# advanced from the sums once per distinct geometry: the parts of a `device_grid` share it, copied host grids have one each.
-@inline function _part_stress_moments_body!(p, out, Y, eq, N, nb, off)
-    @inbounds out[p] = _sum_blocks(block_stress_moments, (eq,), Y, N, nb, off, p)
-    return nothing
+# Every part has the same ordered cloud. Select donors on the first part, then form each part's
+# compact partial stresses using those indices. Sum over the parts in the original order.
+_part_stress_moments!(out, ids, n, pt::_BlockStepPart, eq) =
+    _part_load_moments!(out, ids, n, pt, eq, parent(_part_stage(pt, 1)))
+_part_state_stress!(out, ids, n, pt::BlockPart, eq) =
+    _part_load_moments!(out, ids, n, pt, eq, _part_state(pt))
+
+function _part_load_moments!(out, ids, n, pt, eq, Y)
+    foreach_particle(_load_block_stress!, get_backend(), n,
+                     (out, ids, Y, _keq(pt.ts, eq), pt.pg.meta.N, _num_local(pt.ts), _block_offset(pt.ts)))
 end
-_part_stress_moments!(out, pt::_BlockStepPart, eq) =
-    foreach_particle(_part_stress_moments_body!, get_backend(), pt.pg.meta.N,
-                     (out, parent(_part_stage(pt, 1)), _keq(pt.ts, eq), pt.pg.meta.N, _num_local(pt.ts), _block_offset(pt.ts)))
+
+function _split_compact_load(moments!, devs::BlockDevices, parts, eq, load, tags, scratch)
+    p1 = first(parts)
+    pg = p1.pg
+    rows, bytes = _on_part(p -> _load_donors!(scratch, p.pg, load, tags), p1)
+    n = length(rows)
+    S = eltype(scratch.moments)
+    n == 0 && return _finish_compact_load(eq, pg, load, rows, S[], bytes)
+    ids = first.(rows)
+    _foreach_part(parts) do pt
+        dst = pt.pg.shared.int_buffer
+        ensure_capacity!(dst, n)
+        copyto!(dst, 1, ids, 1, n)
+        moments!(_part_scratch!(pt, S, n), dst, n, pt, eq)
+    end
+    values = _host_reduce!(+, devs, (:load, S), S, zero(S), pt -> parent(pt.scratch[S]::Growable{S}), n)
+    return _finish_compact_load(eq, pg, load, rows, values, bytes + n * sizeof(S) * length(parts))
+end
+
 function _advance_bodies_from_load!(devs::BlockDevices, parts, eq, time, dt, moments!::F) where {F}
-    N = first(parts).pg.meta.N
-    S = stress_moments_type(eq)
-    sums = nothing
-    if S !== nothing
-        _foreach_part(pt -> moments!(_part_scratch!(pt, S, N), pt, eq), parts)
-        sums = _host_reduce!(+, devs, S, S, zero(S), pt -> parent(pt.scratch[S]::Growable{S}), N)
+    p1 = first(parts)
+    first_geom = p1.pg.geometry
+    loads = map(first_geom.pieces) do pc
+        (pc.motion isa RigidBody && stress_moments_type(eq) !== nothing) || return nothing
+        quad = _body_quadrature(p1.pg, pc, time)
+        tags = findall(==(quad.piece), first_geom.piece_of_tag) .- 1
+        scratch = _on_part(p -> _body_scratch!(eq, p.pg), p1)
+        result = _split_compact_load(moments!, devs, parts, eq, quad, tags, scratch)
+        (result.force, result.torque)
     end
     advanced = Base.IdSet{Any}()
     for pt in parts
-        pt.pg.geometry in advanced && continue
-        push!(advanced, pt.pg.geometry)
-        _on_part(p -> advance_bodies!(eq, p.pg, time, dt, _HostMoments(sums)), pt)
+        geom = pt.pg.geometry
+        geom in advanced && continue
+        push!(advanced, geom)
+        load = stress_moments_type(eq) === nothing ? nothing : pc -> loads[findfirst(p -> p === pc, geom.pieces)]
+        _advance_bodies!(pt.pg, time, dt, load)
     end
     return nothing
+end
+
+function patch_load(devs::BlockDevices, patch::PatchLoad)
+    p1 = first(devs.parts)
+    load = _patch_quadrature(p1.pg, patch)
+    scratch = _on_part(p -> _patch_scratch(devs.pde, p.pg), p1)
+    return _split_compact_load(_part_state_stress!, devs, devs.parts, devs.pde, load, patch.tag, scratch)
 end
 
 _exchange_part(::BlockDevices, pt::BlockPart) = pt

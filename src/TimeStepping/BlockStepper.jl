@@ -1141,7 +1141,8 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
     parts = (_OnePart(pg, ts, bs, _storage_plan(ts, pg)),)
     if has_free_bodies(pg.geometry)
         _step_parts!(_NoExchange(), parts, eq, time, dt,
-                     (out, Y) -> foreach_particle(_block_stress_moments_body!, get_backend(), pg.meta.N, (out, Y, _keq(ts, eq), pg.meta.N, nb)))
+                     (out, ids, n, Y) -> foreach_particle(_load_block_stress!, get_backend(), n,
+                                                           (out, ids, Y, _keq(ts, eq), pg.meta.N, nb, 0)))
     else
         _step_parts!(_NoExchange(), parts, eq, time, dt)
     end
@@ -1790,4 +1791,15 @@ end
     @inbounds w.slot[p] += r
     eq.b == w.first && (@inbounds w.out[p] = out)
     return nothing
+end
+
+function patch_load(eq, pg::ParticleGrid, patch::PatchLoad, bs::BlockState)
+    bs.N[] == pg.meta.N || throw(ArgumentError("patch_load: block state and grid particle counts differ"))
+    first(bs.blocks) == 1 && bs.nb == num_blocks(eq) ||
+        throw(ArgumentError("patch_load: supply all blocks, or call patch_load with BlockDevices"))
+    load = _patch_quadrature(pg, patch)
+    keq = kernel_tables(typeof(parent(bs.data)).name.wrapper, eq)
+    return _compact_load(eq, pg, load, patch.tag, _patch_scratch(eq, pg)) do out, ids, n
+        foreach_particle(_load_block_stress!, _launch_backend(pg), n, (out, ids, bs.data, keq, bs.N[], bs.nb, 0))
+    end
 end

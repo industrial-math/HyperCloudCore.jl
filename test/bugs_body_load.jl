@@ -227,3 +227,62 @@ end
         @test norm(F - Fq) < 1e-12 && isapprox(F, -0.04g; rtol = 2e-3)
     end
 end
+
+@testset "Compact load donors and fixed patch traction on KA" begin
+    H = HyperCloudCore
+    old = get_backend()
+    try
+        for T in (Float32, Float64), periodic in (false, true)
+            h = T(1 / 32)
+            ctr = SVector(T(0.26), T(0.53))
+            disc = Ball(Tuple(ctr), T(0.12))
+            body = free_body(Tagged(disc, 7); mass = 1, center = Tuple(ctr), inertia = 0.02)
+            box = Cuboid((zero(T), zero(T)), (one(T), one(T)); open = periodic)
+            bc = Dict{Int, AbstractBoundaryCondition}(tag => MirrorBC(ReflectOp()) for tag in (1, 2, 3, 4, 7))
+            geometry(piece) = GeometricDomain(box - piece; mins = (0, 0), maxs = (1, 1), is_periodic = periodic, bc_map = bc)
+            grid(piece) = ParticleGrid(geometry(piece), (h, h), ExponentialWeightFunction(one(T), T(2.5) * h), 4)
+            eq = DiscreteTransport(Val(4), [(1, 0), (-1, 0), (0, 1), (0, -1)]; T)
+            pg = grid(body)
+            N = pg.meta.N
+            p, ghosts = pg.core.positions[1:N], pg.core.is_boundary[1:N]
+            for (i, x) in enumerate(p)
+                pg.rhos[i] = State{4, T}(1 + x[1], 1 + x[1], 1 + x[2], 1 + x[2])
+            end
+            m = [stress_moments(eq, pg.rhos[i]) for i in 1:N]
+            ref = body_load(eq, pg, body, m, p, ghosts, zero(T))
+            set_backend!(H.KA.CPU())
+            out = H._compact_body_load(eq, pg, body, zero(T)) do dst, ids, n
+                foreach_particle(H._load_stress!, get_backend(), n, (dst, ids, pg.rhos, eq))
+            end
+            @test (out.force, out.torque) == ref
+            @test norm(out.force) > T(0.01)
+            quads = H._body_quadrature(pg, body, zero(T))
+            take(i) = (!ghosts[i] || pg.core.tags[i] == 7) && any(eachindex(quads.points)) do j
+                dx = H._wrapped_diff(p[i], quads.points[j], pg.domain.L_wrap, pg.domain.invL_wrap)
+                sum(abs2, dx) < pg.meta.R^2 &&
+                    (!ghosts[i] || H._align_weight(sum(pg.core.normals[i] .* quads.normals[j])) > zero(T))
+            end
+            @test out.ghost_donors == count(i -> ghosts[i] && take(i), 1:N) > 0
+            @test out.interior_donors == count(i -> !ghosts[i] && take(i), 1:N) > 0
+            @test out.host_bytes < N * (sizeof(eltype(m)) + 2sizeof(eltype(p)) + sizeof(Int) + sizeof(Bool))
+
+            pg0 = grid(Tagged(disc, 7))
+            for i in 1:pg0.meta.N
+                x = pg0.core.positions[i]
+                pg0.rhos[i] = State{4, T}(1 + x[1], 1 + x[1], 1 + x[2], 1 + x[2])
+            end
+            patch = PatchLoad(7, zip(quads.points, quads.normals, quads.weights); center = ctr)
+            static = patch_load(eq, pg0, patch)
+            n0, c0 = pg0.meta.N, pg0.core
+            p0, isb0 = c0.positions[1:n0], c0.is_boundary[1:n0]
+            m0 = [stress_moments(eq, pg0.rhos[i]) for i in 1:n0]
+            ghost0 = [isb0[i] && c0.tags[i] == 7 for i in 1:n0]
+            full = H._integrate_load(eq, pg0, H._patch_quadrature(pg0, patch), p0, c0.normals, m0, ghost0, isb0, n0)
+            @test (static.force, static.torque) == full
+            @test static.ghost_donors > 0 && static.interior_donors > 0
+            @test_throws ArgumentError patch_load(eq, pg, patch)
+        end
+    finally
+        set_backend!(old)
+    end
+end
