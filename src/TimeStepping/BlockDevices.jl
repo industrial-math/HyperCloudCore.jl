@@ -2,8 +2,8 @@
 # A BLOCK STATE SPLIT OVER DEVICES (the velocity decomposition)
 #
 # Every device holds the whole particle cloud and a range of blocks of the state, with its own stage buffers and
-# scheme; the flux of a block depends on that block alone, so the right-hand side needs no exchange. What couples the
-# blocks are per-particle reductions (the source parameters, the frame velocity of a moving grid, the cross-block
+# scheme. The ordinary flux of a block depends on that block alone. What couples the
+# blocks are per-particle reductions (the conservative wall flux, the sources, the frame velocity, the cross-block
 # admissibility of MOOD, the kinetic walls' parameters): the devices exchange their partial sums, (D + 2) N numbers
 # at a time, through host buffers (summed in part order), plus the MOOD flags (an OR) and, for a kinetic wall whose
 # operator reads other blocks of a ghost, the mirrored ghost rows (copied device to device; a wall whose reduction is a
@@ -120,6 +120,11 @@ device, the mirrored ghost rows of the kinetic walls:
   cross-block rows retain the full gather. An operator that opts out with `wall_apply_reads_blocks` receives
   `nothing` for `Y` and uses `U` for its own mirrored block. Each part then gathers rows only for its ghost share.
   With a [`wall_partial_type`](@ref) as well, the parts exchange one partial sum per ghost through the host and no rows.
+- for pairwise conservative wall faces with prescribed, static faces, the parts sum incident half fluxes across
+  blocks before closing the wall pairs. Then they sum the band residuals in part order and share one set of
+  emission factors. Build a separate [`WallFaces`](@ref) on each part with `first_block = first(blocks)`.
+  Construction checks that the parts have identical closing tags and prescribed face parameters.
+  The first exchange after each list build checks that the ordered layer and band index lists match.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
 Julia runs with several threads (start it with at least as many threads as parts). Construct the object on the task
@@ -136,8 +141,9 @@ and checksums of the ordered geometry after each sweep, including each synchroni
 free body is the sum of the parts' partial stress
 moments ([`block_stress_moments`](@ref)), formed on the host in part order. The parts' grids must have matching pieces
 and motions, and moving pieces require a static interior (`NoGridMover`). Share the entire geometry across parts or
-give each geometry independent copies of its free bodies. A split state refuses conservative wall faces, on static
-and moving walls, and active MOOD diagnostics. Particle adaptivity and reordering are single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
+give each geometry independent copies of its free bodies. Multiple parts require prescribed static conservative
+faces and pairwise closure. Active MOOD diagnostics are unavailable on a split state. Particle adaptivity and
+reordering are single-stepper host events. Whole-state MOOD criteria are unavailable on the block pipeline. The result agrees
 with the single stepper to round-off because the per-part partial sums are grouped differently.
 
 The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
@@ -152,19 +158,61 @@ struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     parts::Vector{P}
     host::Dict{Any, Any}            # a key per exchange type: one host receive array per part and one accumulator
     ghosts::Dict{Any, Any}          # per wall tag (or group of tags): (the ghost indices, the geometry version they belong to)
+
+    function BlockDevices{D, W, T, EQ, P}(eq::EQ, parts::Vector{P}) where {D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
+        _validate_block_parts(eq, parts)
+        devs = new(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
+        if length(parts) > 1
+            p1 = first(parts)
+            for bc in values(p1.pg.geometry.bc_map)
+                _is_block_wall(bc, eq) || continue
+                _activate(p1)
+                op = _kop(p1.ts, bc)
+                wall_apply_reads_blocks(op, eq) && continue
+                S = wall_partial_type(op, eq)
+                S === nothing || _check_wall_partial(devs, op, _keq(p1.ts, eq), S, uses_wall_state(bc.op))
+            end
+        end
+        return devs
+    end
 end
+
+BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart} =
+    BlockDevices{D, W, T, typeof(eq), P}(eq, parts)
+
 # A caller with the geometry, MOOD settings and flux selection can validate these options before
 # building the parts or fitting their initial states. A diagnostics flag with MOOD off creates no recorder.
-# (`moving_pieces` and `free_bodies` were refused up to 0.11.1; they are accepted for callers written for it.)
-function _validate_split_options(mood::MOOD; wall_faces::Bool, moving_pieces::Bool = false, free_bodies::Bool = false)
-    # The wall face closure on a part would see only that part's blocks.
-    wall_faces &&
-        throw(ArgumentError("BlockDevices: wall faces (`wall_faces`, conservative walls) are not available on a split state"))
+# Keep the legacy flags for downstream callers that validate options before constructing their steppers.
+function _validate_split_options(mood::MOOD; wall_faces::Bool = false, moving_pieces::Bool = false, free_bodies::Bool = false)
     _records_mood_diagnostics(mood) &&
         throw(ArgumentError("BlockDevices: the MOOD diagnostics are not available on a split state (build the steppers without `diagnostics`)"))
     return nothing
 end
-function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W, T, P <: BlockPart}
+_part_wall_faces(pt) = _scheme_flux(pt.ts.stages.divergence_interpolator)
+_has_local_wall_faces(::WallFaces{F, SHARED, LOC}) where {F, SHARED, LOC} = LOC
+function _check_split_wall_faces(walls::WallFaces)
+    _has_local_wall_faces(walls) &&
+        throw(ArgumentError("BlockDevices: conservative wall faces across parts require prescribed static faces (moving or gas-temperature faces are unsupported)"))
+    _has_shared_wall_tags(walls) &&
+        throw(ArgumentError("BlockDevices: conservative wall faces across parts require pairwise closure (omit `shared_wall_tags`)"))
+    return nothing
+end
+function _check_split_face_parameters(parts)
+    descriptors(pt) = _on_part(pt) do p
+        w = _part_wall_faces(p)
+        return Array(w.closing), Array(w.faces)
+    end
+    closing, faces = descriptors(first(parts))
+    for k in 2:length(parts)
+        tags, prescribed = descriptors(parts[k])
+        tags == closing ||
+            throw(ArgumentError("BlockDevices: part $k needs the same conservative closing tags as part 1"))
+        all(i -> !closing[i] || isequal(prescribed[i], faces[i]), eachindex(closing)) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same prescribed wall face parameters as part 1"))
+    end
+    return nothing
+end
+function _validate_block_parts(eq, parts)
     isempty(parts) && throw(ArgumentError("BlockDevices: no parts"))
     nb = num_blocks(eq)
     first(first(parts).bs.blocks) == 1 && last(last(parts).bs.blocks) == nb ||
@@ -176,6 +224,8 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
     N = first(parts).pg.meta.N
     all(pt -> pt.pg.meta.N == N && pt.bs.N[] == N, parts) || throw(ArgumentError("BlockDevices: the parts' grids and states must hold the same particles"))
     p1 = first(parts)
+    w1 = _part_wall_faces(p1)
+    w1 isa WallFaces && length(parts) > 1 && _check_split_wall_faces(w1)
     for (k, pt) in enumerate(parts)
         _check_block_mover(pt.pg.mover)
         pt.ts.pde === eq || pt.ts.pde == eq || throw(ArgumentError("BlockDevices: every part's stepper must be built for the equation"))
@@ -188,7 +238,18 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         (typeof(pt.ts.stages.mood) == typeof(p1.ts.stages.mood) && pt.ts.stages.mood == p1.ts.stages.mood &&
          _checks_substeps(pt.ts.stages) == _checks_substeps(p1.ts.stages)) ||
             throw(ArgumentError("BlockDevices: the parts' steppers must share the MOOD settings (criterion, strategy, `mood_substeps`)"))
-        _validate_split_options(pt.ts.stages.mood; wall_faces = _scheme_flux(pt.ts.stages.divergence_interpolator) isa WallFaces)
+        _validate_split_options(pt.ts.stages.mood)
+        w = _part_wall_faces(pt)
+        (w isa WallFaces) == (w1 isa WallFaces) ||
+            throw(ArgumentError("BlockDevices: every part must use the same wall face closure"))
+        if w isa WallFaces
+            typeof(w) === typeof(w1) && isequal(w.inner, w1.inner) && w.cap == w1.cap ||
+                throw(ArgumentError("BlockDevices: every part must use the same wall face closure"))
+            w.first == first(pt.bs.blocks) ||
+                throw(ArgumentError("BlockDevices: part $k needs wall_faces with first_block = $(first(pt.bs.blocks))"))
+            k > 1 && any(p -> _part_wall_faces(p).half === w.half, view(parts, 1:(k - 1))) &&
+                throw(ArgumentError("BlockDevices: build independent wall faces for every part"))
+        end
         typeof(pt.pg.mover) === typeof(p1.pg.mover) && isequal(pt.pg.mover, p1.pg.mover) ||
             throw(ArgumentError("BlockDevices: part $k needs the same grid mover and parameters as part 1"))
     end
@@ -206,18 +267,8 @@ function BlockDevices(eq::HyperbolicPDE{D, W, T}, parts::Vector{P}) where {D, W,
         throw(ArgumentError("BlockDevices: a Lagrangian mover in the block pipeline needs the equation's `block_moments` (and `finalize_fluid_velocity`)"))
     # Setup can enqueue initial state and grid uploads on the caller's streams.
     _sync_part_streams(parts)
-    devs = BlockDevices{D, W, T, typeof(eq), P}(eq, parts, Dict{Any, Any}(), Dict{Any, Any}())
-    if length(parts) > 1
-        for bc in values(p1.pg.geometry.bc_map)
-            _is_block_wall(bc, eq) || continue
-            _activate(p1)
-            op = _kop(p1.ts, bc)
-            wall_apply_reads_blocks(op, eq) && continue
-            S = wall_partial_type(op, eq)
-            S === nothing || _check_wall_partial(devs, op, _keq(p1.ts, eq), S, uses_wall_state(bc.op))
-        end
-    end
-    return devs
+    w1 isa WallFaces && length(parts) > 1 && _check_split_face_parameters(parts)
+    return nothing
 end
 # Compare the CSG structure as well as the ordered pieces: an identical piece can bound the fluid on
 # either side, and the rest of the domain controls contact, clearance and which particles a sweep uncovers.
@@ -341,6 +392,97 @@ _exchange_sum!(devs::BlockDevices, ::Type{P}, N::Int) where {P} =
     _exchange!(+, devs, P, P, zero(P), pt -> parent(pt.scratch[P]::Growable{P}), N)
 _exchange_max!(devs::BlockDevices{D, W, T}, get::F, N::Int) where {D, W, T, F} = _exchange!(max, devs, (:max, T), T, zero(T), get, N)
 _exchange_or!(devs::BlockDevices, get::F, N::Int) where {F} = _exchange!(|, devs, Bool, Bool, false, get, N)
+
+# Conservative faces exchange only the layer's incident halves and the band's per-species residuals. Every part
+# retains its local residual for partial MOOD passes, where unchanged rows still contribute to the global sum.
+@inline _wall_pack_body!(j, compact, values, list) = (@inbounds compact[j] = values[list[j]]; nothing)
+@inline _wall_unpack_body!(j, values, compact, list) = (@inbounds values[list[j]] = compact[j]; nothing)
+_face_list(pt, name) = getproperty(_wall_split_lists!(_part_wall_faces(pt), pt.pg), name)
+# The geometry pass replaces the cached lists on a rebuild. Compare their active prefixes on the
+# host once per set of lists, before any compact pack or upload uses their positions interchangeably.
+function _check_split_face_lists!(devs, parts)
+    checked = get(devs.host, :face_lists, nothing)
+    if checked !== nothing
+        matching = all(eachindex(parts)) do k
+            lists = _part_wall_faces(parts[k]).host.split
+            lists !== nothing && checked[k].value === lists
+        end
+        matching && return nothing
+    end
+
+    read_lists(pt) = _on_part(pt) do p
+        lists = _wall_split_lists!(_part_wall_faces(p), p.pg)
+        map(((g, n),) -> Array(view(parent(g), 1:n)), (lists.layer, lists.near))
+    end
+    layer, near = read_lists(first(parts))
+    for k in 2:length(parts)
+        other_layer, other_near = read_lists(parts[k])
+        layer == other_layer ||
+            throw(ArgumentError("BlockDevices: part $k needs the same ordered conservative wall layer indices as part 1"))
+        near == other_near ||
+            throw(ArgumentError("BlockDevices: part $k needs the same ordered conservative wall band indices as part 1"))
+    end
+    devs.host[:face_lists] = [WeakRef(_part_wall_faces(pt).host.split) for pt in parts]
+    return nothing
+end
+function _reduce_face_list!(devs::BlockDevices, parts, field, name, ::Type{S}) where {S}
+    _check_split_face_lists!(devs, parts)
+    n = last(_face_list(first(parts), name))
+    n == 0 && return S[]
+    _foreach_part(parts) do pt
+        list, _ = _face_list(pt, name)
+        foreach_particle(_wall_pack_body!, get_backend(), n,
+            (_wall_sums!(pt, S, n), getproperty(_part_wall_faces(pt), field), list))
+    end
+    return _host_reduce!(+, devs, (:face, field, S), S, zero(S), pt -> parent(_wall_sums(pt, S)), n)
+end
+function _upload_face_list!(pt, dest, list, n, values::Vector{S}) where {S}
+    n == 0 && return nothing
+    compact = _wall_sums!(pt, S, n)
+    copyto!(parent(compact), 1, values, 1, n)
+    foreach_particle(_wall_unpack_body!, get_backend(), n, (dest, compact, list))
+    return nothing
+end
+function _parts_flux!(devs::BlockDevices, parts, eq, i, t_i, full, N, faces::WallFaces)
+    length(parts) == 1 && return _parts_flux!(_NoExchange(), parts, eq, i, t_i, full, N, faces)
+    _foreach_part(parts) do pt
+        ts, pg = pt.ts, pt.pg
+        interp = ts.stages.divergence_interpolator
+        prepare_geometry!(interp, pg)
+        nb = _num_local(ts)
+        _wall_before_flux!(_scheme_flux(interp), _keq(ts, eq), _call_table(ts, eq), pg,
+            parent(_part_stage(pt, i)), nb, _launch_width(ts, nb), ts.stages.work.dirty, full)
+    end
+    halves = _reduce_face_list!(devs, parts, :half, :layer, eltype(faces.half))
+    _foreach_part(parts) do pt
+        _upload_face_list!(pt, _part_wall_faces(pt).half, _face_list(pt, :layer)..., halves)
+        ts = pt.ts
+        _launch_flux!(get_backend(), ts, _keq(ts, eq), _call_table(ts, eq), pt.pg, i, t_i, full,
+            N, _num_local(ts), nothing, nothing, Val(false))
+    end
+    residual = _reduce_face_list!(devs, parts, :resid, :near, eltype(faces.resid))
+    leader = first(parts)
+    _on_part(leader) do pt
+        walls = _part_wall_faces(pt)
+        total = _wall_sums!(pt, eltype(walls.resid), N; key = :face_total_residual)
+        _upload_face_list!(pt, total, _face_list(pt, :near)..., residual)
+        _wall_factors!(walls, pt.pg, UInt(i), pt.ts.stages.work.dirty, full, total)
+        list, n = _face_list(pt, :layer)
+        compact = _wall_sums!(pt, eltype(walls.mu), n)
+        foreach_particle(_wall_pack_body!, get_backend(), n, (compact, walls.mu, list))
+        # Hand off the one set of finalized factors. This host accumulator is free after the residual upload.
+        n > 0 && copyto!(residual, 1, parent(compact), 1, n)
+    end
+    # A changed factor can extend MOOD's dirty region past the particles whose fluxes were recomputed.
+    full || _exchange_or!(devs, pt -> parent(pt.ts.stages.work.dirty), N)
+    _foreach_part(parts) do pt
+        walls = _part_wall_faces(pt)
+        pt === leader || _upload_face_list!(pt, walls.mu, _face_list(pt, :layer)..., residual)
+        ts = pt.ts
+        _launch_wall_emission!(get_backend(), ts, _keq(ts, eq), _call_table(ts, eq), pt.pg, i, N, _num_local(ts), walls)
+    end
+    return nothing
+end
 
 # Kernel bodies (see Backend.jl) of the exchanged reductions: the sum of the per-block contributions over the part's `nb`
 # blocks (global block indices `off + 1 … off + nb`), and the finalization from the sums over the parts
@@ -913,8 +1055,8 @@ function _parts_reduce_sums!(devs::BlockDevices, parts, bc::MirrorBC, tag, eq, i
 end
 # The sums of a part, one entry per ghost of the wall, shared by the walls with the same type of sum
 _wall_sums(pt::BlockPart, ::Type{S}) where {S} = pt.rows[(:sums, S)]::Growable{S}
-function _wall_sums!(pt::BlockPart, ::Type{S}, ng::Int) where {S}
-    g = get!(pt.rows, (:sums, S)) do
+function _wall_sums!(pt::BlockPart, ::Type{S}, ng::Int; key = (:sums, S)) where {S}
+    g = get!(pt.rows, key) do
         sums = Growable{S}(_storage(pt))
         sums.exact = pt.ts.donors.exact
         sums

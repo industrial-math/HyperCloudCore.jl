@@ -278,7 +278,8 @@ end
 when none does. `eq` is the equation of the run (the block equation in the block pipeline), `storage` the array type
 of the per-particle arrays, `cap` the upper bound of the factor of the closure, `first_block` the first block of
 the state's range in the block pipeline, `blocks` whether the faces run in the block pipeline (the physics package's
-functions are then called in their block forms).
+functions are then called in their block forms). For [`BlockDevices`](@ref), build a separate set of faces for each
+part and pass its first global block index as `first_block`.
 
 The experimental `shared_wall_tags` tuple chooses conservative faces of a fixed 2-D or 3-D Cuboid. On each
 selected face, a layer particle shares one emission density per species across its ghost slots. An accepted
@@ -330,7 +331,10 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     else
         loc = Growable{Bool}(AT); lhalf = Growable{Bool}(AT)
     end
-    mtab = blocks ? _mass_table(eq, facev[first(tags)], Val(M), T) : Tuple{State{M, T}, Int}[]
+    first_tag = first(tags)
+    # Use the same sample as the flux check when this tag's emission needs a local face.
+    sample = loctag[first_tag] ? q0 : nothing
+    mtab = blocks ? _mass_table(eq, facev[first_tag], Val(M), T, sample) : Tuple{State{M, T}, Int}[]
     return WallFaces{typeof(flux), shared, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, ehalf), adapt(AT, motion),
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
@@ -343,11 +347,11 @@ end
 # physics package's functions: those take the block's velocity weights and species from the equation at a run-time index,
 # and a device kernel copies its whole argument tuple to local memory for an index into it (3.6 kB per work-item of the
 # flux pass next to the walls of the He–Ar lid cavity). Checked on the emission of a wall.
-function _mass_table(eq, face, ::Val{M}, ::Type{T}) where {M, T}
+function _mass_table(eq, face, ::Val{M}, ::Type{T}, local_face) where {M, T}
     tab = map(1:num_blocks(eq)) do b
         e = BlockOf(eq, b)
         m = State{M, T}(ntuple(j -> T(wall_mass(e, State{M, T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))), Val(M)))
-        E = wall_emission(face, e, nothing)
+        E = wall_emission(face, e, local_face)
         (!all(isfinite, E) || abs(_tab_mass(m, E) - wall_mass(e, E)) <= sqrt(eps(T)) * max(sum(abs, E) * maximum(abs, m), floatmin(T))) ||
             throw(ArgumentError("wall_faces: `wall_mass` of block $b is not linear in the state (checked on the emission of a wall)"))
         (m, Int(wall_block_species(eq, b)))
@@ -1242,13 +1246,13 @@ function _wall_key(K_stages, K_E)
     return i === nothing ? objectid(K_E) : UInt(i)
 end
 # The factors after a flux pass: `w.mu` holds what the emission pass has to apply to the right-hand side with the key `key`
-function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::Bool)
+function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::Bool, resid = w.resid)
     N = pg.meta.N
     backend = get_backend()
     idx = pg.neighbor.indices; ranges = pg.neighbor.ranges; V = pg.core.volumes
     foreach_particle(_wall_zz_body!, backend, N, (w.zz, w.out, w.role, V, idx, ranges))
-    foreach_particle(_wall_outer_handover_body!, backend, N, (w.r2, w.resid, w.zz, w.role, idx, ranges))
-    foreach_particle(_wall_handover_body!, backend, N, (w.r2, w.resid, w.out, w.zz, w.role, V, idx, ranges))
+    foreach_particle(_wall_outer_handover_body!, backend, N, (w.r2, resid, w.zz, w.role, idx, ranges))
+    foreach_particle(_wall_handover_body!, backend, N, (w.r2, resid, w.out, w.zz, w.role, V, idx, ranges))
     applied = _wall_applied!(w, key, N)
     foreach_particle(_wall_mu_body!, backend, N, (w.mu, applied, w.r2, w.zz, w.role, idx, ranges, w.cap, dirty, full))
     w.host.passes += 1

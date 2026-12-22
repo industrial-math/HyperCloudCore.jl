@@ -11,10 +11,19 @@ changelog.
 ## [Unreleased]
 
 - The body-load fitting code can precompute weighted linear rows for repeated queries on a static cloud.
+### Added
+
+- Split block steppers support pairwise conservative wall faces with prescribed static faces. They exchange compact layer half fluxes and per-species band residuals in part order and share a single emission correction.
 - Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
   In the 72×72 diffuse BGK disc and static cylinder controls on KA CPU, the load
   downloads fell by over 94% and forces and torques matched the full-cloud fit bit for bit.
 - Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
+
+### Fixed
+
+- The block mass-table check uses the local emission sample when the first conservative wall tag needs a local face.
+- `BlockDevices` validates closing tags and prescribed wall face settings at construction and owns its exchange
+  caches. The first exchange after each list build rejects mismatched ordered layer or band particle indices.
 
 ### Changed
 
