@@ -552,14 +552,15 @@ end
 """
     GhostFitScratch
 
-Per-ghost geometry of the ghost fits of a block-major state, computed once per boundary tag and application
-(`_ghost_geometry_body!`) and reused by every block (`_ghost_apply_body!`): the donor (`0`: none), the degree whose
-moment matrix factorised (`-1`: none, the donor's value is used), and the fit as weights of the stencil's states: its
-value at the target is `Σ_t wt[t] U_t` and at the wall point `Σ_t wt_w[t] U_t` over the donor and its interior
-neighbours. Donors and degrees are indexed by particle. Weight rows follow the active tag list, with
-`max_nb + 1` entries per listed ghost, and the wall-point weights are stored only when the operator
-reads that fit. Every block's fit is then a weighted sum. The standard condition computes the weights
-and sums them at once (`_ghost_fit_body!`). The block stepper keeps these buffers on its storage.
+Per-ghost geometry of the ghost fits of a block-major state, shared by every block (`_ghost_apply_body!`).
+The donor (`0` means none) and the degree whose moment matrix factorised (`-1` uses the donor's value)
+are indexed by particle. Weight rows follow the active tag list, with `max_nb + 1` entries per listed
+ghost. The weights produce the fitted states at the target and wall points as weighted sums over the
+donor and its interior neighbours. Wall-point weights are stored when the operator reads that fit.
+
+On an exact-size static run with an invariant donor order cap, each fit keeps its rows across stages
+and steps. Otherwise fits share the same scratch rows. The standard condition computes the weights
+and sums them at once (`_ghost_fit_body!`).
 """
 struct GhostFitScratch{T, GI <: AbstractVector{Int}, GT <: AbstractVector{T}}
     donor::GI
@@ -583,7 +584,7 @@ _scratch_buffers(g::GhostFitScratch) = (g.donor, g.degree)
 # wall state, the standard fit only when it is requested.
 function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int, eq, t, valQ::Val, op, mirror::Val, bounded::Val,
                                    blocks::UnitRange{Int}, gs::GhostFitScratch; block_offset::Int = 0, out_w = nothing,
-                                   list) where {D, M, T}
+                                   list, cache = nothing) where {D, M, T}
     listed, n = list
     (n == 0 || isempty(blocks)) && return nothing
     valQ = _ghost_degree(valQ, Val(D))
@@ -592,18 +593,25 @@ function _launch_ghost_fit_blocks!(pg::ParticleGrid{D, M, T}, buf, out, tag::Int
     invL = one(T) / minimum(pg.meta.dx)
     gm   = _wall_motion(pg, tag, t)
     S    = pg.meta.max_nb + 1                    # (the stencil of a fit: the donor and its neighbours)
-    wrap = (pg.domain.L_wrap, pg.domain.invL_wrap, invL, S)
     c = pg.core
     backend = get_backend()
     foreach(b -> ensure_capacity!(b, N), _scratch_buffers(gs))
-    ensure_capacity!(gs.wt, n * S)
     wall = out_w !== nothing || (mirror isa Val{true} && _uses_wall_state(op))
-    # Keep one kernel specialization for both cases: dropping the wall array from the fit
-    # changes the target weights by round-off on the KA CPU backend.
-    wall && ensure_capacity!(gs.wt_w, n * S)
-    foreach_particle(_ghost_geometry_body!, backend, n,
-        (listed, gs, wall, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.particle_orders,
-         nb.ranges, nb.indices, nb.weight_func, wrap, gm, tag, valQ, mirror, Val(D)))
+    offsets = cache === nothing ? nothing : get(cache.offsets, listed, nothing)
+    target_row, wall_row = offsets === nothing ? (cache === nothing ? (0, 0) : cache.rows) : offsets
+    wrap = (pg.domain.L_wrap, pg.domain.invL_wrap, invL, S, target_row, wall_row)
+    if offsets === nothing
+        ensure_capacity!(gs.wt, (target_row + n) * S)
+        # Keep the wall array in both specializations: omitting it changes target weights on KA CPU.
+        wall && ensure_capacity!(gs.wt_w, (wall_row + n) * S)
+        foreach_particle(_ghost_geometry_body!, backend, n,
+            (listed, gs, wall, c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.particle_orders,
+             nb.ranges, nb.indices, nb.weight_func, wrap, gm, tag, valQ, mirror, Val(D)))
+        if cache !== nothing
+            cache.offsets[listed] = (target_row, wall_row)
+            cache.rows = (target_row + n, wall_row + (wall ? n : 0))
+        end
+    end
     args = ((PerBlock(buf), _per_block(out), out_w === nothing ? nothing : _per_block(out_w)), gs,
             c.positions, c.is_boundary, c.tags, c.normals, c.wall_distances, c.wall_curvatures,
             nb.ranges, nb.indices, wrap, gm, tag, op, PerBlockEq(eq), mirror, bounded)
@@ -622,13 +630,13 @@ _per_block(x) = PerBlock(x)
     @inbounds begin
         i = listed[row]
         (isb[i] && (tag == 0 || tags[i] == tag)) || return nothing      # (tag 0: a group of walls, every listed ghost)
-        L, Li, invL, S = wrap
+        L, Li, invL, S, target_row, wall_row = wrap
         x_w, x_t = _ghost_points(i, pos, normals, wdist, gm, Val(MIRROR))
         j, q = _ghost_donor(i, x_t, pos, isb, orders, ranges, indices, L, Li, Val(Q), Val(D))
         gs.donor[i] = j
         j == 0 && return nothing
-        q_ok, _ = _fit_weights(Val(Q), q, _StoreWeights(gs.wt, gs.wt_w, (row - 1) * S, wall), x_w, j, x_t, ranges[j], indices,
-                               pos, isb, L, Li, wf, invL)
+        sink = _StoreWeights(gs.wt, gs.wt_w, (target_row + row - 1) * S, (wall_row + row - 1) * S, wall)
+        q_ok, _ = _fit_weights(Val(Q), q, sink, x_w, j, x_t, ranges[j], indices, pos, isb, L, Li, wf, invL)
         gs.degree[i] = q_ok
     end
     return nothing
@@ -658,7 +666,9 @@ end
             _ghost_store!(out, out_w, i, buf[j], buf[j], wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror,
                           bounded)
         else
-            U, Uw, range = _weighted_fit(gs.wt, gs.wt_w, (row - 1) * S, wall, j, buf, ranges[j], indices, isb, bounded)
+            off = (wrap[5] + row - 1) * S
+            off_w = (wrap[6] + row - 1) * S
+            U, Uw, range = _weighted_fit(gs.wt, gs.wt_w, off, off_w, wall, j, buf, ranges[j], indices, isb, bounded)
             _ghost_store!(out, out_w, i, U, Uw, wall, j, buf, ranges, indices, isb, pos, normals, wdist, curvs, gm, op, eq, mirror,
                           bounded, range)
         end
@@ -678,11 +688,11 @@ end
 # weights); the wall-point value with `wall` only. A bounded condition (`Val(true)`) takes the range of the same data in the
 # same pass, `(lo, hi)` (`nothing` otherwise): the clamp of `_ghost_store!` read the stencil once more for each of the two
 # values (on the 3-D cube, 80 neighbours, the fit and the two clamps were three passes over the stencil per (ghost, block)).
-@inline function _weighted_fit(wt, wt_w, off, wall::Bool, j, buf, rg, indices, isb, ::Val{BOUNDED}) where {BOUNDED}
+@inline function _weighted_fit(wt, wt_w, off, off_w, wall::Bool, j, buf, rg, indices, isb, ::Val{BOUNDED}) where {BOUNDED}
     @inbounds begin
         Uj = buf[j]
         U  = wt[off + 1] * Uj
-        Uw = wall ? wt_w[off + 1] * Uj : U
+        Uw = wall ? wt_w[off_w + 1] * Uj : U
         lo, hi = Uj, Uj
         t = 1
         for k in rg
@@ -691,7 +701,7 @@ end
             t += 1
             Um = buf[m]
             U  += wt[off + t] * Um
-            wall && (Uw += wt_w[off + t] * Um)
+            wall && (Uw += wt_w[off_w + t] * Um)
             if BOUNDED
                 lo = min.(lo, Um)
                 hi = max.(hi, Um)
@@ -709,6 +719,7 @@ struct _StoreWeights{V}
     wt::V
     wt_w::V
     off::Int
+    off_w::Int
     wall::Bool
 end
 struct _SumStates{V}
@@ -724,7 +735,7 @@ end
 @inline function _sink_add(s::_StoreWeights, acc, t, m, a, aw)
     @inbounds begin
         s.wt[s.off + t] = a
-        s.wall && (s.wt_w[s.off + t] = aw)
+        s.wall && (s.wt_w[s.off_w + t] = aw)
     end
     return nothing
 end

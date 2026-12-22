@@ -129,9 +129,11 @@ wall parameters on the row paths are copied between parts, with peer access or s
 backend. On the wall sum path, parameters pass through a host buffer by default.
 The parts' grids are copies of one cloud (a `device_grid` per device; copies, not the shared arrays of
 `device_grid(Array, pg)`), and each part moves its own positions and orders. Moving boundary pieces and free bodies run
-on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks (the sweeps are host
-work, one part after the other). The step checks particle counts and checksums of the ordered geometry after each
-sweep, including each synchronisation sub-interval. The load on a free body is the sum of the parts' partial stress
+on every part in lockstep: each part places the ghosts and sweeps its own cloud with its own blocks, one part after
+the other. Eligible device parts query the swept region and update volumes on the device when possible (see
+[`sweep_boundaries!`](@ref) for eligibility and host fallback conditions). The step checks particle counts
+and checksums of the ordered geometry after each sweep, including each synchronisation sub-interval. The load on a
+free body is the sum of the parts' partial stress
 moments ([`block_stress_moments`](@ref)), formed on the host in part order. The parts' grids must have matching pieces
 and motions, and moving pieces require a static interior (`NoGridMover`). Share the entire geometry across parts or
 give each geometry independent copies of its free bodies. A split state refuses conservative wall faces, on static
@@ -141,6 +143,9 @@ with the single stepper to round-off because the per-part partial sums are group
 The per-stepper `memory_estimate` and `reserve!` cover the registered buffers of each part. The split exchange
 buffers have a separate footprint. `checkpoint_state` stores the global block order, and `restore_checkpoint!`
 can distribute it over a different number of parts.
+
+Boundary passes use the first part's boundary map. Every step checks that each part has the same
+tags and condition objects (`===`). Update the maps together when changing a condition.
 """
 struct BlockDevices{D, W, T, EQ <: HyperbolicPDE{D, W, T}, P <: BlockPart}
     pde::EQ
@@ -442,6 +447,7 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 # exchanges below where a phase reduces over all blocks of a particle
 # =========================================================================
 function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
+    _check_split_bc_maps(devs.parts)
     if _CHUNK_E2[] && length(devs.parts) == 1
         pt = only(devs.parts)
         plan = _storage_plan(pt.ts, pt.pg)
@@ -454,6 +460,24 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     geom = first(devs.parts).pg.geometry
     has_moving_pieces(geom) && return _step_moving_parts!(devs, time, dt, has_free_bodies(geom))
     return _step_parts!(devs, devs.parts, devs.pde, time, dt)
+end
+
+# Read the map through the concrete part type, even for a Vector{BlockPart}.
+_part_bc_map(pt::BlockPart) = pt.pg.geometry.bc_map
+
+function _check_split_bc_maps(parts)
+    ref = _part_bc_map(first(parts))::Dict{Int, AbstractBoundaryCondition}
+    for k in 2:length(parts)
+        bcs = _part_bc_map(parts[k])::Dict{Int, AbstractBoundaryCondition}
+        bcs === ref && continue
+        length(bcs) == length(ref) ||
+            throw(ArgumentError("BlockDevices: part $k needs the same boundary tags as part 1"))
+        for (tag, bc) in ref
+            get(bcs, tag, nothing) === bc ||
+                throw(ArgumentError("BlockDevices: part $k needs the same boundary condition as part 1 for tag $tag"))
+        end
+    end
+    return nothing
 end
 
 # =========================================================================
@@ -511,8 +535,8 @@ function _sync_split_boundaries!(devs::BlockDevices, t::T, max_order) where {T}
     return nothing
 end
 
-# The sweep `f(pt)` on one part after the other, not in concurrent tasks: it is host work, and the parts of a `device_grid`
-# share the geometry object. Then the comparison of the clouds.
+# Sweep one part at a time: shape evaluations run on the host and the parts of a `device_grid`
+# share the geometry. Then compare the clouds.
 function _parts_sweep!(f::F, devs::BlockDevices, what::String, t) where {F}
     foreach(pt -> _on_part(f, pt), devs.parts)
     _check_same_cloud(devs, what, t)

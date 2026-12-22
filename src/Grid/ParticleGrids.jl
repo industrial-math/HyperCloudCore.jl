@@ -234,6 +234,7 @@ include("Reordering.jl")
 include("Volumes.jl")
 include("Adaptivity.jl")
 include("MovingBoundaries.jl")
+include("DeviceSweep.jl")
 include("RigidBodies.jl")
 
 export get_positions, get_weights, get_distances, get_neighbors
