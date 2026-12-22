@@ -913,10 +913,11 @@ function _warn_discarded_wall_faces(scheme, flux, pg)
     return nothing
 end
 
-# Classify the particles and pack the reverse rows eagerly when pricing the wall cache, and again
-# after a neighbour rebuild. Keep slot-major storage on devices so successive active rows are
-# contiguous at a fixed neighbour ordinal.
-function _prepare_wall_rows!(w::WallFaces, pg::ParticleGrid)
+_wall_row_buffers(w::WallFaces) = (w.role, w.wtag, w.host.rev_start)
+
+# Classify the particles and pack the reverse rows when their geometry version or ranges owner changes.
+# In slot-major storage successive active rows are contiguous at a fixed neighbour ordinal.
+function _prepare_wall_rows!(w::WallFaces, pg::ParticleGrid, backend = get_backend())
     N, host = pg.meta.N, w.host
     ranges = pg.neighbor.ranges
     if host.rows_version == pg.meta.geometry_version && host.rows_owner.value === ranges
@@ -926,10 +927,9 @@ function _prepare_wall_rows!(w::WallFaces, pg::ParticleGrid)
     host.version = -1
     host.layer = nothing
     host.split = nothing
-    for a in (w.role, w.wtag, host.rev_start)
+    for a in _wall_row_buffers(w)
         ensure_capacity!(a, N)
     end
-    backend = get_backend()
     rings = (pg.core.is_boundary, pg.neighbor.indices, ranges)
     args = (w.role, w.closing, pg.core.is_boundary, pg.core.tags, pg.neighbor.indices, ranges)
     foreach_particle(_wall_layer_body!, backend, N, args)

@@ -6,6 +6,8 @@
 
 @isdefined(block_pg_1d) || include("block_helpers.jl")      # (the transport, `advance!`, `block_vs_full` of the block tests)
 
+struct ForeignBackend <: HyperCloudCore.KA.Backend end
+
 struct EmitWall
     closing::Bool
     locally::Bool                # the emission made per particle (as for a wall whose face depends on the gas)
@@ -267,6 +269,7 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
 
     @testset "The memory budget counts the faces' arrays; a reserved run stays inside it" begin
         # standard pipeline
+        HC = HyperCloudCore
         pg = full_grid(true)
         sc0 = scheme(8, RusanovFlux())
         w = wall_faces(RusanovFlux(), eq_f, pg)
@@ -284,16 +287,33 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         @test e1.bytes - e0.bytes == 1000 * row_bytes + 5000 * rev_bytes
         N = pg.meta.N
         active_slots = sum(length(pg.neighbor.ranges[i]) for i in 1:N if !iszero(w.role[i]))
-        @test 0 < active_slots < HyperCloudCore._slots_needed(pg)
+        @test 0 < active_slots < HC._slots_needed(pg)
         @test memory_estimate(pg, ts, sc).bytes - memory_estimate(pg, ts0, sc0).bytes == N * row_bytes + active_slots * rev_bytes
-        HyperCloudCore._exact_sizes!(pg, sc)
+        HC._exact_sizes!(pg, sc)
+        @test (length(w.role), length(w.wtag), length(w.host.rev_start)) == (N, N, N)
         reservation = reserve!(pg, ts, sc; limit = 2 * memory_estimate(pg, ts, sc).bytes)
         @test reservation.bytes == memory_estimate(pg, ts, sc; reservation.particles, reservation.slots).bytes
         @test w.rev.fixed && length(w.rev) == active_slots
         @test w.host.rev_start.fixed && length(w.host.rev_start) == reservation.particles
+        function row_starts(pg, w)
+            starts = zeros(Int, pg.meta.N)
+            next = 1
+            for i in eachindex(starts)
+                iszero(w.role[i]) && continue
+                starts[i] = next
+                next += length(pg.neighbor.ranges[i])
+            end
+            return starts
+        end
         m = content(pg)
+        @test w.host.rev_start[1:N] == row_starts(pg, w)
         advance!((t, d) -> ts(eq_f, pg, t, d), 0.2, dt)                     # (a fixed buffer that had to grow throws)
         @test abs(content(pg) / m - 1) < 1e-12 && w.role.fixed && w.rev.fixed && all(a -> a.fixed, w.host.applied)
+        w.closing[1] = false
+        pg.neighbor(pg)
+        prepare_geometry!(sc, pg)
+        @test 0 < w.host.rev_slots < active_slots
+        @test w.host.rev_start[1:N] == row_starts(pg, w)
         # block pipeline: the residuals of a launch's blocks as well
         pg_b = grid(2, true)
         bs = BlockState(eq_b, pg_b)
@@ -307,6 +327,29 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         mb = content(pg_b, bs)
         advance!((t, d) -> ts_b(eq_b, pg_b, bs, t, d), 0.2, dt)
         @test abs(content(pg_b, bs) / mb - 1) < 1e-12 && wb.slot.fixed
+    end
+
+    @testset "Host preflight and retained wall-slot capacity" begin
+        HC = HyperCloudCore
+        pg = full_grid(true)
+        w = wall_faces(RusanovFlux(), eq_f, pg)
+        sc = scheme(8, w)
+        ts = GeneralRKTimeStepper(eq_f, sc, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+        particles, slots = pg.meta.N, HC._slots_needed(pg)
+        previous = get_backend()
+        e, r = try
+            set_backend!(ForeignBackend())
+            e = memory_estimate(pg, ts, sc)
+            limit = memory_estimate(pg, ts, sc; particles, slots).bytes
+            e, reserve!(pg, ts, sc; limit, tolerance = 0, slots_per_particle = slots // particles)
+        finally
+            set_backend!(previous)
+        end
+        @test (r.particles, r.slots) == (particles, slots)
+        ts(eq_f, pg, 0.0, dt)
+        live = memory_estimate(pg, ts, sc)
+        @test live.bytes == e.bytes < live.allocated == r.bytes
+        @test live.allocated - live.bytes == (length(w.rev) - w.host.rev_slots) * sizeof(eltype(w.rev))
     end
 
     @testset "A wall at rest whose emission is made per particle: the run of the wall at rest" begin

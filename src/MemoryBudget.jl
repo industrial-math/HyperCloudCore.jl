@@ -75,7 +75,16 @@ _wall_budget!(w::WallFaces, K_stages) = foreach(i -> _wall_applied!(w, UInt(i), 
 # `memory_estimate` prices and `reserve!` freezes them)
 _prepare_budget!(::Any, pg) = nothing
 _prepare_budget!(m::MUSCL, pg) = _prepare_budget!(m.flux, pg)
-_prepare_budget!(w::WallFaces, pg) = _prepare_wall_rows!(w, pg)
+function _prepare_budget!(w::WallFaces, pg)
+    # A host preflight may run while a device backend is selected. Check the arrays before using
+    # the host fallback, whose particle loop does not perform its own residency checks.
+    backend = _launch_backend(pg)
+    resident = backend isa KABackend ? backend.backend : KA.CPU()
+    args = (_wall_row_buffers(w)..., w.closing, w.loctag, pg.core.positions, pg.core.is_boundary, pg.core.tags,
+            pg.neighbor.indices, pg.neighbor.ranges, pg.neighbor.counts)
+    check_resident(resident, kernel_view(args))
+    return _prepare_wall_rows!(w, pg, backend)
+end
 _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
     (_body_scratch!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
 
@@ -224,9 +233,12 @@ that uses each array. For growable reservations, every particle may be in one su
 use the largest stencil the reservation can hold. The wall-face reverse cache prices the slots in the
 current three wall rings, or all slots for a growable reservation. The reported `per_particle` rate
 includes the current ghost share and `per_slot` prices a slot with every registered slot array. The
-total `bytes` uses each array's capacity, including the compact wall cache and the integer ghost rows.
-It includes `fixed` bytes for such arrays as the cell list and per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
-The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
+total `bytes` prices the requested layout, including the wall cache and the integer ghost rows.
+It includes `fixed` bytes for such arrays as the cell list and per-block scratch. `allocated` includes growth headroom
+when estimating unreserved buffers. With no capacity keywords, `allocated` also accounts for the retained capacity
+of a reserved wall-face reverse cache. Use the `bytes` returned by `reserve!` for the total payload of the reservation.
+The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. A host grid
+with host wall buffers classifies its wall rows on the CPU even when a device backend is selected. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
 The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
@@ -248,9 +260,15 @@ function memory_estimate(pg::ParticleGrid, objs...; particles::Union{Int, Nothin
     exact = _exact_run(pg)
     layout = reservation && !exact ? eltype(pg.neighbor.ranges) : nothing
     bytes = Int(_budget_bytes(budget, big(particles), big(slots), layout, true))
-    allocated = Int(_budget_bytes(budget, big(particles), big(slots), layout, exact))
-    return (; bytes, budget.per_particle, budget.per_slot, budget.fixed, particles, slots, allocated)
+    allocated = _budget_bytes(budget, big(particles), big(slots), layout, exact)
+    if !reservation
+        allocated += sum(_retained_wall_bytes, budget.slots; init = 0)
+    end
+    return (; bytes, budget.per_particle, budget.per_slot, budget.fixed, particles, slots, allocated = Int(allocated))
 end
+
+_retained_wall_bytes(::Any) = 0
+_retained_wall_bytes(b::_WallSlots) = b.g.fixed ? max(0, length(b.g) - b.used) * _element_bytes(b) : 0
 
 _budget_particle_buffers(o, pg, moving) = particle_buffers(o, moving)
 _budget_particle_buffers(ts::BlockTimeStepper, pg, moving) =
@@ -291,7 +309,8 @@ Marks the run on `pg` as one that cannot grow its buffers (a static grid: no gri
 adaptivity; the caller decides, HyperCloud's runners for the block form): every buffer of the grid and of `objs` is
 sized exactly when it grows, without the headroom `GROWTH_HEADROOM`, and so are the buffers made later for the grid (a
 `BlockState`, the buffers of a block stepper at its first step). The grid keeps fixed reservations. Other existing grid buffers
-shrink to their live lengths if they have spare capacity. A growable buffer normally takes 25 % headroom.
+and wall-row buffers prepared by a memory estimate shrink to their live lengths if they have spare capacity.
+A growable buffer normally takes 25 % headroom.
 `memory_estimate(…).allocated` accounts for the headroom of the registered buffers.
 """
 function _exact_sizes!(pg::ParticleGrid, objs...)
@@ -302,9 +321,21 @@ function _exact_sizes!(pg::ParticleGrid, objs...)
     foreach(g -> _cut!(g, N), particle_buffers(pg, false))
     foreach(g -> _cut!(g, _slots_needed(pg)), slot_buffers(pg))
     _cut!(pg.neighbor.ranges, N + 1)
+    foreach(o -> _cut_wall_rows!(o, N), objs)
     return nothing
 end
 _cut!(g::Growable, n::Int) = (length(g.data) > n && !g.fixed && (g.data = _resized(g.data, n)); nothing)
+_cut_wall_rows!(::Any, n) = nothing
+_cut_wall_rows!(m::MUSCL, n) = _cut_wall_rows!(m.flux, n)
+function _cut_wall_rows!(w::WallFaces, n)
+    for g in _wall_row_buffers(w)
+        if length(g) > n && !g.fixed
+            w.host.rows_version = -1
+            _cut!(g, n)
+        end
+    end
+    return nothing
+end
 function _mark_exact!(pg::ParticleGrid, objs...)
     moving = _is_moving(pg)
     pg.neighbor.ranges.exact = true
