@@ -178,6 +178,8 @@ mutable struct _WallFacesHost{VI <: AbstractVector{Int}, SF}
     split::Any                   # the particles away from the walls and those of the band (`_wall_split_lists!`)
     blocks::Bool                 # built for the block pipeline
     field_setup::SF              # host launch data for the static per-ghost emissions
+    checked_bc_map::Union{Nothing, Dict{Int, AbstractBoundaryCondition}}
+    checked_bc_age::UInt
 end
 
 """
@@ -364,7 +366,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block, field_cache,
                                                _WallFacesHost(tags, moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
-                                                              WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup))
+                                                              WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup, nothing, UInt(0)))
     _refresh_wall_field!(w, pg, backend)
     return w
 end
@@ -382,35 +384,59 @@ function _wall_field_setup(fields, eq, blocks, nt, ::Type{H}, zero_w, AT) where 
         tags[tag] = true
     end
     cache = (; tags = adapt(AT, tags), params = Growable{Q}(AT), halves = Growable{H}(AT))
-    setup = (; fields, eq, keq = kernel_tables(AT, eq), table = blocks ? _block_table(eq, AT) : nothing, version = Ref(-1))
+    setup = (; fields, tags, eq, keq = kernel_tables(AT, eq), table = blocks ? _block_table(eq, AT) : nothing, version = Ref(-1))
     return cache, setup
 end
 
 _wall_field_changed(tag) =
     throw(ArgumentError("wall velocity field or closing face on tag $tag changed. Rebuild the flux with wall_faces"))
 
-# Changes to the boundary map do not advance the grid's geometry version.
-function _check_wall_field_map!(w::WallFaces{F, SHARED}, pg) where {F, SHARED}
-    setup = w.host.field_setup
+# The built-in boundary map is a Dict. Its mutation counter also changes when
+# replacing a value at an existing tag, independently of the geometry version.
+@inline function _check_wall_field_map!(w::WallFaces, pg)
     bc_map = pg.geometry.bc_map
+    if bc_map isa Dict{Int, AbstractBoundaryCondition}
+        age = getfield(bc_map, :age)
+        bc_map === w.host.checked_bc_map && age == w.host.checked_bc_age && return nothing
+        if _validate_wall_field_map!(w, bc_map)
+            w.host.checked_bc_map = bc_map
+            w.host.checked_bc_age = age
+        end
+    else
+        _validate_wall_field_map!(w, bc_map)
+    end
+    return nothing
+end
+
+function _same_wall_field_face(bc, field, op, face, eq)
+    closes_wall_pairs(bc) && wall_velocity_field(bc) === field || return false
+    current = _wall_op(bc)
+    return current === op || (!wall_face_local(current) && wall_face(current, eq) === face)
+end
+
+function _validate_wall_field_map!(w::WallFaces{F, SHARED}, bc_map) where {F, SHARED}
+    setup = w.host.field_setup
     if setup !== nothing
         for (tag, field, op, face) in setup.fields
-            bc = get(bc_map, tag, nothing)
-            closes_wall_pairs(bc) && wall_velocity_field(bc) === field || _wall_field_changed(tag)
-            current = _wall_op(bc)
-            if current !== op
-                !wall_face_local(current) && wall_face(current, setup.eq) === face || _wall_field_changed(tag)
-            end
+            _same_wall_field_face(get(bc_map, tag, nothing), field, op, face, setup.eq) || _wall_field_changed(tag)
         end
     end
+    cacheable = true
     for (tag, bc) in bc_map
-        wall_velocity_field(bc) === nothing && continue
-        SHARED === false ||
-            throw(ArgumentError("wall velocity field on tag $tag is incompatible with shared_wall_tags. Rebuild the flux with wall_faces"))
-        # A tag built as closing still has conservative pairs even if its live condition is mirror-only.
-        (closes_wall_pairs(bc) || tag in w.host.closing_tags) || continue
-        setup !== nothing && any(entry -> first(entry) == tag, setup.fields) || _wall_field_changed(tag)
+        # A custom condition with mutable data may change in place without editing the map.
+        cacheable &= isbits(bc)
+        setup !== nothing && 1 <= tag <= length(setup.tags) && setup.tags[tag] && continue
+        _check_new_wall_field(bc, tag, w.host.closing_tags, SHARED)
     end
+    return cacheable
+end
+
+function _check_new_wall_field(bc, tag, closing_tags, shared)
+    wall_velocity_field(bc) === nothing && return nothing
+    shared === false ||
+        throw(ArgumentError("wall velocity field on tag $tag is incompatible with shared_wall_tags. Rebuild the flux with wall_faces"))
+    # A tag built as closing still has conservative pairs even if its live condition is mirror-only.
+    (closes_wall_pairs(bc) || tag in closing_tags) && _wall_field_changed(tag)
     return nothing
 end
 
@@ -431,6 +457,7 @@ function _refresh_wall_field!(cache, w, pg::ParticleGrid{D, M, T}, backend) wher
     setup = w.host.field_setup
     version = pg.meta.geometry_version
     setup.version[] == version && return nothing
+    setup.version[] = -1
     N = pg.meta.N
     if _exact_run(pg)
         _set_exact!(cache.params)

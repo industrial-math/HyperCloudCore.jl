@@ -1092,7 +1092,6 @@ end
 # -------------------------------------------------------------------------
 function _part_begin!(pt::_StandardPart, eq, time, dt)
     ts, pg = pt.ts, pt.pg
-    _check_wall_field_step!(_scheme_flux(ts.divergence_interpolator), eq, pg)
     N      = pg.meta.N
     moving = _is_moving(pg)
     update_size!(ts, N, length(pg.neighbor.indices), moving)
@@ -1292,6 +1291,7 @@ end
 # =========================================================================
 
 function (ts::GeneralRKTimeStepper{D, M, T})(eq::HyperbolicPDE, pg::ParticleGrid, time::Real, dt::T) where {D, M, T}
+    _check_wall_field_step!(_scheme_flux(ts.divergence_interpolator), eq, pg)
     max_order = scheme_order(ts.divergence_interpolator)
     has_moving_pieces(pg.geometry) && _sync_boundaries!(pg, T(time), max_order)
     # the step of the one part, the stepper's grid and state (with free bodies: their step from the load at its start)

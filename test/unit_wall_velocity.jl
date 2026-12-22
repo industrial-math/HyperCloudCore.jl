@@ -13,6 +13,18 @@ _WV.wall_species(eq::TabledTransport) = _WV.wall_species(eq.eq)
 @inline _WV.wall_mass(e::BlockOf{D, W, T, <:TabledTransport}, U::State{W, T}) where {D, W, T} =
     _WV.wall_mass(BlockOf(e.eq.eq, e.b), U)
 
+struct ConstantWallProbe end
+const _constant_wall_checks = Ref(0)
+_WV.wall_velocity_field(::ConstantWallProbe) = (_constant_wall_checks[] += 1; nothing)
+_WV.closes_wall_pairs(::ConstantWallProbe) = true
+_WV.wall_face(::ConstantWallProbe, ::DiscreteTransport) = EmitFace()
+
+function wall_field_allocations(w, eq, pg, backend)
+    step = @allocated _WV._check_wall_field_step!(w, eq, pg)
+    refresh = @allocated _WV._refresh_wall_field!(w, pg, backend)
+    return step, refresh
+end
+
 @testset "Prescribed wall velocities" begin
     @testset "Rotation parameters" begin
         for T in (Float32, Float64)
@@ -75,8 +87,14 @@ _WV.wall_species(eq::TabledTransport) = _WV.wall_species(eq.eq)
         prepare_geometry!(sc, pg)
         lid = pg.geometry.bc_map[4]
         rotating = MirrorBC(EmitWall(true, false, RigidWallRotation((0., 0.), 0.1)))
+        # Keep the field itself unchanged while replacing the closing condition.
+        pg.geometry.bc_map[4] = MirrorBC(EmitWall(false, false, field))
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
+        pg.geometry.bc_map[4] = MirrorBC(EmitWall(true, true, field))
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
         # A live map edit does not advance the geometry version.
         pg.geometry.bc_map[4] = rotating
+        @test_throws ["tag 4", "Rebuild"] ts(eq_f, pg, 0., 0.)
         @test_throws ["tag 4", "Rebuild"] ts(eq_f, pg, 0., 0.001)
         pg.neighbor(pg)
         @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc, pg)
@@ -99,12 +117,20 @@ _WV.wall_species(eq::TabledTransport) = _WV.wall_species(eq.eq)
         mixed = grid(bc = bcs(closing = false), shape = Cuboid((0., 0.), (1., 1.)))
         @test wall_faces(inner, eq_f, mixed).static_field === nothing
         @test_throws ["shared_wall_tags", "velocity field"] wall_faces(inner, eq_f, mixed; shared_wall_tags = (1,))
+        mixed.geometry.bc_map[4] = MirrorBC(EmitWall(false))
+        shared = wall_faces(inner, eq_f, mixed; shared_wall_tags = (1,))
+        sc_shared = MUSCL(Float64, 2, 8, 2, NoLimiter(), shared)
+        prepare_geometry!(sc_shared, mixed)
+        mixed.geometry.bc_map[4] = MirrorBC(EmitWall(false, false, field))
+        @test_throws ["shared_wall_tags", "tag 4", "Rebuild"] prepare_geometry!(sc_shared, mixed)
 
         v2 = [SVector((abs(u[2]) < 1 ? 0.7 : 1.0) * u[1], u[2]) for u in v]
         eq_alt = DiscreteTransport(Val(2), Tuple.(v2))
-        function block_run(eq)
-            cloud = grid(2)
-            _WV._exact_sizes!(cloud)
+        eq_alt_f = DiscreteTransport(Val(8), Tuple.(v2))
+        pg.geometry.bc_map[1] = stationary
+        @test_throws ["equation", "Rebuild"] ts(eq_alt_f, pg, 0., 0.001)
+        function block_run(eq, cloud = grid(2); exact = true)
+            exact && _WV._exact_sizes!(cloud)
             faces = wall_faces(inner, eq, cloud)
             scheme = MUSCL(Float64, 2, 2, 2, NoLimiter(), faces)
             stepper = BlockTimeStepper(eq, scheme, MOOD(EPD1(), MOODu1(1e-3)), (), RK3_SSP_Tableau(Float64))
@@ -118,12 +144,65 @@ _WV.wall_species(eq::TabledTransport) = _WV.wall_species(eq.eq)
         before = checkpoint_state(pgb, bs).blocks
         @test_throws ["equation", "Rebuild"] tsb(eq_alt, pgb, bs, 0., 0.001)
         @test isequal(checkpoint_state(pgb, bs).blocks, before)
+        pgb.geometry.bc_map[4] = rotating
+        @test_throws ["tag 4", "Rebuild"] tsb(eq_b, pgb, bs, 0., 0.)
+        pgb.geometry.bc_map[4] = lid
         pa, _, _, ta, ba = block_run(eq_alt)
         ta(eq_alt, pa, ba, 0., 0.001)
         @test all(block -> all(U -> all(isfinite, U), block), checkpoint_state(pa, ba).blocks)
         tsb(eq_b, pgb, bs, 0., 0.001)
         estimate = memory_estimate(pgb, tsb, scb, bs)
         @test estimate.allocated == estimate.bytes
+
+        shape = Tagged(Cuboid((0., 0.), (1., 1.)), 4) -
+                Moving(Tagged(Ball((0.47, 0.52), 0.13), 1), translating((1., 0.)))
+        moving = grid(8; shape)
+        fill!(parent(moving.rhos), load_state)
+        scheme = MUSCL(Float64, 2, 8, 2, NoLimiter(), wall_faces(inner, eq_f, moving))
+        stepper = GeneralRKTimeStepper(eq_f, scheme, MOOD(EPD1(), MOODu1(1e-3)), RK3_SSP_Tableau(Float64))
+        before_moving = checkpoint_state(moving)
+        @test_throws ["equation", "Rebuild"] stepper(eq_alt_f, moving, 0.07, 0.001)
+        @test isequal(checkpoint_state(moving), before_moving)
+
+        pm, _, _, tm, bm = block_run(eq_b, grid(2; shape); exact = false)
+        before_blocks = checkpoint_state(pm, bm)
+        @test_throws ["equation", "Rebuild"] tm(eq_alt, pm, bm, 0.07, 0.001)
+        @test isequal(checkpoint_state(pm, bm), before_blocks)
+    end
+
+    @testset "Failed field refresh preserves reuse across grids" begin
+        a = grid()
+        w = wall_faces(inner, eq_f, a)
+        sc = MUSCL(Float64, 2, 8, 2, NoLimiter(), w)
+        prepare_geometry!(sc, a)
+        ghosts = findall(j -> a.core.is_boundary[j] && a.core.tags[j] == 4, 1:a.meta.N)
+        params = parent(w.static_field.params)[ghosts]
+        halves = parent(w.static_field.halves)[ghosts]
+        shifted = PolylineShape([x + SVector(0.8, 0.) for x in vertices],
+                                [(1, 2), (2, 3), (3, 4), (4, 1)]; tags = [1, 1, 4, 1], smooth_normals = false)
+        b = grid(shape = shifted)
+        @test_throws ["unrealizable wall emission", "tag 4"] prepare_geometry!(sc, b)
+        prepare_geometry!(sc, a)
+        @test parent(w.static_field.params)[ghosts] == params
+        @test parent(w.static_field.halves)[ghosts] == halves
+    end
+
+    @testset "Warm field checks allocate no memory" begin
+        for f in (nothing, field, RigidWallRotation((0., 0.), 0.1))
+            pg = grid(bc = bcs(f))
+            w = wall_faces(inner, eq_f, pg)
+            backend = _WV.get_backend()
+            wall_field_allocations(w, eq_f, pg, backend)
+            alloc = wall_field_allocations(w, eq_f, pg, backend)
+            @test alloc == (0, 0)
+        end
+        bc = bcs(nothing)
+        bc[4] = MirrorBC(ConstantWallProbe())
+        pg = grid(; bc)
+        w = wall_faces(inner, eq_f, pg)
+        checks = _constant_wall_checks[]
+        wall_field_allocations(w, eq_f, pg, _WV.get_backend())
+        @test _constant_wall_checks[] == checks
     end
 
     @testset "Budget includes field setup's equation tables" begin
@@ -311,6 +390,15 @@ _WV.wall_partial_type(::SlidingGhostWall, ::TabledTransport) = SVector{4, Float6
 _WV.wall_apply_reads_blocks(::SlidingGhostWall, eq) = false
 _WV.wall_velocity_valid(::SlidingGhostWall, eq, w::Space) = norm(w) < 0.6
 
+struct WallSelectorProbe end
+(::WallSelectorProbe)(x) = NonlinearWallVelocity()(x)
+const _wall_selector = Threads.Atomic{Int}(0)
+const _wall_validation_selectors = Threads.Atomic{Int}(0)
+function _WV.wall_velocity_valid(::SlidingGhostWall{WallSelectorProbe}, ::TabledTransport, w::Space)
+    Threads.atomic_or!(_wall_validation_selectors, 1 << _wall_selector[])
+    return norm(w) < 0.6
+end
+
 @inline function _WV.block_wall_partial(op::SlidingGhostWall, eq::TabledTransport{D, W}, U::State, b, wall) where {D, W}
     w = _slide(op, wall)
     s = _wall_group_index(b, _WV.num_blocks(eq))
@@ -387,13 +475,12 @@ end
             fill!(parent(pg.rhos), U)
             ts = GeneralRKTimeStepper(eq_f, MUSCL(Float64, 2, 8, 2, NoLimiter(), RusanovFlux()), MOOD(), RK2_SSP_Tableau(Float64))
             ts(eq_f, pg, 0., dt)
-            function part(r)
-                pgb = ghost_grid(2)
+            function part(r, pgb = ghost_grid(2); activate = nothing)
                 _WV._exact_sizes!(pgb)
                 bs = BlockState(eq_b, pgb; blocks = r)
                 set_block_states!((x, b) -> State{2, Float64}(U[2b - 1], U[2b]), bs, pgb)
                 tsb = BlockTimeStepper(eq_b, MUSCL(Float64, 2, 2, 2, NoLimiter(), RusanovFlux()), RK2_SSP_Tableau(Float64); blocks = r)
-                return BlockPart(pgb, tsb, bs)
+                return BlockPart(pgb, tsb, bs; activate)
             end
             full = part(1:4)
             full.ts(eq_b, full.pg, full.bs, 0., dt)
@@ -426,6 +513,23 @@ end
             # Validate an invalid emission in the mirror-only path before the operator runs.
             bad = ghost_grid(8, MirrorBC(SlidingGhostWall(x -> (1., 0.)); degree = 0))
             @test_throws ["unrealizable wall emission", "tag 4"] ts(eq_f, bad, 0., dt)
+
+            if backend isa PolyesterBackend
+                owner = current_task()
+                function selected_part(r)
+                    bc = MirrorBC(SlidingGhostWall(WallSelectorProbe()); degree = 0)
+                    pgb = ghost_grid(2, bc)
+                    pgb.geometry.bc_map[3] = bc
+                    # The selector models the device context of the task driving the step.
+                    return part(r, pgb; activate = () -> (current_task() === owner && (_wall_selector[] = first(r))))
+                end
+                selected = BlockDevices(eq_b, [selected_part(1:2), selected_part(3:4)])
+                _wall_selector[] = 3
+                _wall_validation_selectors[] = 0
+                selected(0., dt)
+                @test _wall_validation_selectors[] == 1 << 1
+                @test all(tag -> haskey(first(selected.parts).pg.meta.wall_velocity_checks, tag), (3, 4))
+            end
         end
     finally
         set_backend!(previous)

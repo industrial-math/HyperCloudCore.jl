@@ -1147,9 +1147,11 @@ function (ts::BlockTimeStepper{D, W, T})(eq::HyperbolicPDE{D, W, T}, pg::Particl
     (nb == num_blocks(eq) && nb == num_blocks(ts.pde) && ts.blocks == 1:nb) ||
         throw(ArgumentError("BlockTimeStepper: the state has $nb blocks, the equation $(num_blocks(eq)), the stepper's equation $(num_blocks(ts.pde)) " *
                             "(a stepper of a block range steps through `BlockDevices`)"))
-    max_order = scheme_order(ts.stages.divergence_interpolator)
     # (before the sync of moving pieces, which remaps the state: a state of another particle count is refused untouched)
     bs.N[] == pg.meta.N || throw(ArgumentError("BlockTimeStepper: the state was set for $(bs.N[]) particles, the grid has $(pg.meta.N)"))
+    interp = ts.stages.divergence_interpolator
+    _check_wall_field_step!(_scheme_flux(interp), eq, pg)
+    max_order = scheme_order(interp)
     # moving pieces: the ghosts and the region at the step's time first (the sweep may change the particle set)
     has_moving_pieces(pg.geometry) &&
         _with_block_vectors(v -> _sync_boundaries!(pg, T(time), max_order; states = v), bs, pg)
@@ -1513,7 +1515,6 @@ end
 function _block_step_begin!(ts::BlockTimeStepper{D, W, T}, eq, pg, bs::BlockState{W, T}, time::Real, dt::T, plan = nothing) where {D, W, T}
     stages = ts.stages
     interp = stages.divergence_interpolator
-    _check_wall_field_step!(_scheme_flux(interp), eq, pg)
     bs.N[] == pg.meta.N || throw(ArgumentError("BlockTimeStepper: the state was set for $(bs.N[]) particles, the grid has $(pg.meta.N)"))
     bs.blocks == ts.blocks || throw(ArgumentError("BlockTimeStepper: the state holds the blocks $(bs.blocks), the stepper runs $(ts.blocks)"))
     _check_block_bcs(pg, eq)
@@ -1657,13 +1658,10 @@ end
 # per block; the walls of the same condition object at once); the package's other conditions run in one launch over the
 # blocks with the block's reference state, any other condition block by block through its functor
 function _parts_apply_bcs!(ex, parts, eq, i::Int, t)
-    pg1    = first(parts).pg
+    pt1    = first(parts)
+    pg1    = pt1.pg
     N      = pg1.meta.N
     done   = Int[]
-    for (tag, bc) in pg1.geometry.bc_map
-        wall_velocity_field(bc) === nothing && continue
-        _foreach_part(pt -> _validate_wall_velocity!(bc, eq, pt.pg, tag, get_backend()), (first(parts),))
-    end
     for (tag, bc) in pg1.geometry.bc_map
         tag in done && continue
         if _is_block_wall(bc, eq)
@@ -1672,11 +1670,23 @@ function _parts_apply_bcs!(ex, parts, eq, i::Int, t)
             # tag spread over a few warps only. A ghost's fit reads interior particles only and its reduction its own
             # mirrored states, so the order of the tags does not matter: bit-identical.
             group = _wall_group(pg1.geometry, tag, bc)
+            _validate_block_wall_velocity!(bc, eq, pt1, group)
             append!(done, group)
             _parts_mirror!(ex, parts, bc, length(group) == 1 ? tag : group, eq, i, t, N)
         else
+            _validate_block_wall_velocity!(bc, eq, pt1, (tag,))
             _foreach_part(pt -> _block_bc!(bc, pt.ts, pt.pg, _part_stage(pt, i), tag, eq, t, N, _num_local(pt.ts)), parts)
         end
+    end
+    return nothing
+end
+
+function _validate_block_wall_velocity!(bc, eq, pt, tags)
+    field = wall_velocity_field(bc)
+    field === nothing && return nothing
+    backend = get_backend()
+    for tag in tags
+        _validate_wall_velocity!(field, bc, eq, pt.pg, tag, backend, () -> _activate(pt))
     end
     return nothing
 end

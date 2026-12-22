@@ -417,7 +417,8 @@ end
 _validate_wall_velocity!(bc, eq, pg, tag, backend) =
     _validate_wall_velocity!(wall_velocity_field(bc), bc, eq, pg, tag, backend)
 _validate_wall_velocity!(::Nothing, bc, eq, pg::ParticleGrid, tag, backend) = nothing
-function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag, backend) where {D, M, T}
+function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag, backend,
+                                  activate::F = Returns(nothing)) where {D, M, T, F}
     cache = pg.meta.wall_velocity_checks
     key = (pg.meta.geometry_version, bc, eq)
     get(cache, tag, nothing) === key && return nothing
@@ -425,6 +426,7 @@ function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag,
         throw(ArgumentError("wall velocity field on tag $tag is incompatible with a Moving or free-body piece"))
     isbits(field) && applicable(field, zero(Space{D, T})) ||
         throw(ArgumentError("wall velocity field on tag $tag must be a bits callable accepting Space{$D,$T}"))
+    activate()
     flags = pg.shared.bit_buffer
     AT = _storage_type(pg.rhos)
     foreach_particle(_validate_wall_velocity_body!, backend, pg.meta.N,
