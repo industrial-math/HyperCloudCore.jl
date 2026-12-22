@@ -254,6 +254,8 @@ end
             out = H._compact_body_load(eq, pg, body, zero(T)) do dst, ids, n
                 foreach_particle(H._load_stress!, get_backend(), n, (dst, ids, pg.rhos, eq))
             end
+            @test H.kernel_view(pg.shared).load === nothing
+            @test H.device_grid(Array, pg).shared.load[] === nothing
             @test (out.force, out.torque) == ref
             @test norm(out.force) > T(0.01)
             quads = H._body_quadrature(pg, body, zero(T))
