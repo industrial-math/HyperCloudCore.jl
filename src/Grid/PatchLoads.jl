@@ -106,7 +106,7 @@ function _grid_load_scratch!(pg, ::Type{S}) where {S}
     if scratch isa _LoadScratch && eltype(scratch.moments) === S
         return scratch
     end
-    pg.rhos.fixed && throw(CapacityError(S, 0, pg.meta.N))
+    pg.rhos.fixed && throw(CapacityError(S, 0, max(1, pg.meta.N)))
     scratch = _load_scratch(pg, S)
     pg.shared.load[] = scratch
     return scratch
@@ -267,7 +267,8 @@ The split form checks that the live states match the ordered cloud before using 
 indices. For device states the fit copies back compact donor records and their stress moments.
 Returns `(; force, torque, ghost_donors, interior_donors, host_bytes)`. The donor counts describe
 the gathered stencils before blending. `host_bytes` gives the payload copied to the host by
-this diagnostic, including the donor count reads, on both host and device backends.
+this diagnostic, including the donor count and any split cloud checksum reads, on both host
+and device backends.
 """
 function patch_load(eq, pg::ParticleGrid, patch::PatchLoad)
     load = _patch_quadrature(pg, patch)

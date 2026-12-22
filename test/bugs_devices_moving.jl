@@ -368,7 +368,10 @@ end
     devs = _mv_split(eq, grid, _mv_stepper, _mv_ic, [1:1, 2:4])
     expected = patch_load(eq, single.pg, patch, single.bs)
     @test patch_load(eq, single.pg, patch, single.bs; timestepper = single.ts) == expected
-    @test patch_load(devs, patch).force ≈ expected.force
+    split = patch_load(devs, patch)
+    @test split.force ≈ expected.force
+    donors = split.ghost_donors + split.interior_donors
+    @test split.host_bytes == expected.host_bytes + donors * sizeof(stress_moments_type(eq)) + 2sizeof(Int)
     pt = devs.parts[2]
     pt.bs.N[] -= 1
     @test_throws ["part 2", "particles"] patch_load(devs, patch)

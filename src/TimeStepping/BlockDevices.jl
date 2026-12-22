@@ -642,7 +642,9 @@ function patch_load(devs::BlockDevices, patch::PatchLoad)
     _check_same_cloud(devs, "the patch load")
     load = _patch_quadrature(p1.pg, patch)
     scratch = _on_part(p -> _patch_scratch(devs.pde, p.pg), p1)
-    return _split_compact_load(_part_state_stress!, devs, devs.parts, devs.pde, load, patch.tag, scratch)
+    result = _split_compact_load(_part_state_stress!, devs, devs.parts, devs.pde, load, patch.tag, scratch)
+    checksums = N > 0 && length(devs.parts) > 1 ? length(devs.parts) * sizeof(Int) : 0
+    return (; result..., host_bytes = result.host_bytes + checksums)
 end
 
 _exchange_part(::BlockDevices, pt::BlockPart) = pt
