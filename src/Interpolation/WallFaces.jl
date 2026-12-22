@@ -160,6 +160,7 @@ function wall_local_face end
 
 # Host-side state of the wall faces (not part of the kernel form)
 mutable struct _WallFacesHost{VI <: AbstractVector{Int}, SF}
+    closing_tags::Vector{Int}    # built closing tags, also available when the kernel mask is on a device
     moving::Vector{Tuple{Int, Int}}   # (tag, piece) of the closing tags of moving pieces: their motion is refreshed before every pass
     version::Int                 # the geometry version of the reverse face vectors
     rows_version::Int            # the geometry version of the role and reverse-row layout
@@ -362,7 +363,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block, field_cache,
-                                               _WallFacesHost(moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
+                                               _WallFacesHost(tags, moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
                                                               WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup))
     _refresh_wall_field!(w, pg, backend)
     return w
@@ -406,7 +407,8 @@ function _check_wall_field_map!(w::WallFaces{F, SHARED}, pg) where {F, SHARED}
         wall_velocity_field(bc) === nothing && continue
         SHARED === false ||
             throw(ArgumentError("wall velocity field on tag $tag is incompatible with shared_wall_tags. Rebuild the flux with wall_faces"))
-        closes_wall_pairs(bc) || continue
+        # A tag built as closing still has conservative pairs even if its live condition is mirror-only.
+        (closes_wall_pairs(bc) || tag in w.host.closing_tags) || continue
         setup !== nothing && any(entry -> first(entry) == tag, setup.fields) || _wall_field_changed(tag)
     end
     return nothing

@@ -92,8 +92,12 @@ _WV.wall_species(eq::TabledTransport) = _WV.wall_species(eq.eq)
         prepare_geometry!(sc0, constant)
         constant.geometry.bc_map[4] = rotating
         @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc0, constant)
+        # A cached closing face cannot become a mirror-only field either.
+        constant.geometry.bc_map[4] = MirrorBC(EmitWall(false, false, field))
+        @test_throws ["tag 4", "Rebuild"] prepare_geometry!(sc0, constant)
 
         mixed = grid(bc = bcs(closing = false), shape = Cuboid((0., 0.), (1., 1.)))
+        @test wall_faces(inner, eq_f, mixed).static_field === nothing
         @test_throws ["shared_wall_tags", "velocity field"] wall_faces(inner, eq_f, mixed; shared_wall_tags = (1,))
 
         v2 = [SVector((abs(u[2]) < 1 ? 0.7 : 1.0) * u[1], u[2]) for u in v]
