@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## 0.12.4 (2026-12-22)
+
 ### Changed
 
 - Conservative plain-weight setup checks Cholesky fill before forming numeric factors. Large components
