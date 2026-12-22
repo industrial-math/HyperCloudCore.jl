@@ -16,6 +16,8 @@ changelog.
   the pair closure gave 16.7 % less shear than the discrete reference. In the annulus it gave about
   18 % less torque and unbalanced inner and outer loads. See [Wall Faces](docs/src/particle_grids/wall_faces.md)
   for the orientation dependence and the mirror-only and shared planar alternatives.
+  
+## 0.12.4 (2026-12-22)
 
 ### Changed
 
