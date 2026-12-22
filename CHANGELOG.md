@@ -10,6 +10,13 @@ changelog.
 
 ## [Unreleased]
 
+### Documentation
+
+- Document the sliding-wall limitation of conservative wall pairs. In a free-molecular periodic channel
+  the pair closure gave 16.7 % less shear than the discrete reference. In the annulus it gave about
+  18 % less torque and unbalanced inner and outer loads. See [Wall Faces](docs/src/particle_grids/wall_faces.md)
+  for the orientation dependence and the mirror-only and shared planar alternatives.
+
 ### Changed
 
 - Conservative plain-weight setup checks Cholesky fill before forming numeric factors. Large components
