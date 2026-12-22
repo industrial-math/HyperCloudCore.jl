@@ -143,9 +143,10 @@ $S_{ij}=2V_i c_{ij}$. Each plain row satisfies $\sum_j S_{ij}=0$ and $\sum_j S_{
 A host solve per connected plain component finds the minimum squared change from the original oriented edge
 averages. A geometry-ordered block Cholesky solve works on the normal equations, with a round-off-sized
 diagonal shift to handle redundant equations. The symbolic fill is checked before numerical factorization.
-If the fill exceeds 128 blocks per particle or the factorization fails, the solver uses block-preconditioned
+If the fill exceeds 128 off-diagonal blocks per particle on average or the factorization fails, the solver uses block-preconditioned
 conjugate gradients. CG sweeps for large components use partitions of the host rows, keeping the same
-summation order within each row as the serial sweep. The fill budget applies to the Cholesky factor.
+summation order within each row as the serial sweep. In 1-D, both ends of a crossing edge use the same
+separately rounded products and sums for its correction. The fill budget applies to the Cholesky factor.
 For a component of $N$ particles in $D$ dimensions, CG can make four attempts at up to
 $2N(D+1)$ edge sweeps each, plus a pass to certify each correction. Both paths check the original equations
 and the stored slot weights. Setup raises an error if it cannot certify the projection for a component. Slots from plain particles

@@ -14,7 +14,8 @@ changelog.
 
 - Conservative plain-weight setup checks Cholesky fill before forming numeric factors. Large components
   using the conjugate-gradient fallback split the normal-operator sweep over host threads and preserve
-  the order of additions within each row.
+  the order of additions within each row. The 1-D sweep uses separate multiplication and addition at both
+  ends of an edge so that partitioning preserves the serial rounding.
 
 ## 0.12.3 (2026-12-21)
 

@@ -11,7 +11,8 @@ end
 
 _no_projection(reason) = throw(ArgumentError("conservative_plain_weights: " * reason))
 
-function _project_plain_weights!(dw, ok, pg::ParticleGrid{D, M, T}, role) where {D, M, T}
+function _project_plain_weights!(dw, ok, pg::ParticleGrid{D, M, T}, role;
+                                 max_partitions = Threads.nthreads()) where {D, M, T}
     n = pg.meta.N
     boundary = _host_copy(pg.core.is_boundary, n)
     plain = isnothing(role) ? .!boundary : .!boundary .& iszero.(_host_copy(role, n))
@@ -49,14 +50,14 @@ function _project_plain_weights!(dw, ok, pg::ParticleGrid{D, M, T}, role) where 
         end
         ids = particles[component]
         _project_plain_component!(weights, indices, ranges, distances, x, boundary, row,
-                                  local_row, ids, scales, h, Val(D))
+                                  local_row, ids, scales, h, Val(D), max_partitions)
     end
     copyto!(dw, 1, weights, 1, length(weights))
     return nothing
 end
 
 function _project_plain_component!(weights, indices, ranges, distances, x, boundary, row,
-                                    local_row, ids, scales, h::S, ::Val{D}) where {S, D}
+                                    local_row, ids, scales, h::S, ::Val{D}, max_partitions) where {S, D}
     P = SVector{D + 1, S}
     edges = _PlainEdge{P}[]
     faces = SVector{D, S}[]
@@ -84,7 +85,7 @@ function _project_plain_component!(weights, indices, ranges, distances, x, bound
             push!(faces, face)
         end
     end
-    _project_edge_vectors!(faces, edges, rhs, x[ids])
+    _project_edge_vectors!(faces, edges, rhs, x[ids]; max_partitions)
     # Check the moment equations and reciprocity again after rounding to the
     # stored slot type. Failed components never reach the grid's weight cache.
     stored = copy(rhs)
@@ -118,7 +119,7 @@ end
 function _plain_normal_mul!(y, edges, p)
     fill!(y, zero(eltype(y)))
     for e in edges
-        _add_face_constraint!(y, e, _plain_edge_correction(e, p))
+        _add_face_constraint!(y, e, _plain_normal_correction(e, p))
     end
     return nothing
 end
@@ -155,11 +156,11 @@ function _plain_normal_partition_body!(part, y, edges, p, width, outgoing, offse
     end
     @inbounds for k in offsets[part]:(offsets[part + 1] - 1)
         e = edges[incoming[k]]
-        y[e.j] += e.aj * transpose(_plain_edge_correction(e, p))
+        y[e.j] += e.aj * transpose(_plain_normal_correction(e, p))
     end
     @inbounds for k in outgoing[part]
         e = edges[k]
-        f = _plain_edge_correction(e, p)
+        f = _plain_normal_correction(e, p)
         y[e.i] += e.ai * transpose(f)
         0 < e.j <= hi && (y[e.j] += e.aj * transpose(f))
     end
@@ -179,6 +180,21 @@ end
 function _plain_edge_correction(e, p)
     z = transpose(p[e.i]) * e.ai
     return iszero(e.j) ? z : z + transpose(p[e.j]) * e.aj
+end
+
+@inline _plain_normal_correction(e, p) = _plain_edge_correction(e, p)
+
+# In a one-dimensional sweep the serial dot product uses separate multiplies
+# and additions. Express that rounding explicitly: StaticArrays uses muladd,
+# which can fuse in one partition loop even when it does not fuse in the other.
+@inline function _plain_normal_correction(e::_PlainEdge{<:SVector{2}}, p)
+    pi = p[e.i]
+    z = pi[1] * e.ai[1] + pi[2] * e.ai[2]
+    if !iszero(e.j)
+        pj = p[e.j]
+        z += pj[1] * e.aj[1] + pj[2] * e.aj[2]
+    end
+    return SVector(z)
 end
 
 _plain_residual_limit(::Type{T}, rhs) where {T} = 512eps(T) * max(one(T), maximum(norm, rhs))
@@ -356,7 +372,7 @@ end
 
 # Each correction is in the range of A', so a feasible result is the
 # minimum-norm change to the original antisymmetric face vectors.
-function _project_edge_vectors!(faces, edges, rhs, positions)
+function _project_edge_vectors!(faces, edges, rhs, positions; max_partitions = Threads.nthreads())
     r = similar(rhs)
     S = eltype(eltype(r))
     limit = _plain_residual_limit(S, rhs)
@@ -377,7 +393,7 @@ function _project_edge_vectors!(faces, edges, rhs, positions)
     order = _plain_elimination_order(positions, neighbours)
     factor = _plain_factor(edges, diag, order)
     # Leave small components on the serial sweep, where a launch costs more.
-    blocks = min(Threads.nthreads(), length(r) ÷ 512)
+    blocks = min(max_partitions, length(r) ÷ 512)
     partitions = factor === nothing && blocks > 1 ? _plain_normal_partitions(edges, length(r), blocks) : nothing
     λ, work = similar(r), similar(r)
     iterations = 0

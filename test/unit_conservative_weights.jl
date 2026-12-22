@@ -239,7 +239,64 @@ end
             @test isequal(serial, parallel)
         end
     end
+
+    ai, aj = SVector(1.0, 0.0), SVector(-1.0, 0.0)
+    edges = [HC._PlainEdge(i, 4, 0, 0, ai, aj) for i in 1:3]
+    p = [SMatrix{2, 1}(-t, 0.0) for t in (2.0^54, -2.0^54, 1.0, 0.0)]
+    serial, parallel = similar(p), similar(p)
+    HC._plain_normal_mul!(serial, edges, p)
+    HC._plain_normal_mul!(parallel, edges, p, HC._plain_normal_partitions(edges, 4, 4))
+    # Reversing the three incoming edges loses the unit contribution.
+    @test serial[4][1] == 1.0
+    @test isequal(serial, parallel)
 end
+
+@testset "A crossing 1-D edge uses the serial rounding" begin
+    HC = HyperCloudCore
+    d = 1.4063841076358536
+    edges = [HC._PlainEdge(1, 2, 1, 2, SVector(1.0, d), SVector(-1.0, d))]
+    p = [SMatrix{2, 1}(0.3516138077972247, 0.21276902072047854),
+         SMatrix{2, 1}(0.1708679304074657, -0.82869730043816)]
+    serial, parallel = similar(p), similar(p)
+    HC._plain_normal_mul!(serial, edges, p)
+    HC._plain_normal_mul!(parallel, edges, p, HC._plain_normal_partitions(edges, 2, 2))
+    @test serial[2][1] == 0.6854858666486787
+    @test reinterpret(UInt8, serial) == reinterpret(UInt8, parallel)
+end
+
+@testset "Periodic 1-D CG projection matches the serial sweep" begin
+    HC = HyperCloudCore
+    h = 1 / 1024
+    geom = get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true)
+    pg = ParticleGrid(geom, (h,), ExponentialWeightFunction(1.0, 100.5h), 1;
+                      randomness = (0.2h,), rng = MersenneTwister(42))
+    args = (Float64, 1, 1, 2, NoLimiter(), RusanovFlux())
+    ordinary = MUSCL(args...; streamed = true)
+    projected = MUSCL(args...; streamed = true, conservative_plain_weights = true)
+    HC.prepare_geometry!(ordinary, pg)
+    serial = copy(ordinary.dweights)
+    function solve_log(f)
+        logger = Test.TestLogger(min_level = HC.Logging.Debug)
+        HC.Logging.with_logger(f, logger)
+        return only(log for log in logger.logs if log.message == "Conservative plain weights projection").kwargs
+    end
+    expected = solve_log() do
+        HC._project_plain_weights!(serial, ordinary.div_weights.ok, pg, nothing; max_partitions = 1)
+    end
+    actual = solve_log(() -> HC.prepare_geometry!(projected, pg))
+    slots = Iterators.flatten(pg.neighbor.ranges[1:pg.meta.N])
+    @test actual[:method] === expected[:method] === :cg
+    @test actual[:iterations] == expected[:iterations]
+    @test isequal(actual[:residual], expected[:residual])
+    @test reinterpret(UInt8, [projected.dweights[k] for k in slots]) ==
+          reinterpret(UInt8, [serial[k] for k in slots])
+end
+
+struct PlainFactorGuard <: AbstractVector{SMatrix{2, 2, Float64, 4}}
+    n::Int
+end
+Base.size(diag::PlainFactorGuard) = (diag.n,)
+Base.getindex(::PlainFactorGuard, ::Int) = error("attempted numerical factorization")
 
 @testset "Plain-weight Cholesky checks symbolic fill before factoring" begin
     HC = HyperCloudCore
@@ -247,10 +304,11 @@ end
     pattern = HC._plain_factor_pattern(upper, length(upper))
     @test pattern.filled == [1, 1, 2]
     @test pattern.ends == [0, 1, 3]
-    # A full graph with more than 128 strict upper blocks per row on average.
-    n = 258
-    dense = [[(i, 1) for i in 1:(k - 1)] for k in 1:n]
-    @test HC._plain_factor_pattern(dense, n) === nothing
+    # The complete graph exceeds the cap at 258 rows and reaches it exactly at 257.
+    ai, aj = SVector(1.0, 0.0), SVector(-1.0, 0.0)
+    edges(n) = [HC._PlainEdge(i, j, 0, 0, ai, aj) for j in 2:n for i in 1:(j - 1)]
+    @test HC._plain_factor(edges(258), PlainFactorGuard(258), 1:258) === nothing
+    @test_throws ErrorException("attempted numerical factorization") HC._plain_factor(edges(257), PlainFactorGuard(257), 1:257)
 end
 
 @testset "Disconnected plain components project independently" begin
