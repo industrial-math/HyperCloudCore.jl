@@ -61,7 +61,7 @@ function _check_handback_adaptivity(pg)
     return nothing
 end
 
-_check_handback_grid!(::Nothing, w, eq, pg) = _check_unwrapped_handback(pg)
+_check_handback_grid!(::Nothing, w, eq, pg) = nothing
 function _check_handback_grid!(::_MirrorHandback, w, eq, pg)
     _check_handback_geometry(pg)
     setup = w.host.handback_setup
@@ -132,17 +132,18 @@ end
 function _check_handback_transport(eq, w, ::Val{D}, ::Val{M}, ::Type{T}, blocks) where {D, M, T}
     for b in 1:(blocks ? num_blocks(eq) : 1), d in 1:D
         v = blocks ? block_transport_speeds(eq, d, b) : transport_speeds(eq, d)
-        v isa StaticVector && all(isfinite, v) || _handback_error("needs finite transport speeds on every axis and block")
+        v isa StaticVector{M} && all(isfinite, v) || _handback_error("needs finite transport speeds on every axis and block")
     end
     weights = if blocks
         mtab = Array(w.mtab)
         all(entry -> entry[2] == 1, mtab) || _handback_error("requires one mass channel, with no mixtures")
         (first(entry) for entry in mtab)
     else
-        (ntuple(j -> only(wall_mass(eq, State{M,T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))), Val(M)),)
+        ([only(wall_mass(eq, State{M, T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))) for j in 1:M],)
     end
-    all(m -> all(x -> isfinite(x) && x > zero(T), m), weights) ||
-        _handback_error("requires finite positive mass quadrature weights")
+    # A reduced gas model may have auxiliary populations with zero mass weight.
+    all(m -> all(x -> isfinite(x) && x >= zero(T), m), weights) && any(m -> any(>(zero(T)), m), weights) ||
+        _handback_error("requires finite nonnegative mass weights and at least one positive mass weight")
     return nothing
 end
 
@@ -235,20 +236,19 @@ end
 
 _wall_capacity!(::Nothing, w, muscl, eq, table, pg, Y, nb, backend) = nothing
 function _wall_capacity!(::_MirrorHandback, w, muscl, eq, table, pg, Y, nb, backend)
-    args = (_BandFaces(w), muscl, eq, table, pg, Y, nb, Val(w.host.blocks), Val(:all))
-    _wall_listed_paths(_handback_capacity_body!, backend, muscl, _wall_layer_list!(w, pg), args, Val(9))
+    args = (_BandFaces(w), muscl, eq, table, pg, Y, nb, Val(w.host.blocks))
+    foreach_listed(_handback_capacity_body!, backend, _wall_layer_list!(w, pg)..., args)
     return nothing
 end
 
-@inline function _handback_capacity_body!(p, band, muscl, eq, table, pg, Y, nb, blocks, path)
+@inline function _handback_capacity_body!(p, band, muscl, eq, table, pg, Y, nb, blocks)
     @inbounds begin
         row = pg.neighbor.ranges[p]
         cached = _muscl_cached(muscl, p, row, pg)
-        _on_path(path, cached) || return nothing
         # A singular dynamic fit signals failure in the factor pass, before gamma can be read by emission.
         w = band.w
         T = eltype(w.handback.B)
-        out = _with_slot_weights(_handback_capacity_slots!, path, cached, muscl, p, row, pg, T(NaN),
+        out = _with_slot_weights(_handback_capacity_slots!, Val(:all), cached, muscl, p, row, pg, T(NaN),
                                 (p, row, band, muscl, eq, table, pg, Y, nb, blocks))
         w.out[p] = SVector(out)
     end

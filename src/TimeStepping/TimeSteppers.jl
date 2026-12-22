@@ -1111,7 +1111,13 @@ end
 function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i, full::Bool)
     pt = only(parts)
     ts = pt.ts
-    compute_explicit_rhs!(ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
+    args = (ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
+    walls = _scheme_flux(ts.divergence_interpolator)
+    if walls isa WallFaces && walls.handback !== nothing
+        compute_explicit_rhs!(args..., i)
+    else
+        compute_explicit_rhs!(args...)
+    end
     return nothing
 end
 # A stage whose right-hand side nothing reads (`_explicit_rhs_written`): the pass without its flux launch, i.e. the pre-pass,
@@ -1135,7 +1141,8 @@ With `full = true`, the pre-pass gathers gradients on interior and boundary part
 pass evaluates the interior RHS. A partial pass recomputes gradients on `work.changed` and fluxes on
 `work.dirty`. The block pipeline uses the same kernel bodies over its blocks (`_launch_flux!`).
 """
-function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K_X, K_V, V_k, Y, t, full::Bool) where {D, M, T}
+function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K_X, K_V, V_k, Y, t, full::Bool,
+                               stage::Union{Nothing, Int} = nothing) where {D, M, T}
     N       = pg.meta.N
     interp  = ts.divergence_interpolator
     backend = get_backend()
@@ -1156,7 +1163,7 @@ function compute_explicit_rhs!(ts::GeneralRKTimeStepper{D, M, T}, eq, pg, K_E, K
         split ? _foreach_particle_paths(_rhs_flux!, backend, N, args, Val(10)) : foreach_particle(_rhs_flux!, backend, N, args)
     end
     # (walls that close their pairs: the closure for the pair defects next to them, see `WallFaces`)
-    _wall_closure!(_scheme_flux(interp), ts, eq, pg, K_E, Y, full)
+    _wall_closure!(walls, ts, eq, pg, K_E, Y, full, stage)
     return nothing
 end
 

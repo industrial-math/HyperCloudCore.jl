@@ -84,8 +84,8 @@ wall_closure_mode(bc::MirrorBC) = wall_closure_mode(bc.op)
 
 Capability hook for [`wall_closure_mode`](@ref) equal to `:mirror_handback`. Return `true` only for
 fixed-temperature, full-accommodation diffuse reflection of a single gas with diagonal lab-frame
-transport and linear, positive mass quadrature. Supply transport speeds and finite, nonnegative
-unit-density wall emission. For unsupported combinations return a string identifying the cause.
+transport and linear, positive mass quadrature. Auxiliary populations may carry zero mass.
+Supply transport speeds and finite, nonnegative unit-density wall emission. For unsupported combinations return a string identifying the cause.
 """
 mirror_handback_support(op, eq) = "requires fixed-temperature full-accommodation diffuse reflection of a single discrete-velocity gas"
 
@@ -479,6 +479,8 @@ function _validate_wall_field_map!(w::WallFaces{F, SHARED}, bc_map) where {F, SH
     end
     cacheable = true
     for (tag, bc) in bc_map
+        w.handback === nothing && wall_closure_mode(bc) === :mirror_handback &&
+            _handback_error("wall mode on tag $tag changed. Rebuild wall_faces and the stepper")
         # A custom condition with mutable data may change in place without editing the map.
         cacheable &= isbits(bc)
         setup !== nothing && 1 <= tag <= length(setup.tags) && setup.tags[tag] && continue
@@ -1528,11 +1530,11 @@ function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::
     return nothing
 end
 
-_wall_closure!(::Any, ts, eq, pg, K_E, Y, full::Bool) = nothing
-function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y, full::Bool) where {D, M, T}
+_wall_closure!(::Any, ts, eq, pg, K_E, Y, full::Bool, stage = nothing) = nothing
+function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y, full::Bool, stage = nothing) where {D, M, T}
     interp = ts.divergence_interpolator
     backend = get_backend()
-    key = _wall_key(ts.K_E_stages, K_E)
+    key = w.handback === nothing || stage === nothing ? _wall_key(ts.K_E_stages, K_E) : UInt(stage)
     _wall_capacity!(w.handback, w, interp, eq, nothing, pg, Y, 1, backend)
     _wall_factors!(w, pg, key, ts.work.dirty, full)
     if w.handback === nothing
