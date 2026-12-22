@@ -131,6 +131,14 @@ See [Multi-Dimensional Optimal Order Detection (MOOD)](@ref) for the signatures 
 - **Boundary condition:** functor `(bc)(pg, rhos_buffer, tag, ts, eq, t, reference)`; see [Boundary Conditions](@ref).
 - **Wall operator of a `MirrorBC`:** functor `(op)(eq, U, wall::WallPoint)` (and `(op)(eq, U, wall, U_wall)` with
   `uses_wall_state(op) = true`); a conservative wall closes its pairs through the hooks on [Wall Faces](@ref).
+- **Prescribed wall velocity:** implement [`wall_velocity_field`](@ref) on the wall operator to return a
+  callable such as [`RigidWallRotation`](@ref). At `wall.position`, project its output `v` as
+  `v - wall.normal * dot(wall.normal, v)` before using it in the ghost operator. Use this same velocity
+  for the standard operator and all block reduction, finalization and application hooks.
+  For a fixed-temperature mirror-only wall, implement [`wall_velocity_valid`](@ref HyperCloudCore.wall_velocity_valid)
+  to check emission realizability at the projected velocity. For a conservative wall, implement the state-free
+  [`wall_local_face(face, eq, w)`](@ref HyperCloudCore.wall_local_face). It supplies the parameters for the emission at
+  each tagged ghost foot. These pairs close in the static grid frame.
 - **Weight function:** functor on the squared distance plus `get_cutoff`; see [MLS Weight Functions](@ref).
 
 ## A new shape (`AbstractShape{D, T}`)

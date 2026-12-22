@@ -95,7 +95,9 @@ slot_buffers(m::MUSCL) = (m.dweights, (_moment_active(m) ? (m.mweights,) : ())..
 # vectors per slot of the three wall rings. The factors that every stage's right-hand side holds are made by
 # `_prepare_budget!` of the stepper; the residuals of a launch's blocks are the block stepper's (`_Blocked`).
 particle_buffers(w::WallFaces, ::Bool) =
-    (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
+    (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, _wall_field_buffers(w.static_field)..., w.host.applied...)
+_wall_field_buffers(::Nothing) = ()
+_wall_field_buffers(field) = (field.params, field.halves)
 struct _WallSlots{G <: Growable}
     g::G
     used::Int

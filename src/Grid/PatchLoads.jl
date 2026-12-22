@@ -71,7 +71,8 @@ function _patch_quadrature(pg::ParticleGrid{D, M, T}, patch::PatchLoad{D}) where
         throw(ArgumentError("patch_load: tag $tag belongs to a moving piece"))
     return (; points = convert(Vector{Space{D, T}}, patch.points), normals = convert(Vector{Space{D, T}}, patch.normals),
             weights = convert(Vector{T}, patch.weights), center = Space{D, T}(patch.center), patch.degree,
-            reference_pressure = T(patch.reference_pressure), motion = nothing, tag)
+            reference_pressure = T(patch.reference_pressure), motion = nothing, tag,
+            velocity_field = wall_velocity_field(pg.geometry.bc_map[tag]))
 end
 _patch_quadrature(pg::ParticleGrid, patch::PatchLoad) = throw(ArgumentError("patch_load: patch and grid dimensions differ"))
 

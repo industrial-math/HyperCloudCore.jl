@@ -1660,6 +1660,10 @@ function _parts_apply_bcs!(ex, parts, eq, i::Int, t)
     N      = pg1.meta.N
     done   = Int[]
     for (tag, bc) in pg1.geometry.bc_map
+        wall_velocity_field(bc) === nothing && continue
+        _foreach_part(pt -> _validate_wall_velocity!(bc, eq, pt.pg, tag, get_backend()), (first(parts),))
+    end
+    for (tag, bc) in pg1.geometry.bc_map
         tag in done && continue
         if _is_block_wall(bc, eq)
             # the walls of the same condition object at once (the orifice's four walls are one `diffuse_wall`): one pass

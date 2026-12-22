@@ -46,6 +46,18 @@ The ghost states feed back into the interior scheme through the stencils of the 
 
 **`ExtrapolationBC`** has no bound (an extrapolation legitimately leaves the range of its data) and is an **outflow** condition. Use degree 1 (the default) unless a run shows otherwise, and never use it at a wall with tangential flow (there even degree 1 grows: use `MirrorBC`). Higher degrees are worth having where the flow is genuinely outgoing; a degree `q` needs `R ≳ (q + 0.5)Δx` in 1-D. In Float32 use degree ≤ 2 (degree 3 extrapolation amplifies the round-off to 10⁻¹), and in 3-D at most degree 3 is used.
 
+A stationary tagged wall can prescribe a velocity field. [`RigidWallRotation`](@ref) supplies rigid rotation about a
+point in 2-D or an axis in 3-D. The wall model samples the field at the ghost foot $x - \varphi n$ and uses its
+tangential component. [`patch_load`](@ref) projects the field with each quadrature normal. The field describes
+sliding along the surface. `WallPoint.velocity`, acceleration and spin still describe geometry motion. Fields
+on moving pieces and free bodies raise an error.
+
+```@docs
+RigidWallRotation
+wall_velocity_field
+HyperCloudCore.wall_velocity_valid
+```
+
 ## Writing your own
 
 Subtype `AbstractBoundaryCondition` and implement the functor:
