@@ -42,6 +42,23 @@ function block_boundary_allocations(parts, eq)
     return @allocated _WV._parts_apply_bcs!(ex, parts, eq, 1, 0.)
 end
 
+# Baseline for ordinary tags. Measure the same boundary launches with the same
+# backend and thread count, without the block driver's field validation.
+function apply_constant_block_bcs!(parts, eq, i::Int, t)
+    pg = only(parts).pg
+    N = pg.meta.N
+    for (tag, bc) in pg.geometry.bc_map
+        _WV._foreach_part(parts) do pt
+            _WV._block_bc!(bc, pt.ts, pt.pg, _WV._part_stage(pt, i), tag, eq, t, N, _WV._num_local(pt.ts))
+        end
+    end
+    return nothing
+end
+function constant_block_allocations(parts, eq)
+    apply_constant_block_bcs!(parts, eq, 1, 0.)
+    return @allocated apply_constant_block_bcs!(parts, eq, 1, 0.)
+end
+
 @testset "Prescribed wall velocities" begin
     @testset "Rotation parameters" begin
         for T in (Float32, Float64)
@@ -288,9 +305,11 @@ end
             pt = _WV._OnePart(pg, ts, bs)
             _WV._part_begin!(pt, eq_b, 0., 0.001)
             copyto!(parent(_WV._part_stage(pt, 1)), 1, _WV._part_state(pt), 1, num_blocks(eq_b) * pg.meta.N)
-            block_boundary_allocations((pt,), eq_b)
-            # Allow the legacy boundary dispatch and ghost-fit allocations.
-            @test block_boundary_allocations((pt,), eq_b) <= 8192
+            parts = (pt,)
+            block_boundary_allocations(parts, eq_b)
+            constant_block_allocations(parts, eq_b)
+            # Allow the driver's tag grouping overhead in addition to the launches.
+            @test block_boundary_allocations(parts, eq_b) <= constant_block_allocations(parts, eq_b) + 1024
         end
     end
 
