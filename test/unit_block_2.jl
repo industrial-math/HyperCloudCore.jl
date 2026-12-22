@@ -467,6 +467,16 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             @test target_offset > wall_offset == 0
             ck = checkpoint_state(run.pg, run.bs)
             @test fit_step(run, 0.01) == 0
+            # The single-state boundary path sums the fit directly, bypassing the block weight writer.
+            pg = run.pg
+            ghosts = findall(i -> pg.core.is_boundary[i] && pg.core.tags[i] == wall_tag, 1:pg.meta.N)
+            @test !isempty(ghosts)
+            for b in 1:4
+                actual = block_view(run.bs, b)
+                expected = copy(actual)
+                pg.geometry.bc_map[wall_tag](pg, expected, wall_tag, nothing, BlockOf(eq, b), 0.02)
+                @test all(i -> isapprox(actual[i], expected[i]; rtol = 1e-12), ghosts)
+            end
             hc._REUSE_GHOST_FITS[] = false
             @test fit_step(ref, 0.0) == fit_step(ref, 0.01) == 6
             @test same_state(run, ref)
@@ -512,6 +522,10 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
             end
 
             @testset "Warm split rejects a changed map on just one part" begin
+                function map_check_allocations(parts)
+                    HyperCloudCore._check_split_bc_maps(parts)
+                    return @allocated HyperCloudCore._check_split_bc_maps(parts)
+                end
                 for replacement in (MirrorBC(; degree = 0), MirrorBC(WallProbe()))
                     parts = map((1:2, 3:4)) do blocks
                         bc = Dict{Int, AbstractBoundaryCondition}(1 => MirrorBC(), 2 => OutflowBC())
@@ -522,6 +536,8 @@ HyperCloudCore.wall_reduction_type(::_IndexWallOp, eq) = Float64
                     GHOST_GEOMETRY_LAUNCHES[] = 0
                     d(0.0, 0.01)
                     @test GHOST_GEOMETRY_LAUNCHES[] == 2
+                    @test map_check_allocations(d.parts) == 0
+                    @test map_check_allocations(BlockPart[d.parts...]) == 0
                     before = host_state(d)
                     d.parts[1].pg.geometry.bc_map[1] = replacement
                     @test_throws ArgumentError d(0.01, 0.01)

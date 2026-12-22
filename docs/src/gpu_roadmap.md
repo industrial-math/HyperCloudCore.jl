@@ -100,7 +100,9 @@ rows to that array. Without reuse, each array holds the rows of its largest fitt
 growable reservation, each needed weight array is budgeted for the largest stencil and ghost count
 that the layout can hold. `reserve!` sizes and freezes the buffers for the largest particle capacity
 that fits the byte limit after the fixed costs. Regrouping walls can require a new reservation for
-the new index list even when the number of fit rows stays the same.
+the new index list even when the number of fit rows stays the same. Reserve again before stepping
+if a wall switches from a per-block operator to one that reduces over blocks. The stepper can
+allocate a new wall parameter buffer for the existing tag even when its index list already fits.
 
 ```julia
 dg     = device_grid(ROCArray, pg)

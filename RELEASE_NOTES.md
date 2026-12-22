@@ -10,7 +10,7 @@ break.
 - Static block runs with MOOD disabled can reuse ghost-fit geometry across steps, avoiding repeated
   donor searches and MLS fits.
 - Split block runs require matching boundary maps on every part. Reserve again if regrouped walls
-  need a new index list.
+  need a new index list or if a wall switches to an operator that reduces over blocks.
 
 ## 0.12.3 (2026-12-21)
 

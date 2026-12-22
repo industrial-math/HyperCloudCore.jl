@@ -460,10 +460,13 @@ function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     return _step_parts!(devs, devs.parts, devs.pde, time, dt)
 end
 
+# Read the map through the concrete part type, even for a Vector{BlockPart}.
+_part_bc_map(pt::BlockPart) = pt.pg.geometry.bc_map
+
 function _check_split_bc_maps(parts)
-    ref = first(parts).pg.geometry.bc_map
+    ref = _part_bc_map(first(parts))::Dict{Int, AbstractBoundaryCondition}
     for k in 2:length(parts)
-        bcs = parts[k].pg.geometry.bc_map
+        bcs = _part_bc_map(parts[k])::Dict{Int, AbstractBoundaryCondition}
         bcs === ref && continue
         length(bcs) == length(ref) ||
             throw(ArgumentError("BlockDevices: part $k needs the same boundary tags as part 1"))

@@ -22,6 +22,8 @@ changelog.
   first step and zero thereafter, with bit-identical checkpoints.
 - Each `BlockDevices` step checks that all parts use the same boundary conditions. A fixed
   reservation raises `CapacityError` when changed conditions need a newly grouped wall list.
+  Switching a per-block wall operator to one that reduces over blocks can allocate a parameter
+  buffer for the existing tag. Reserve again before stepping after that change.
 
 ## 0.12.3 (2026-12-21)
 

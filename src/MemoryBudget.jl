@@ -216,7 +216,9 @@ describe the current stencil and ghost share. The total `bytes` prices the integ
 reservation, the full stencil allowance. It includes `fixed` bytes for such arrays as the cell list and
 per-block scratch. `allocated` includes growth headroom when estimating unreserved buffers.
 After a boundary change, the estimate describes the new layout. Existing reserved buffers keep
-their capacities until the next `reserve!`.
+their capacities until the next `reserve!`. Reserve again before stepping after replacing a
+per-block wall operator with one that reduces over blocks, since it can allocate a new wall
+parameter buffer for the existing tag.
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
