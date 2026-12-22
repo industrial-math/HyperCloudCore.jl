@@ -243,7 +243,9 @@ parameter buffer for the existing tag.
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
-The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
+The estimate covers registered array payloads. Temporary device query and donor-map arrays used by
+unreserved moving-boundary sweeps are outside this estimate. A device grid fixed by [`reserve!`](@ref)
+uses the host sweep and avoids those arrays. A `BlockDevices` run also holds the capacities of
 `BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps, or one sum per ghost
 on the [wall sum path](@ref wall_partial_type)) and
 `BlockPart.scratch` (device reduction exchange arrays). The host also holds cached ghost lists and

@@ -7,6 +7,9 @@ break.
 
 ## Unreleased
 
+- Moving-boundary sweeps can keep the grid, neighbour slots and states resident on unreserved device
+  grids when both forms of the weight function (host and kernel-adapted) are inferred to return the
+  grid's scalar type and the volume update needs neither a remap nor redistribution.
 - Static block runs with MOOD disabled can reuse ghost-fit geometry across steps, avoiding repeated
   donor searches and MLS fits.
 - Split block runs require matching boundary maps on every part. Reserve again if regrouped walls

@@ -12,6 +12,15 @@ changelog.
 
 ### Changed
 
+- Moving-boundary sweeps on device grids use compact swept-box queries and update volumes on the device when
+  no topology change or volume redistribution is needed. The queries use cell lists and keep arbitrary shape
+  evaluation on the host. Eventful sweeps still use the host remap, with lazy copies of the block states.
+  Weights whose inferred results differ from the grid's scalar type on the host or after kernel adaptation
+  use the host sweep to preserve depletion decisions. Reserved grids also use
+  the host sweep because the temporary query and donor-map arrays are outside the memory reservation.
+  For a translating disc (32² box, displacement `dx/16`, eight scalar blocks, KA CPU with counted transfers),
+  median event-free sweep payload dropped from 1.67 MB to 11.7 KB. Median payload with remaps rose from
+  1.973 MB to 1.978 MB. The cloud and states matched the original bit for bit over the measured run.
 - The block stepper reuses ghost-fit geometry across stages and time steps on exact-size static runs
   with MOOD disabled, the stepper's own equation, built-in schemes and weight functions, and
   `FixedDirichlet`, `OutflowBC`, `ExtrapolationBC` or `MirrorBC` boundaries. Each fitted group retains its
