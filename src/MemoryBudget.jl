@@ -33,10 +33,44 @@ particle_buffers(pg::ParticleGrid, ::Bool) = (
     pg.shared.rho_buffer, pg.shared.pos_buffer, pg.shared.float_buffer, pg.shared.float_buffer2,
     pg.shared.bit_buffer, pg.shared.int_buffer,
     pg.neighbor.counts, pg.neighbor.offsets, pg.bins.cell_particles, pg.bins.bin_of,
-    # (the stress moments of the particles for the load on free bodies, once a stepper has made them: `_body_scratch!`)
-    (b.scratch for b in free_bodies(pg) if b.scratch isa Growable)...)
+    _load_particle_buffers(pg.shared.load[])...)
+_load_particle_buffers(::Nothing) = ()
+_load_particle_buffers(s::_LoadScratch) = (s.rows, s.moments)
 slot_buffers(pg::ParticleGrid) = (pg.neighbor.indices, pg.neighbor.weights, pg.neighbor.distances)
-fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors)
+fixed_arrays(pg::ParticleGrid) = (pg.bins.cell_start, pg.bins.cell_count, pg.bins.bin_neighbors,
+    _load_fixed_arrays(pg.shared.load[])...)
+_load_fixed_arrays(::Nothing) = ()
+_load_fixed_arrays(s::_LoadScratch) = (s.count,)
+fixed_buffers(pg::ParticleGrid) = _load_fixed_buffers(pg.shared.load[])
+_load_fixed_buffers(::Nothing) = ()
+_load_fixed_buffers(s::_LoadScratch) = ((s.facets, length(s.facets)), (s.tags, length(s.tags)))
+
+function _prepare_load_budget!(eq, pg)
+    scratch = _body_scratch!(eq, pg)
+    scratch === nothing && return nothing
+    spacing = minimum(pg.meta.dx) / 2
+    nfacets = maximum(length(_surface!(pc.motion, pc.shape, spacing, pg.geometry).points)
+                      for pc in pg.geometry.pieces if pc.motion isa RigidBody)
+    ensure_capacity!(scratch.facets, nfacets)
+    ensure_capacity!(scratch.tags, count(!iszero, pg.geometry.piece_of_tag))
+    return nothing
+end
+
+"""
+    prepare_patch_loads!(eq, pg::ParticleGrid, patches)
+
+Register the scratch for a [`PatchLoad`](@ref) or collection of patches on the storage of `pg`.
+Call before [`memory_estimate`](@ref) and [`reserve!`](@ref) to include the donor buffers and space
+for the largest patch's facets. A fixed reservation can only evaluate patches that fit the
+registered scratch for the equation's stress moment type.
+"""
+prepare_patch_loads!(eq, pg::ParticleGrid, patch::PatchLoad) = prepare_patch_loads!(eq, pg, (patch,))
+function prepare_patch_loads!(eq, pg::ParticleGrid, patches)
+    isempty(patches) && return nothing
+    scratch = _patch_scratch(eq, pg)
+    ensure_capacity!(scratch.facets, maximum(p -> length(p.points), patches))
+    return nothing
+end
 
 # The stage buffers from their declaration (`StageBuffers`): the state buffers `nb` entries per particle (`_Blocked`), the
 # positions and volumes of a moving grid and the MOOD masks one, the diagnostics per (particle, block)
@@ -86,14 +120,14 @@ function _prepare_budget!(w::WallFaces, pg)
     return _prepare_wall_rows!(w, pg, backend)
 end
 _prepare_budget!(ts::GeneralRKTimeStepper, pg) =
-    (_body_scratch!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
+    (_prepare_load_budget!(ts.pde, pg); _wall_budget!(_scheme_flux(ts.divergence_interpolator), ts.K_E_stages); nothing)
 
 # The block pipeline: the state arrays are block-major, `nb` elements per particle (`_Blocked`); the positions, volumes,
 # MOOD masks and the source parameters are per particle. With a `MirrorBC` that reduces over the blocks (the kinetic
 # walls) the block-major scratch of the mirrored states and the wall parameters per tag count too: they are made for
 # the grid's conditions first (a full copy of the state grew outside the reservation at the first wall pass).
 function _prepare_budget!(ts::BlockTimeStepper, pg)
-    _body_scratch!(ts.pde, pg)
+    _prepare_load_budget!(ts.pde, pg)
     _wall_budget!(_scheme_flux(ts.stages.divergence_interpolator), ts.stages.K_E_stages)
     _tag_list!(ts, pg, 0; budgeting = true); _tag_list!(ts, pg, -1; budgeting = true)   # (the flux pass's lists)
     _ghost_rows!(ts, pg)            # (the rows of the ghost scratches, the stencil of the ghost fits' weights)
@@ -243,6 +277,8 @@ parameter buffer for the existing tag.
 The estimate can allocate buffers that are created lazily, such as tag lists and wall parameters. Returns
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
+Include optional static patch scratch with [`prepare_patch_loads!`](@ref) before estimating or reserving.
+The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
 The estimate covers registered array payloads. Temporary device query and donor-map arrays used by
 unreserved moving-boundary sweeps are outside this estimate. A device grid fixed by [`reserve!`](@ref)
 uses the host sweep and avoids those arrays. A `BlockDevices` run also holds the capacities of

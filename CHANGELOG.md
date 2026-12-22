@@ -10,6 +10,10 @@ changelog.
 
 ## [Unreleased]
 
+- Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
+  In the 72×72 diffuse BGK disc and static cylinder controls on KA CPU, the load
+  downloads fell by over 94% and forces and torques matched the full-cloud fit bit for bit.
+- Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
 ### Changed
 
 - Moving-boundary sweeps on device grids use compact swept-box queries and update volumes on the device when
