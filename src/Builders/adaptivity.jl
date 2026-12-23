@@ -16,11 +16,14 @@ function build_adaptivity end
 function build_adaptivity(conf::Dict, context::Dict)
     get(conf, :enabled, false) || return nothing
     scheme = get(context, :Scheme, nothing)
+    w = _scheme_flux(scheme)
+    w isa WallFaces && w.handback !== nothing && _handback_error("particle adaptivity is unsupported")
     if scheme isa MUSCL && scheme.projection_grid !== nothing
         _no_projection("requires particle adaptivity to be disabled")
     end
     T = real_type(context)
     pg = get(context, :Grid, nothing)
+    pg isa ParticleGrid && _check_handback_adaptivity(pg)
     # a moving interior (grid mover): the stepper re-estimates volumes, the remap must use the same estimator; a static
     # cloud with moving pieces keeps the remap's volumes (estimators integrate the region at t = 0 and are refused)
     moving = pg isa ParticleGrid && !(pg.mover isa NoGridMover)

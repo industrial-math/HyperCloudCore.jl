@@ -176,7 +176,7 @@ function _new_event_grid(pg::ParticleGrid{D, M, T}) where {D, M, T}
     m   = pg.meta
     cap = length(parent(pg.core.positions))
     meta = GridMetadata{D, T}(m.N, m.N_interior, m.N_ghost, m.R, m.max_dx, m.dx, m.interp_range_factor, m.max_nb, m.geometry_version,
-                              m.volume_version, m.restored_geometry, m.boundary_time, m.sweep_time, Dict())
+                              m.volume_version, m.mls_volumes, m.restored_geometry, m.boundary_time, m.sweep_time, Dict())
     vec(::Type{S}) where {S} = Growable(Vector{S}(undef, cap))
     core = ParticleGridCore{D, T}(vec(Space{D, T}), vec(Bool), vec(T), vec(Int), vec(Int), vec(Space{D, T}), vec(T), vec(Space{D, T}))
     nd = pg.neighbor
@@ -317,6 +317,7 @@ decisions are the same for all, the remap of every array is that of the single s
 """
 function adapt_particles!(pg::ParticleGrid{D, M, T}, ad::ParticleAdaptivity{T}, max_order::Int; states = (),
                           own_volumes::Bool = false) where {D, M, T}
+    _check_handback_adaptivity(pg)
     nothing_done = _adapt_result(State{M, T})
     pg.meta.N == 0 && return nothing_done
     (ad.volume_estimator !== nothing && has_moving_pieces(pg.geometry)) &&

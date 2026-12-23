@@ -10,6 +10,19 @@ changelog.
 
 ## [Unreleased]
 
+- Add the opt-in `:mirror_handback` wall policy for static single-gas diffuse transport with streamed
+  MUSCL2 and either Rusanov or AlignedRusanov. It retains reconstructed mirror transport, books raw wall-slot mass, and
+  returns the stage defect through each receiving ghost's physical entering velocities. The
+  standard and block pipelines validate stage capacity and factor limits before emission.
+- Reject unsupported hand-back launches before changing stage data. Validate reciprocal stencil slots
+  and finite emission updates, persist MLS volume provenance, and retain legacy BC hook selection
+  and pairwise stage allocation.
+- Require finite, nonzero interior displacements for hand-back. Reject malformed MLS volume
+  provenance before copying a checkpoint, and check live BCs and prepared geometry before a
+  direct block flux launch writes stage data. Preserve split-step allocations with abstract part vectors.
+- Refine plain-pair projection for mirror hand-back on jittered clouds. Check the stored
+  divergence row sums against a componentwise roundoff bound based on the stencil length.
+  A failed check reports the row's slot count and each axis's residual relative to its limit.
 - Add `RigidWallRotation` and `wall_velocity_field` for static tagged walls. Fixed-temperature conservative
   faces cache projected emission parameters and half fluxes per ghost. Patch loads include projected sliding
   velocity at quadrature points. Wall faces reject changes to the attached field or equation until

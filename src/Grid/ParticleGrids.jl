@@ -39,6 +39,7 @@ mutable struct GridMetadata{D, T}
     # on another grid never takes its caches for current. Only compared for equality.
     geometry_version::Int
     volume_version::Int             # volume-only updates leave the MLS geometry cache valid
+    mls_volumes::Bool                # provenance of the current volume estimator
     restored_geometry::Tuple{Int, Int} # (latest same-cloud restore, geometry version before the first such restore)
     # The time the boundary particles' positions and normals belong to (moving pieces; see `place_ghosts!`), and
     # the time of the region the volumes near the moving pieces belong to (`sweep_boundaries!`)
@@ -345,7 +346,7 @@ function ParticleGrid(
     N_ghost = N - N_interior
     
     meta = GridMetadata{D, T}(N, N_interior, N_ghost, R, max_dx, dxs_f, interp_range_factor, 0,
-                              _next_geometry_version!(), 0, (-1, -1), zero(T), zero(T), Dict())
+                              _next_geometry_version!(), 0, false, (-1, -1), zero(T), zero(T), Dict())
     
     # Every per-particle array is a `Growable`, so a grid can grow on a device as well (adaptivity copies
     # its result back into the device grid in place). The reordering state stays a host object.

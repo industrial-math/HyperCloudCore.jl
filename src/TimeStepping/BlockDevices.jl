@@ -190,7 +190,13 @@ function _validate_split_options(mood::MOOD; wall_faces::Bool = false, moving_pi
 end
 _part_wall_faces(pt) = _scheme_flux(pt.ts.stages.divergence_interpolator)
 _has_local_wall_faces(::WallFaces{F, SHARED, LOC}) where {F, SHARED, LOC} = LOC
+_check_split_handback_faces(::Any) = nothing
+function _check_split_handback_faces(walls::WallFaces)
+    walls.handback === nothing || _handback_error("split block states are unsupported. Use a single BlockTimeStepper")
+    return nothing
+end
 function _check_split_wall_faces(walls::WallFaces)
+    _check_split_handback_faces(walls)
     _has_local_wall_faces(walls) &&
         throw(ArgumentError("BlockDevices: conservative wall faces across parts require prescribed static faces (moving or gas-temperature faces are unsupported)"))
     _has_shared_wall_tags(walls) &&
@@ -232,6 +238,7 @@ function _validate_block_parts(eq, parts)
     w1 = _part_wall_faces(p1)
     w1 isa WallFaces && length(parts) > 1 && _check_split_wall_faces(w1)
     for (k, pt) in enumerate(parts)
+        _check_split_part_handback(pt)
         _check_block_mover(pt.pg.mover)
         pt.ts.pde === eq || pt.ts.pde == eq || throw(ArgumentError("BlockDevices: every part's stepper must be built for the equation"))
         (pt.ts.stages.num_stages == p1.ts.stages.num_stages && pt.ts.stages.tableau == p1.ts.stages.tableau &&
@@ -449,6 +456,7 @@ function _upload_face_list!(pt, dest, list, n, values::Vector{S}) where {S}
     return nothing
 end
 function _parts_flux!(devs::BlockDevices, parts, eq, i, t_i, full, N, faces::WallFaces)
+    _check_split_handback_faces(faces)
     length(parts) == 1 && return _parts_flux!(_NoExchange(), parts, eq, i, t_i, full, N, faces)
     _foreach_part(parts) do pt
         ts, pg = pt.ts, pt.pg
@@ -595,6 +603,8 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 # =========================================================================
 function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     _check_split_bc_maps(devs.parts)
+    # Map agreement makes the first part's selection authoritative for all parts.
+    _check_split_part_handback(first(devs.parts))
     foreach(pt -> _check_wall_field_step!(_part_wall_faces(pt), devs.pde, pt.pg), devs.parts)
     if _CHUNK_E2[] && length(devs.parts) == 1
         pt = only(devs.parts)
@@ -612,6 +622,10 @@ end
 
 # Read the map through the concrete part type, even for a Vector{BlockPart}.
 _part_bc_map(pt::BlockPart) = pt.pg.geometry.bc_map
+function _check_split_part_handback(pt::BlockPart)
+    _check_split_handback(pt.pg)
+    return _check_split_handback_faces(_part_wall_faces(pt))
+end
 
 function _check_split_bc_maps(parts)
     ref = _part_bc_map(first(parts))::Dict{Int, AbstractBoundaryCondition}
