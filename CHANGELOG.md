@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## 0.12.5 (2026-12-23)
+
 - Add the opt-in `:mirror_handback` wall policy for static single-gas diffuse transport with streamed
   MUSCL2 and either Rusanov or AlignedRusanov. It retains reconstructed mirror transport, books raw wall-slot mass, and
   returns the stage defect through each receiving ghost's physical entering velocities. The
