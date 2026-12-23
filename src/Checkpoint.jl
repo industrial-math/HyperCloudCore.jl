@@ -40,7 +40,8 @@ The state of a run at the end of a step, as host arrays (copies, device grids in
 - for the consistency check of the restore: `format`, `D`, `M`, `T` (the float type's name), `R` and `dx`.
 
 With mirror hand-back enabled, `mls_volumes` records whether the saved volumes came from
-`MLSVolumes`. Restores without this field leave the volume estimator unverified.
+`MLSVolumes`. When present, it must be a `Bool`. Restores without this field leave the
+volume estimator unverified.
 
 The neighbour lists are saved although a search would find them again: their weights are not reproducible across
 devices (a run's grid is built and searched on the host, then stepped on a GPU whose `exp` rounds differently). The
@@ -150,6 +151,8 @@ function _check_checkpoint(pg::ParticleGrid{D, M, T}, ck) where {D, M, T}
     ck.T == string(T) || bad("float type $(ck.T), the grid's is $T")
     ck.R == pg.meta.R || bad("support radius $(ck.R), the grid's is $(pg.meta.R)")
     ck.dx == Tuple(pg.meta.dx) || bad("spacing $(ck.dx), the grid's is $(Tuple(pg.meta.dx))")
+    get(ck, :mls_volumes, false) isa Bool ||
+        throw(ArgumentError("restore_checkpoint!: mls_volumes must be a Bool"))
     n = ck.N
     all(a -> length(a) == n, (ck.positions, ck.volumes, ck.is_boundary, ck.tags, ck.particle_orders, ck.normals,
                               ck.wall_distances, ck.wall_curvatures, ck.rhos)) || bad("arrays of the wrong length for N = $n")

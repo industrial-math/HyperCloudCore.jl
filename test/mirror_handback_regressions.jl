@@ -206,6 +206,23 @@ end
     p = first(p for p in handback_interior(s) if s.w.role[p] == 2 &&
               any(k -> s.w.role[pg.neighbor.indices[k]] == 1, pg.neighbor.ranges[p]))
     k = first(k for k in pg.neighbor.ranges[p] if s.w.role[pg.neighbor.indices[k]] == 1)
+    q = pg.neighbor.indices[k]
+    r = only(l for l in pg.neighbor.ranges[q] if pg.neighbor.indices[l] == p)
+
+    # A degenerate reciprocal pair gives both directions the same tie-break.
+    zero_offsets = copy(ck.neighbor_distances)
+    zero_offsets[k] = zero_offsets[r] = Space(0.0, -0.0)
+    restore_checkpoint!(pg, merge(ck, (neighbor_distances = zero_offsets,)))
+    for _ in 1:2
+        @test_throws "must be finite and nonzero" handback_step!(s, 0.0, 0.001)
+    end
+    restore_checkpoint!(pg, ck)
+    HB.prepare_geometry!(s.scheme, pg)
+    # Use the valid cached fits to isolate the support check from the MLS fit.
+    pg.neighbor.distances[k] = Space(Inf, 0.0)
+    pg.neighbor.distances[r] = -pg.neighbor.distances[k]
+    @test_throws "must be finite and nonzero" HB._prepare_handback_weights!(s.w.handback, s.w, pg, s.scheme.dweights)
+
     for v in (ck.neighbor_indices, ck.neighbor_distances, ck.neighbor_weights)
         insert!(v, k, v[k])
     end
@@ -220,6 +237,8 @@ end
     tied_link(k) = !pg.core.is_boundary[pg.neighbor.indices[k]] && any(iszero, pg.neighbor.distances[k])
     p = first(p for p in handback_interior(s) if any(tied_link, pg.neighbor.ranges[p]))
     k = first(k for k in pg.neighbor.ranges[p] if tied_link(k))
+    @test !iszero(pg.neighbor.distances[k])
+    @test HB.prepare_geometry!(s.scheme, pg) === nothing
     ck.neighbor_distances[k] = HB._untied(ck.neighbor_distances[k])
     restore_checkpoint!(pg, ck)
     @test_throws "asymmetric interior support" HB.prepare_geometry!(s.scheme, pg)
@@ -245,6 +264,76 @@ end
     @test isequal(K, saved)
 end
 
+function launch_handback_block!(s, backend = get_backend())
+    ts, gas, pg = s.ts, s.gas, s.pg
+    return HB._launch_flux!(backend, ts, HB._keq(ts, gas), ts.block_table, pg,
+                            2, 0.001, true, pg.meta.N, s.bs.nb, nothing, nothing)
+end
+
+@testset "Backend block launch checks wall state before RHS writes" begin
+    gas = HandbackGas(Val(3), HANDBACK_NODES)
+    s = handback_channel(gas; jitter = 0.08, rows = 24, chunk = 2)
+    handback_init!(s, handback_pulse)
+    handback_step!(s, 0.0, 0.001)
+    K = parent(s.ts.stages.K_E_stages[2])
+    saved = copy(K)
+    ck = checkpoint_state(s.pg, s.bs)
+    bc = s.pg.geometry.bc_map[4]
+    s.pg.geometry.bc_map[4] = MirrorBC(HandbackWall(Space(0.01, 0.0), :mirror_handback))
+    @test_throws "boundary conditions changed" launch_handback_block!(s)
+    @test isequal(K, saved)
+    s.pg.geometry.bc_map[4] = bc
+    restore_checkpoint!(s.pg, s.bs, ck)
+    @test_throws "requires prepared wall geometry" launch_handback_block!(s)
+    @test isequal(K, saved)
+    @test HB._launch_flux!(s.ts, gas, s.pg, 2, 0.001, true, s.pg.meta.N, s.bs.nb) === nothing
+    saved = copy(K)
+    HB.update_volumes!(s.pg, ShepardVolumes())
+    restore_checkpoint!(s.pg, s.bs, checkpoint_state(s.pg, s.bs))
+    @test_throws "requires MLSVolumes" launch_handback_block!(s)
+    @test isequal(K, saved)
+
+    legacy = handback_channel(gas; mode = :pairwise, project = false, chunk = 2)
+    handback_init!(legacy, handback_pulse)
+    handback_step!(legacy, 0.0, 0.001)
+    K = parent(legacy.ts.stages.K_E_stages[2])
+    saved = copy(K)
+    select_handback!(legacy.pg)
+    @test_throws "wall mode on tag" launch_handback_block!(legacy)
+    @test isequal(K, saved)
+end
+
+# Run the ordinary CPU kernels, then fault only the last block of one layer
+# row in the emission launch. All setup, capacity and factor checks stay live.
+struct HandbackEmissionFault{B <: ExecutionBackend} <: ExecutionBackend
+    backend::B
+    row::Int
+end
+HB.foreach_particle(body::F, b::HandbackEmissionFault, N::Int, args::Tuple) where {F} =
+    HB.foreach_particle(body, b.backend, N, args)
+function HB.foreach_block(body::typeof(HB._handback_emit_body!), b::HandbackEmissionFault,
+                          N::Int, blocks::UnitRange{Int}, args::Tuple; kwargs...)
+    HB.foreach_block(body, b.backend, N, blocks, args; kwargs...)
+    K = args[2].a
+    k = (last(blocks) - 1) * N + b.row
+    K[k] *= NaN
+    return nothing
+end
+
+@testset "Block launcher diagnoses a nonfinite last-block emission" begin
+    s = handback_channel(HandbackGas(Val(3), HANDBACK_NODES); jitter = 0.08, chunk = 2)
+    handback_init!(s, handback_pulse)
+    handback_step!(s, 0.0, 0.001)
+    p = first(p for p in handback_interior(s) if s.w.role[p] == 2)
+    backend = HandbackEmissionFault(get_backend(), p)
+    for _ in 1:2
+        @test_throws "explicit stage 2, row $p: nonfinite RHS after emission" launch_handback_block!(s, backend)
+        @test all(isfinite, s.ts.stages.K_E_stages[2][p])
+    end
+    launch_handback_block!(s)
+    @test abs(handback_rate(s, s.ts.stages.K_E_stages[2])) < 64eps(Float64)
+end
+
 @testset "Checkpoint restores the volume estimator provenance" begin
     s = handback_channel(HandbackGas(Val(9), HANDBACK_NODES); jitter = 0.08)
     handback_init!(s, handback_pulse)
@@ -259,6 +348,14 @@ end
     restore_checkpoint!(pg, mls)
     @test pg.meta.mls_volumes
     handback_step!(s, 0.0, 0.001)
+    live = checkpoint_state(pg)
+    version = pg.meta.geometry_version
+    @test live.volumes != shepard.volumes
+    @test_throws "mls_volumes must be a Bool" restore_checkpoint!(pg, merge(shepard, (mls_volumes = nothing,)))
+    @test pg.meta.geometry_version == version
+    @test isequal(checkpoint_state(pg), live)
+    handback_step!(s, 0.001, 0.001)
+    @test all(K -> abs(handback_rate(s, K)) < 64eps(Float64), s.ts.K_E_stages)
     old = Base.structdiff(mls, (mls_volumes = true,))
     restore_checkpoint!(pg, old)
     @test !pg.meta.mls_volumes
@@ -278,6 +375,8 @@ end
     @test_throws "streamed MUSCL2" HB.build_scheme(merge(conf, Dict(:name => :Central)), ctx)
     ctx[:Flux] = RusanovFlux()
     @test_throws "requires streamed MUSCL2 with wall_faces" HB.build_scheme(conf, ctx)
+    upwind = Dict(:name => :Upwind, :order => 1, :upwind_alg_nd => :Classic)
+    @test_throws "requires streamed MUSCL2 with wall_faces" HB.build_scheme(upwind, ctx)
 end
 
 @testset "A band can relay through a layer row with no capacity" begin

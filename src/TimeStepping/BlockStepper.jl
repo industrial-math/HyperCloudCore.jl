@@ -1379,6 +1379,7 @@ end
 
 # Specialize before assembling the arguments of every chunk and path. The current backend
 # and the choice of equation tables are resolved on the host once per stage.
+# For a direct call with wall faces, prepare the live geometry before launching any RHS writes.
 function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table::BT, pg,
                        i::Int, t_i, full::Bool, N::Int, nb::Int, chunk_part, dt) where {B <: ExecutionBackend, E, BT, D, W, T}
     stages  = ts.stages
@@ -1386,6 +1387,17 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     interp  = stages.divergence_interpolator
     walls   = _scheme_flux(interp)
     _check_block_handback_rhs(ts, walls, pg, full, N, nb, chunk_part)
+    if walls isa WallFaces
+        if walls.handback === nothing
+            _check_wall_field_map!(walls, pg)
+        else
+            _check_handback_grid!(walls.handback, walls, pg)
+        end
+        host = walls.host
+        (host.version == pg.meta.geometry_version && host.volume_version == pg.meta.volume_version &&
+         host.weight_owner.value === interp.dweights) ||
+            throw(ArgumentError("block flux requires prepared wall geometry. Call prepare_geometry! before launching"))
+    end
     isb     = pg.core.is_boundary
     mover   = _flux_mover(ts, pg)
     stride  = _slot_stride(stages, pg)

@@ -247,8 +247,10 @@ free surfaces, grid movers, adaptivity, split devices, nonempty `shared_wall_tag
 RHS computations are rejected.
 
 Geometry setup requires one reciprocal slot with the opposite displacement for each interior
-neighbor link. Hand-back checkpoints carry the MLS volume provenance. Restoring a checkpoint
-without that provenance requires updating MLS volumes before using the policy.
+neighbor link. The displacement must be finite and have at least one nonzero component.
+Hand-back checkpoints carry the MLS volume provenance as a Boolean. Restoring a checkpoint
+without that provenance requires updating MLS volumes before using the policy. A malformed
+provenance field is rejected before the restore changes the grid.
 
 The closure fails the stage with a row diagnostic if a residual lacks a receiver, a factor would
 leave `[-1, cap]`, or emission produces a nonfinite RHS. At zero receiving capacity it permits a residual up to $64\epsilon(T)V_p$ in

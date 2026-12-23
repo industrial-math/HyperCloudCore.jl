@@ -17,6 +17,9 @@ changelog.
 - Reject unsupported hand-back launches before changing stage data. Validate reciprocal stencil slots
   and finite emission updates, persist MLS volume provenance, and retain legacy BC hook selection
   and pairwise stage allocation.
+- Require finite, nonzero interior displacements for hand-back. Reject malformed MLS volume
+  provenance before copying a checkpoint, and check live BCs and prepared geometry before a
+  direct block flux launch writes stage data. Preserve split-step allocations with abstract part vectors.
 - Add `RigidWallRotation` and `wall_velocity_field` for static tagged walls. Fixed-temperature conservative
   faces cache projected emission parameters and half fluxes per ghost. Patch loads include projected sliding
   velocity at quadrature points. Wall faces reject changes to the attached field or equation until

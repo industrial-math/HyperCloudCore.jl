@@ -87,11 +87,13 @@ function _check_handback_adaptivity(pg)
 end
 
 _check_handback_grid!(::Nothing, w, eq, pg) = nothing
-function _check_handback_grid!(::_MirrorHandback, w, eq, pg)
+function _check_handback_grid!(h::_MirrorHandback, w, eq, pg)
+    eq === w.host.handback_setup.eq || _handback_error("the equation changed. Rebuild wall_faces and the stepper")
+    return _check_handback_grid!(h, w, pg)
+end
+function _check_handback_grid!(::_MirrorHandback, w, pg)
     _check_handback_geometry(pg)
-    setup = w.host.handback_setup
-    eq === setup.eq || _handback_error("the equation changed. Rebuild wall_faces and the stepper")
-    _same_wall_conditions(setup.conditions, pg.geometry.bc_map) ||
+    _same_wall_conditions(w.host.handback_setup.conditions, pg.geometry.bc_map) ||
         _handback_error("the boundary conditions changed. Rebuild wall_faces and the stepper")
     return nothing
 end
@@ -250,8 +252,11 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
             boundary[q] && continue
             seen[q] == p && _handback_error("duplicate interior neighbour $q in row $p")
             seen[q] = p
+            offset = distances[k]
+            all(isfinite, offset) && !iszero(offset) ||
+                _handback_error("interior displacement between rows $p and $q must be finite and nonzero")
             reverse = _reverse_slot(indices, rows, q, p)
-            (p != q && reverse != 0 && distances[k] == -distances[reverse]) ||
+            (p != q && reverse != 0 && offset == -distances[reverse]) ||
                 _handback_error("asymmetric interior support between rows $p and $q")
             iszero(roles[p]) && iszero(roles[q]) || continue
             a, b = V * weights[k], volumes[q] * weights[reverse]
