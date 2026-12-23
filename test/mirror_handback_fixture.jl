@@ -2,15 +2,17 @@
 # The same nodes can be laid out as a standard state or in blocks.
 const HandbackCore = HyperCloudCore
 
+@enum HandbackOrderDrop HB_KEEP_ORDER HB_DROP_ALL HB_DROP_MIXED HB_DROP_GHOSTS
+
 struct HandbackGas{W, T, D, A <: AbstractVector{Space{D, T}}} <: HyperbolicPDE{D, W, T}
     nodes::A
     mass_nodes::Int
-    reduced_order::Bool
+    order_drop::HandbackOrderDrop
 end
-HandbackGas(::Val{W}, nodes::A, mass_nodes = length(nodes); reduced_order = false) where {W, T, D, A <: AbstractVector{Space{D, T}}} =
-    HandbackGas{W, T, D, A}(nodes, mass_nodes, reduced_order)
+HandbackGas(::Val{W}, nodes::A, mass_nodes = length(nodes); order_drop = HB_KEEP_ORDER) where {W, T, D, A <: AbstractVector{Space{D, T}}} =
+    HandbackGas{W, T, D, A}(nodes, mass_nodes, order_drop)
 HandbackCore.Adapt.adapt_structure(to, gas::HandbackGas{W}) where {W} =
-    HandbackGas(Val(W), HandbackCore.Adapt.adapt(to, gas.nodes), gas.mass_nodes; gas.reduced_order)
+    HandbackGas(Val(W), HandbackCore.Adapt.adapt(to, gas.nodes), gas.mass_nodes; gas.order_drop)
 
 @inline HandbackCore.num_blocks(gas::HandbackGas{W}) where {W} = length(gas.nodes) ÷ W
 @inline function HandbackCore.block_transport_speeds(gas::HandbackGas{W, T}, d::Int, b::Int) where {W, T}
@@ -186,12 +188,20 @@ function handback_init!(sim, perturbation; velocity = zero(first(sim.gas.nodes))
 end
 @inline handback_step!(s, t, dt) = s.bs === nothing ? s.ts(s.gas, s.pg, t, dt) : s.ts(s.gas, s.pg, s.bs, t, dt)
 
-# Force constant reconstruction after the normal order reset on this test gas alone.
-# The step still uses MUSCL2's cached linear divergence weights and disabled MOOD.
+# Lower the selected rows after the normal order reset. The step still uses
+# MUSCL2's cached linear divergence weights and disabled MOOD.
+handback_dropped(mode, boundary, p) =
+    mode === HB_DROP_ALL || (mode !== HB_KEEP_ORDER && boundary) || (mode === HB_DROP_MIXED && p % 3 == 0)
+
 for Part in (HandbackCore._StandardPart, HandbackCore._BlockStepPart, HandbackCore._ChunkE2Part)
     @eval function HandbackCore._part_begin!(pt::$Part, gas::HandbackGas, time, dt)
         invoke(HandbackCore._part_begin!, Tuple{$Part, Any, Any, Any}, pt, gas, time, dt)
-        gas.reduced_order && fill!(view(pt.pg.core.particle_orders, 1:pt.pg.meta.N), 1)
+        if gas.order_drop !== HB_KEEP_ORDER
+            core = pt.pg.core
+            for p in 1:pt.pg.meta.N
+                handback_dropped(gas.order_drop, core.is_boundary[p], p) && (core.particle_orders[p] = 1)
+            end
+        end
         return nothing
     end
 end

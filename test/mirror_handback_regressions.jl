@@ -437,16 +437,17 @@ end
     end
 end
 
-# Sum the actual directed fluxes from the retained mirror states and, at full order,
-# the midpoint gradients. This audit does not use WallFaces' reverse table or flux hooks.
-function audit_aligned_slots(s, interior)
+# Sum the directed fluxes from retained mirror states, reconstructing each
+# endpoint according to its own order. Read reciprocal slots directly.
+function audit_handback_slots(s, interior)
     pg, w = s.pg, s.w
     stage = handback_stages(s)
     Y = stage.Y_stages[2]
     @assert Y !== stage.rho_cand  # the input of the last flux pass must still be live
     dw, grads = s.scheme.dweights, s.scheme.gradients
     nb, V = pg.neighbor, pg.core.volumes
-    dropped = s.gas.reduced_order
+    orders = pg.core.particle_orders
+    aligned = w.inner isa AlignedRusanovFlux
     states = [SVector{9}(handback_data(s, Y, p)) for p in 1:pg.meta.N]
     raw = center = plain = reverse_bias = ghost_bias = 0.0
     massflux(f, g, d, positive) = sum(v[d] * ((v[d] > 0) == positive ? f[l] : g[l])
@@ -454,17 +455,16 @@ function audit_aligned_slots(s, interior)
     for p in interior, k in nb.ranges[p]
         j, c, x = nb.indices[k], dw[k], nb.distances[k]
         f, g = states[p], states[j]
-        if !dropped
-            basis = HB.build_basis(Val(1), x / 2)
-            f += sum(grads[p] .* basis)
-            g -= sum(grads[j] .* basis)
-        end
+        basis = HB.build_basis(Val(1), x / 2)
+        orders[p] == 2 && (f += sum(grads[p] .* basis))
+        orders[j] == 2 && (g -= sum(grads[j] .* basis))
+        by_weight = aligned && (orders[p] == 1 || orders[j] == 1)
         boundary = pg.core.is_boundary[j]
-        plain_edge = dropped && !boundary && iszero(w.role[p]) && !iszero(w.role[j])
+        plain_edge = by_weight && !boundary && iszero(w.role[p]) && !iszero(w.role[j])
         reverse = plain_edge ? only(l for l in nb.ranges[j] if nb.indices[l] == p) : 0
         for d in 1:2
             geometric = (iszero(x[d]) ? x[findfirst(!iszero, x)] : x[d]) > 0
-            flux = massflux(f, g, d, dropped ? c[d] > 0 : geometric)
+            flux = massflux(f, g, d, by_weight ? c[d] > 0 : geometric)
             weight = 2V[p] * c[d]
             amount = weight * flux
             raw += amount
@@ -481,18 +481,18 @@ function audit_aligned_slots(s, interior)
     return (; raw, center, plain, reverse_bias, ghost_bias)
 end
 
-function check_aligned_handback(s)
+function check_handback_ledger(s)
     handback_init!(s, handback_pulse)
     mass0 = handback_rate(s, handback_state(s))
     pg, w = s.pg, s.w
     interior = handback_interior(s)
     stage = handback_stages(s)
-    @test w.inner isa AlignedRusanovFlux
     tol = 64eps(Float64) * mass0
     rates = Float64[]
+    expected_orders = [handback_dropped(s.gas.order_drop, pg.core.is_boundary[p], p) ? 1 : 2 for p in 1:pg.meta.N]
     for i in 1:24
         handback_step!(s, (i - 1) * 0.001, 0.001)
-        @test all(==(s.gas.reduced_order ? 1 : 2), view(pg.core.particle_orders, 1:pg.meta.N))
+        @test view(pg.core.particle_orders, 1:pg.meta.N) == expected_orders
         for rhs in stage.K_E_stages
             rate = handback_rate(s, rhs)
             push!(rates, rate)
@@ -508,14 +508,14 @@ function check_aligned_handback(s)
 
     # Chunked blocks don't retain the full-order gradients for earlier chunks.
     # Their full-order RHS and ledger are compared against the audited standard run.
-    if s.bs === nothing || s.gas.reduced_order
-        a = audit_aligned_slots(s, interior)
+    if s.bs === nothing || s.gas.order_drop === HB_DROP_ALL
+        a = audit_handback_slots(s, interior)
         @test abs(a.center) <= tol
         @test abs(a.plain) <= tol
         @test a.raw ≈ ledger atol = tol rtol = 0
         actual_return = last(rates) + a.raw - a.center
         @test actual_return ≈ returned atol = tol rtol = 0
-        if s.gas.reduced_order
+        if s.gas.order_drop === HB_DROP_ALL && w.inner isa AlignedRusanovFlux
             @test abs(a.reverse_bias) > 1e-8
             @test abs(a.ghost_bias) > 1e-8
         end
@@ -531,7 +531,7 @@ end
     try
         for cloud in (:channel, :cavity), reduced_order in (false, true)
             function fixture(width, backend; flux = AlignedRusanovFlux())
-                gas = HandbackGas(width, HANDBACK_NODES; reduced_order)
+                gas = HandbackGas(width, HANDBACK_NODES; order_drop = reduced_order ? HB_DROP_ALL : HB_KEEP_ORDER)
                 # The reduced-order audit needs Y₂ after RK2's final combination.
                 # Keep its buffer separate from the final state while still chunking the flux.
                 options = (; flux, jitter = 0.2 / 24, seed = 1, chunk = 2, low_storage = !reduced_order,
@@ -543,7 +543,8 @@ end
             @testset "$cloud, reduced order = $reduced_order" begin
                 set_backend!(PolyesterBackend())
                 standard = fixture(Val(9), get_backend())
-                reference = check_aligned_handback(standard)
+                @test standard.w.inner isa AlignedRusanovFlux
+                reference = check_handback_ledger(standard)
                 if !reduced_order
                     control = fixture(Val(9), get_backend(); flux = RusanovFlux())
                     check_jittered_handback(control)
@@ -559,9 +560,43 @@ end
                         if sim.bs !== nothing
                             @test HB._launch_width(sim.ts, sim.bs.nb) == 2 < sim.bs.nb
                         end
-                        result = check_aligned_handback(sim)
+                        result = check_handback_ledger(sim)
                         @test result.ledger ≈ reference.ledger atol = 64eps() rtol = 0
                         @test result.returned ≈ reference.returned atol = 64eps() rtol = 0
+                        for (rhs, expected) in zip(result.rhs, reference.rhs)
+                            @test maximum(abs, rhs - expected) < 4e-13
+                        end
+                    end
+                end
+            end
+        end
+    finally
+        set_backend!(saved_backend)
+    end
+end
+
+@testset "Mirror hand-back with mixed reconstruction orders" begin
+    saved_backend = get_backend()
+    try
+        for flux in (RusanovFlux(), AlignedRusanovFlux()), order_drop in (HB_DROP_MIXED, HB_DROP_GHOSTS)
+            @testset "$(typeof(flux)), $order_drop" begin
+                options = (; flux, cols = 16, rows = 64, jitter = 0.2 / 24, seed = 1,
+                           field = HANDBACK_ILLUMINATED, limiter = BarthJespersenLimiter(), chunk = 2)
+                set_backend!(PolyesterBackend())
+                standard = handback_channel(HandbackGas(Val(9), HANDBACK_NODES; order_drop); options...)
+                reference = check_handback_ledger(standard)
+                orders = standard.pg.core.particle_orders
+                @test all(==(1), orders[p] for p in 1:standard.pg.meta.N if standard.pg.core.is_boundary[p])
+                interior = handback_interior(standard)
+                @test all(p -> orders[p] == (order_drop === HB_DROP_MIXED && p % 3 == 0 ? 1 : 2), interior)
+
+                for backend in (PolyesterBackend(), KABackend(HB.KA.CPU()))
+                    set_backend!(backend)
+                    @testset "$(typeof(backend)), chunked" begin
+                        sim = handback_channel(HandbackGas(Val(3), HANDBACK_NODES; order_drop);
+                                               options..., slot_major = backend isa KABackend)
+                        @test HB._launch_width(sim.ts, sim.bs.nb) == 2 < sim.bs.nb
+                        result = check_handback_ledger(sim)
                         for (rhs, expected) in zip(result.rhs, reference.rhs)
                             @test maximum(abs, rhs - expected) < 4e-13
                         end
