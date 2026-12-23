@@ -729,7 +729,13 @@ function _load_box(points::Vector{Space{D, T}}, r) where {D, T}
     return lo, hi
 end
 
-@inline _load_wall(load, ::Nothing, x::Space{D, T}, n) where {D, T} = WallPoint(x, n, zero(T), zero(x))
+@inline function _load_wall(load, ::Nothing, x::Space{D, T}, n) where {D, T}
+    field = get(load, :velocity_field, nothing)
+    field === nothing && return WallPoint(x, n, zero(T), zero(x))
+    w, ok = _wall_sample(field, x, n)
+    ok || throw(ArgumentError("patch_load: invalid wall velocity field on tag $(load.tag) at $(Tuple(x))"))
+    return WallPoint(x, n, zero(T), w)
+end
 @inline function _load_wall(load, m::RigidMotion, x::Space{D, T}, n) where {D, T}
     a = load.acceleration + (load.spin_rate + m.Ω * m.Ω) * (x - m.c)
     return WallPoint{D, T, D * D}(x, n, zero(T), body_velocity(m, x), a, m.Ω, zero(SMatrix{D, D, T, D * D}))

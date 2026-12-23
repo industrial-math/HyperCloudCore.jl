@@ -10,6 +10,17 @@ changelog.
 
 ## [Unreleased]
 
+- Add `RigidWallRotation` and `wall_velocity_field` for static tagged walls. Fixed-temperature conservative
+  faces cache projected emission parameters and half fluxes per ghost. Patch loads include projected sliding
+  velocity at quadrature points. Wall faces reject changes to the attached field or equation until
+  the flux is rebuilt. Steppers reject incompatible changes before synchronizing moving pieces.
+  Failed emission refreshes invalidate the cache, and split mirror validation selects the first
+  part's device on a miss. Live boundary checks detect bulk map edits, and mutable custom conditions
+  are revalidated on each use. Exact sizing invalidates any trimmed field cache before it can be reused
+  on another grid. Warm block stages reuse field validation without dispatching the sampling launch.
+  Split block parts keep separate field caches with full emission half fluxes. Each part's memory budget includes
+  its field cache and the added kernel tables.
+
 ### Documentation
 
 - Document the sliding-wall limitation of conservative wall pairs. In a free-molecular periodic channel

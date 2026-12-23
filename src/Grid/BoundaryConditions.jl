@@ -187,6 +187,92 @@ end
 # =========================================================================
 export ExtrapolationBC, MirrorBC, WallPoint, requires_shape, uses_wall_state
 
+export RigidWallRotation, wall_velocity_field
+
+"""
+    RigidWallRotation(center, omega)
+    RigidWallRotation(axis_point, axis_direction, omega)
+
+Prescribed rigid rotation velocity in world coordinates, without moving the mesh.
+In 2-D, positive angular speed `omega` rotates counterclockwise about `center`.
+In 3-D, the velocity at `x` is `omega * (axis × (x - axis_point))`, where
+`axis` is the normalized, nonzero `axis_direction`. All parameters must be finite.
+The callable computes in the precision of the supplied wall point.
+"""
+struct RigidWallRotation{D, T, A}
+    center::Space{D, T}
+    axis::A
+    omega::T
+
+    function RigidWallRotation(center, omega::Real)
+        c, w = _rotation_parameters(Val(2), center, omega)
+        return new{2, typeof(w), Nothing}(c, nothing, w)
+    end
+    function RigidWallRotation(center, axis_direction, omega::Real)
+        axis_direction isa Union{Tuple, AbstractVector} && length(axis_direction) == 3 &&
+            all(v -> v isa Real && isfinite(v), axis_direction) ||
+            throw(ArgumentError("RigidWallRotation needs a finite, nonzero 3-D axis"))
+        c, w = _rotation_parameters(Val(3), center, omega, axis_direction...)
+        axis = Space{3, typeof(w)}(axis_direction)
+        scale = maximum(abs, axis)
+        isfinite(scale) && scale > zero(scale) || throw(ArgumentError("RigidWallRotation needs a finite, nonzero 3-D axis"))
+        unit = normalize(axis ./ scale)
+        return new{3, typeof(w), typeof(unit)}(c, unit, w)
+    end
+end
+
+function _rotation_parameters(::Val{D}, center, omega, extra...) where {D}
+    center isa Union{Tuple, AbstractVector} && length(center) == D && all(v -> v isa Real, center) ||
+        throw(ArgumentError("RigidWallRotation needs a real $D-dimensional center"))
+    T = float(promote_type(typeof(omega), map(typeof, Tuple(center))..., map(typeof, extra)...))
+    isbitstype(T) || throw(ArgumentError("RigidWallRotation needs fixed-precision parameters"))
+    c, w = Space{D, T}(center), T(omega)
+    all(isfinite, c) && isfinite(w) || throw(ArgumentError("RigidWallRotation needs a finite center and angular speed"))
+    return c, w
+end
+
+@inline function (r::RigidWallRotation{2})(x::Space{2, T}) where {T}
+    d = x - Space{2, T}(r.center)
+    return T(r.omega) * Space{2, T}(-d[2], d[1])
+end
+@inline (r::RigidWallRotation{3})(x::Space{3, T}) where {T} =
+    T(r.omega) * cross(Space{3, T}(r.axis), x - Space{3, T}(r.center))
+
+"""
+    wall_velocity_field(op) -> nothing or callable
+
+Return the prescribed velocity field of a stationary wall operator. The default is
+`nothing` and [`MirrorBC`](@ref) forwards to its operator. The field must be a pure,
+kernel-compilable bits callable from a world-coordinate `Space{D,T}` to a finite
+real `D`-vector. Sample at the wall point and project onto its tangent plane. The
+operator is responsible for adding that velocity to its ghost-state model.
+For a bits operator this hook must depend only on its stored values.
+To change a parameter such as the rotation rate, replace the condition in the boundary map.
+"""
+wall_velocity_field(::Any) = nothing
+
+"""
+    wall_velocity_valid(op, eq, w::Space) -> Bool
+
+Optional kernel hook to validate a wall's prescribed emission at the projected
+sliding velocity `w`, for example the realizability of a fixed-temperature
+Maxwellian in a mirror-only wall. Defaults to `true`. Evaluated at the tagged
+ghost feet at setup and on geometry changes, without any gas state.
+"""
+@inline wall_velocity_valid(op, eq, w::Space) = true
+
+@inline function _wall_sample(field, x::Space{D, T}, n::Space{D, T}) where {D, T}
+    raw = field(x)
+    (raw isa Union{Tuple, AbstractVector} && length(raw) == D && all(@inline(v -> v isa Real), raw)) ||
+        return zero(x), false
+    v = Space{D, T}(raw)
+    s = v - n * dot(n, v)
+    return s, all(isfinite, v) && all(isfinite, s)
+end
+
+# Common evaluation for the physics operator and the static emission and load paths.
+@inline _wall_sliding_velocity(field, wall) = first(_wall_sample(field, wall.position, wall.normal))
+
 """
     WallPoint{D, T, L}
 
@@ -317,15 +403,78 @@ struct MirrorBC{Q, F, B} <: AbstractBoundaryCondition
 end
 MirrorBC(op = nothing; degree::Int = 1, bounded::Bool = true) = MirrorBC{degree, typeof(op), bounded}(op)
 requires_shape(::MirrorBC) = true
+wall_velocity_field(bc::MirrorBC) = wall_velocity_field(bc.op)
 
 function (bc::ExtrapolationBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos)
     foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(bc, pg, rhos_buffer, tag, eq, t))
     return nothing
 end
 function (bc::MirrorBC)(pg::ParticleGrid, rhos_buffer, tag::Int, ts, eq, t::Real, reference = pg.rhos)
+    _validate_wall_velocity!(bc, eq, pg, tag, get_backend())
     foreach_particle(_ghost_fit_body!, get_backend(), pg.meta.N, _ghost_fit_args(bc, pg, rhos_buffer, tag, eq, t))
     return nothing
 end
+# Validate bits conditions once per geometry, tag, operator and equation. Mutable
+# conditions can change in place and always need validation. The scratch flag is
+# on the grid storage and is written for inactive particles as well.
+_validate_wall_velocity!(bc, eq, pg, tag, backend) =
+    _validate_wall_velocity!(wall_velocity_field(bc), bc, eq, pg, tag, backend)
+_validate_wall_velocity!(::Nothing, bc, eq, pg::ParticleGrid, tag, backend) = nothing
+function _validate_wall_velocity!(field, bc, eq, pg::ParticleGrid{D, M, T}, tag, backend,
+                                  activate::F = Returns(nothing)) where {D, M, T, F}
+    meta = pg.meta
+    _wall_velocity_checked(meta, tag, bc, eq) && return nothing
+    _piece_of_tag(pg.geometry, tag) == 0 || _moving_wall_field(tag)
+    isbits(field) && applicable(field, zero(Space{D, T})) ||
+        throw(ArgumentError("wall velocity field on tag $tag must be a bits callable accepting Space{$D,$T}"))
+    activate()
+    flags = pg.shared.bit_buffer
+    AT = _storage_type(pg.rhos)
+    foreach_particle(_validate_wall_velocity_body!, backend, pg.meta.N,
+                     (flags, pg.core, tag, field, _kernel_op(AT, _wall_op(bc)), kernel_tables(AT, eq)))
+    any(view(parent(flags), 1:pg.meta.N)) &&
+        throw(ArgumentError("invalid wall velocity or unrealizable wall emission on tag $tag"))
+    isbits(bc) && (meta.wall_velocity_checks[tag] = (meta.geometry_version, bc, eq))
+    return nothing
+end
+
+@inline function _wall_velocity_checked(meta, tag, bc, eq)
+    isbits(bc) || return false
+    key = get(meta.wall_velocity_checks, tag, nothing)
+    return key !== nothing && key[1] == meta.geometry_version && key[2] === bc && key[3] === eq
+end
+
+_moving_wall_field(tag) =
+    throw(ArgumentError("wall velocity field on tag $tag is incompatible with a Moving or free-body piece"))
+
+@inline function _check_moving_wall_fields(geom)
+    has_moving_pieces(geom) || return nothing
+    for (tag, bc) in geom.bc_map
+        _piece_of_tag(geom, tag) == 0 && continue
+        wall_velocity_field(bc) === nothing || _moving_wall_field(tag)
+    end
+    return nothing
+end
+
+@inline _wall_foot(x, n, distance) = x - distance * n
+@inline function _wall_foot_sample(field, core, i)
+    @inbounds begin
+        n = core.normals[i]
+        return _wall_sample(field, _wall_foot(core.positions[i], n, core.wall_distances[i]), n)
+    end
+end
+
+@inline function _validate_wall_velocity_body!(i, flags, core, tag, field, op, eq)
+    @inbounds begin
+        flags[i] = false
+        if core.is_boundary[i] && core.tags[i] == tag
+            w, ok = _wall_foot_sample(field, core, i)
+            flags[i] = !ok || !wall_velocity_valid(op, eq, w)
+        end
+    end
+    return nothing
+end
+
 # The arguments of the ghost-fit launch of a condition (separate from the launch, so that the tests can check that
 # building them and the launch on a concrete backend allocate nothing: the call on the abstract `get_backend()` is
 # inferred only while `foreach_particle` has at most three methods, and boxes the arguments once a test defines
@@ -498,7 +647,7 @@ end
         x_i = move(gm, pos[i])
         n_i = rotate(gm, normals[i])
         φ_i = wdist[i]
-        return x_i - φ_i * n_i, MIRROR ? x_i - 2φ_i * n_i : x_i
+        return _wall_foot(x_i, n_i, φ_i), MIRROR ? x_i - 2φ_i * n_i : x_i
     end
 end
 
@@ -913,7 +1062,7 @@ _wall_motion(pg::ParticleGrid{D, M, T}, tag::Int, t) where {D, M, T} =
         x_i = move(gm, pos[i])
         n_i = rotate(gm, normals[i])
         φ_i = wdist[i]
-        x_w = x_i - φ_i * n_i
+        x_w = _wall_foot(x_i, n_i, φ_i)
         # (stored for `normals[i]`; two products: `A * B * C` of static matrices is LinearAlgebra's `_tri_matmul`, a call
         # the GPU compiler does not inline, which took a pointer into the kernel arguments and so copied all of them to
         # local memory)

@@ -63,6 +63,7 @@ export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_
 
 Whether the pairs of an interior particle with the boundary particles of this condition are closed by themselves
 ([`WallFaces`](@ref)): `false` by default. A [`MirrorBC`](@ref) answers for its operator.
+For a bits operator the result must depend only on its stored values.
 """
 closes_wall_pairs(::Any) = false
 closes_wall_pairs(bc::MirrorBC) = closes_wall_pairs(bc.op)
@@ -74,6 +75,7 @@ The parameters of a wall face of the operator `op` for the equation `eq` (a bits
 condition of a run: one entry per boundary tag in the kernels), handed to [`wall_emission`](@ref). Implemented by the
 physics package for the operators whose [`closes_wall_pairs`](@ref) can be `true`; the default forwards to the
 [`parent_equation`](@ref) of a block equation.
+For a bits operator the result must depend only on its stored values and the fixed equation.
 """
 wall_face(op, eq) = _parent_wall_face(parent_equation(eq), op, eq)
 _parent_wall_face(::Nothing, op, eq) = throw(ArgumentError("`wall_face` is not implemented for $(typeof(op)) on $(typeof(eq))"))
@@ -105,11 +107,11 @@ wall_block_species(eq, b::Int) = 1
     wall_emission(face, eq, loc) -> State
 
 What the wall emits, up to its density: the closure scales it per conserved quantity by the density `λ` that returns
-what the particle sends through a pair (any normalisation; unit density by convention). `loc` is `nothing` for a wall
-at rest whose face does not depend on the gas, otherwise the local face of the particle
-([`wall_local_face`](@ref HyperCloudCore.wall_local_face)). A zero state where the wall cannot emit: its pairs are then
-not closed. Called in kernels (once per pair with a ghost of the wall in the passes of the wall pairs and of the
-emission, and for the half fluxes once per particle and pass), so it must not allocate.
+what the particle sends through a pair (any normalisation; unit density by convention). `loc` is `nothing` for a
+constant face at rest, the ghost-specific parameters for a static velocity field, or the layer particle's local face
+for a moving wall or a face that depends on the gas ([`wall_local_face`](@ref HyperCloudCore.wall_local_face)).
+An unrealizable emission returns a zero state. Static velocity-field setup rejects an emission with zero mass.
+Other faces skip closure of the affected pairs. This hook runs in kernels and must not allocate.
 
 In the block pipeline `wall_emission(face, BlockOf(eq, b), loc)` gives the block `b` of the emission.
 """
@@ -131,12 +133,14 @@ wall_scale(eq, U::State, s::SVector{1}) = (@inbounds s[1]) * U
 Whether the wall face of the operator depends on the gas next to it (a wall at the temperature of the gas): `false` by
 default. Such a face, and the face of every moving piece, is completed per particle
 ([`wall_local_face`](@ref HyperCloudCore.wall_local_face)).
+For a bits operator the result must depend only on its stored values.
 """
 wall_face_local(::Any) = false
 wall_face_local(bc::MirrorBC) = wall_face_local(bc.op)
 
 """
     wall_local_face(face, eq, U_i::State, w::Space) -> Q
+    wall_local_face(face, eq, w::Space) -> Q
 
 For a wall that moves or whose face depends on the gas ([`wall_face_local`](@ref HyperCloudCore.wall_face_local)): what
 [`wall_emission`](@ref) needs of the wall next to particle `i` besides the `face` of its tag (a bits value of one type
@@ -148,11 +152,18 @@ there (a wall that cannot emit then is fine).
 
 In the block pipeline `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of particle `p` of the
 block-major state array `Y`.
+
+For a fixed-temperature face with a [`wall_velocity_field`](@ref), the state-free
+overload receives the tangential sliding velocity at each ghost's wall point.
+Return bits parameters for [`wall_emission`](@ref), in the static grid frame.
+The method must also return the same bits type at zero velocity, even if the
+emission would vanish there. An unrealizable emission returns zero mass.
 """
 function wall_local_face end
 
 # Host-side state of the wall faces (not part of the kernel form)
-mutable struct _WallFacesHost{VI <: AbstractVector{Int}}
+mutable struct _WallFacesHost{VI <: AbstractVector{Int}, SF}
+    closing_tags::Vector{Int}    # built closing tags, also available when the kernel mask is on a device
     moving::Vector{Tuple{Int, Int}}   # (tag, piece) of the closing tags of moving pieces: their motion is refreshed before every pass
     version::Int                 # the geometry version of the reverse face vectors
     rows_version::Int            # the geometry version of the role and reverse-row layout
@@ -169,6 +180,8 @@ mutable struct _WallFacesHost{VI <: AbstractVector{Int}}
     nlayer::Int
     split::Any                   # the particles away from the walls and those of the band (`_wall_split_lists!`)
     blocks::Bool                 # built for the block pipeline
+    field_setup::SF              # host launch data for the static per-ghost emissions
+    checked_conditions::Vector{Pair{Int, AbstractBoundaryCondition}}
 end
 
 """
@@ -186,7 +199,7 @@ whose face depends on the gas).
 """
 struct WallFaces{F <: NumericalFluxFunction, SHARED, LOC, P, L, T, VB <: AbstractVector{Bool}, VP <: AbstractVector{P}, VE <: AbstractVector,
                  VM <: AbstractVector, VW <: AbstractVector{Int32}, VU <: AbstractVector{UInt8}, VD <: AbstractVector, VH <: AbstractVector,
-                 VQ <: AbstractVector, VL <: AbstractVector, VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, VT <: AbstractVector, H} <: NumericalFluxFunction
+                 VQ <: AbstractVector, VL <: AbstractVector, VS <: AbstractVector{T}, VR <: AbstractVector{SVector{L, T}}, VT <: AbstractVector, SF, H} <: NumericalFluxFunction
     inner::F
     closing::VB          # per boundary tag
     loctag::VB           # per boundary tag: a face completed per particle (a moving piece, a face that depends on the gas)
@@ -208,27 +221,28 @@ struct WallFaces{F <: NumericalFluxFunction, SHARED, LOC, P, L, T, VB <: Abstrac
     mtab::VT             # block pipeline, per block of the equation: (m_b, s_b), wall_mass(BlockOf(eq, b), U) = m_b ⋅ U of the species s_b
     cap::T
     first::Int           # block pipeline: the block whose flux pass stores `out` (the first block of the state's range)
+    static_field::SF     # nothing, or the field tags and their per-ghost emission parameters and half fluxes
     host::H
 end
 # (generated: inferred for concrete arguments only. Inferred for abstract ones, as a caller with a scheme of an abstract
 # type does when it adapts or rewraps the flux, the 20 type parameters cost ~150 s of compilation)
 @inline @generated function WallFaces{F, SHARED, LOC}(inner::F, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf, loc, slot,
-                                                    resid, out, zz, r2, mu, mtab, cap::T, first::Int, host::H) where {F, SHARED, LOC, T, H}
+                                                    resid, out, zz, r2, mu, mtab, cap::T, first::Int, static_field::SF, host::H) where {F, SHARED, LOC, T, SF, H}
     return :(WallFaces{F, SHARED, LOC, $(eltype(faces)), $(length(eltype(resid))), T, $closing, $faces, $ehalf, $motion, $wtag, $role, $rev,
-                       $half, $lhalf, $loc, $slot, $resid, $mtab, H}(inner, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf,
-                                                                     loc, slot, resid, out, zz, r2, mu, mtab, cap, first, host))
+                       $half, $lhalf, $loc, $slot, $resid, $mtab, SF, H}(inner, closing, loctag, faces, ehalf, motion, wtag, role, rev, half, lhalf,
+                                                                     loc, slot, resid, out, zz, r2, mu, mtab, cap, first, static_field, host))
 end
 
 # The same faces with another slot array and host part. SHARED is false or the selected box face bit mask.
 @inline _wall_with(w::WallFaces{F, SHARED, LOC}, slot, host) where {F, SHARED, LOC} =
     WallFaces{F, SHARED, LOC}(w.inner, w.closing, w.loctag, w.faces, w.ehalf, w.motion, w.wtag, w.role, w.rev, w.half, w.lhalf, w.loc, slot,
-                            w.resid, w.out, w.zz, w.r2, w.mu, w.mtab, w.cap, w.first, host)
+                            w.resid, w.out, w.zz, w.r2, w.mu, w.mtab, w.cap, w.first, w.static_field, host)
 
 Adapt.adapt_structure(to, w::WallFaces{F, SHARED, LOC}) where {F, SHARED, LOC} =
     WallFaces{F, SHARED, LOC}(w.inner, adapt(to, w.closing), adapt(to, w.loctag), adapt(to, w.faces), adapt(to, w.ehalf), adapt(to, w.motion),
                             adapt(to, w.wtag), adapt(to, w.role), adapt(to, w.rev), adapt(to, w.half), adapt(to, w.lhalf), adapt(to, w.loc),
                             adapt(to, w.slot), adapt(to, w.resid), adapt(to, w.out), adapt(to, w.zz), adapt(to, w.r2), adapt(to, w.mu),
-                            adapt(to, w.mtab), w.cap, w.first, nothing)
+                            adapt(to, w.mtab), w.cap, w.first, adapt(to, w.static_field), nothing)
 # (the faces of a launch slot of the block pipeline: the slot's residual array, see `_slot_view` of the scheme)
 @inline _slot_view(w::WallFaces, off::Int, len::Int) =
     _wall_with(w, (@inbounds view(w.slot, (off + 1):(off + len))), w.host)
@@ -255,6 +269,8 @@ function _shared_wall_mode(tags, pg::ParticleGrid{D}) where {D}
         throw(ArgumentError("shared_wall_tags needs a fixed Cuboid without moving pieces or free bodies"))
     D in (2, 3) && geom.shape isa Cuboid && geom.get_tag isa _ShapeTag{<:Cuboid} ||
         throw(ArgumentError("shared_wall_tags needs a 2-D or 3-D Cuboid with its standard face tags"))
+    any(bc -> wall_velocity_field(bc) !== nothing, values(geom.bc_map)) &&
+        throw(ArgumentError("shared_wall_tags is incompatible with a wall velocity field"))
     any(bc -> closes_wall_pairs(bc) && wall_face_local(bc), values(geom.bc_map)) &&
         throw(ArgumentError("shared_wall_tags is incompatible with local closing faces. Use fixed wall temperatures or omit the selection"))
     mask = UInt8(0)
@@ -295,6 +311,10 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     shared = _shared_wall_mode(shared_wall_tags, pg)
     geom = pg.geometry
     hasproperty(geom, :bc_map) || return flux
+    backend = _launch_backend(pg)
+    for (tag, bc) in geom.bc_map
+        _validate_wall_velocity!(bc, eq, pg, tag, backend)
+    end
     tags = sort!([tag for (tag, bc) in geom.bc_map if closes_wall_pairs(bc)])
     isempty(tags) && return flux
     flux isa WallFaces && throw(ArgumentError("wall_faces: the flux has wall faces already"))
@@ -302,6 +322,10 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
         throw(ArgumentError("wall faces (conditions that close their wall pairs) are not available on a moving grid (the walls may move, the cloud may not)"))
     ops    = [_wall_op(geom.bc_map[tag]) for tag in tags]
     pieces = [_piece_of_tag(geom, tag) for tag in tags]
+    for (tag, op) in zip(tags, ops)
+        wall_velocity_field(op) !== nothing && wall_face_local(op) &&
+            throw(ArgumentError("wall velocity field on tag $tag needs a prescribed temperature for conservative wall faces"))
+    end
     faces  = [wall_face(op, eq) for op in ops]
     P = typeof(first(faces))
     (isbitstype(P) && all(f -> typeof(f) === P, faces)) ||
@@ -311,12 +335,18 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     nt = last(tags)
     closing = zeros(Bool, nt); loctag = zeros(Bool, nt); facev = fill(first(faces), nt); ehalf = zeros(SVector{H, T}, nt)
     moving = Tuple{Int, Int}[]
+    fields = Tuple{Int, Any, Any, P}[]
     for (tag, f, op, k) in zip(tags, faces, ops, pieces)
         tag >= 1 || throw(ArgumentError("wall_faces: boundary tags are positive, got $tag"))
         closing[tag] = true; facev[tag] = f
         loctag[tag] = k != 0 || wall_face_local(op)
         k != 0 && push!(moving, (tag, k))
-        loctag[tag] || (ehalf[tag] = _emission_halves(flux, f, eq, nothing, blocks, Val(D), Val(L), T))
+        field = wall_velocity_field(op)
+        if field !== nothing
+            push!(fields, (tag, field, isbits(op) ? op : nothing, f))
+        elseif !loctag[tag]
+            ehalf[tag] = _emission_halves(flux, f, eq, nothing, blocks, Val(D), Val(L), T)
+        end
     end
     motion = zeros(SVector{2D + D * D, T}, nt)
     R = SVector{L, T}
@@ -332,31 +362,204 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
         loc = Growable{Bool}(AT); lhalf = Growable{Bool}(AT)
     end
     first_tag = first(tags)
-    # Use the same sample as the flux check when this tag's emission needs a local face.
+    # Use the same sample as the flux check when the first tag needs a local face.
+    # A field tag is checked on its cached emission at an active ghost foot instead.
     sample = loctag[first_tag] ? q0 : nothing
-    mtab = blocks ? _mass_table(eq, facev[first_tag], Val(M), T, sample) : Tuple{State{M, T}, Int}[]
-    return WallFaces{typeof(flux), shared, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, ehalf), adapt(AT, motion),
+    mtab = blocks ? _mass_table(eq, facev[first_tag], Val(M), T, sample; check_emission = wall_velocity_field(first(ops)) === nothing) :
+                    Tuple{State{M, T}, Int}[]
+    field_cache, field_setup = _wall_field_setup(fields, eq, blocks, nt, eltype(ehalf), zero(Space{D, T}), AT)
+    w = WallFaces{typeof(flux), shared, LOC}(flux, adapt(AT, closing), adapt(AT, loctag), adapt(AT, facev), adapt(AT, ehalf), adapt(AT, motion),
                                                Growable{Int32}(AT), Growable{UInt8}(AT), Growable{SVector{D + 1, T}}(AT), Growable{SVector{H, T}}(AT),
                                                lhalf, loc, Growable{T}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT), Growable{R}(AT),
-                                               Growable{R}(AT), adapt(AT, mtab), T(cap), first_block,
-                                               _WallFacesHost(moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
-                                                              WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks))
+                                               Growable{R}(AT), adapt(AT, mtab), T(cap), first_block, field_cache,
+                                               _WallFacesHost(tags, moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
+                                                              WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup,
+                                                              Pair{Int, AbstractBoundaryCondition}[]))
+    _refresh_wall_field!(w, pg, backend)
+    return w
 end
+function _wall_field_setup(fields, eq, blocks, nt, ::Type{H}, zero_w, AT) where {H}
+    isempty(fields) && return nothing, nothing
+    Q = nothing
+    tags = fill(false, nt)
+    for (tag, _, _, face) in fields
+        applicable(wall_local_face, face, eq, zero_w) ||
+            throw(ArgumentError("wall velocity field on tag $tag needs wall_local_face(face, eq, w::Space)"))
+        q = wall_local_face(face, eq, zero_w)
+        Q === nothing && (Q = typeof(q))
+        isbits(q) && typeof(q) === Q ||
+            throw(ArgumentError("wall velocity field on tag $tag needs one common bits type for wall_local_face"))
+        tags[tag] = true
+    end
+    cache = (; tags = adapt(AT, tags), params = Growable{Q}(AT), halves = Growable{H}(AT))
+    setup = (; fields, tags, eq, keq = kernel_tables(AT, eq), table = blocks ? _block_table(eq, AT) : nothing, version = Ref(-1))
+    return cache, setup
+end
+
+_wall_field_changed(tag) =
+    throw(ArgumentError("wall velocity field or closing face on tag $tag changed. Rebuild the flux with wall_faces"))
+
+# A map can be edited without a geometry change. On a hit, static tags only
+# need a comparison of the saved and live conditions.
+@inline function _check_wall_field_map!(w::WallFaces, pg)
+    geom = pg.geometry
+    # Identical conditions can belong to different pieces on a second grid.
+    _check_moving_wall_fields(geom)
+    bc_map = geom.bc_map
+    checked = w.host.checked_conditions
+    _same_wall_conditions(checked, bc_map) && return nothing
+    empty!(checked)
+    if _validate_wall_field_map!(w, bc_map)
+        append!(checked, bc_map)
+    end
+    return nothing
+end
+
+@inline function _same_wall_conditions(checked, bc_map)
+    # An empty snapshot also represents a failed or uncacheable validation.
+    0 < length(checked) == length(bc_map) || return false
+    for (tag, bc) in checked
+        get(bc_map, tag, nothing) === bc || return false
+    end
+    return true
+end
+
+function _same_wall_field_face(bc, field, checked_op, face, eq)
+    closes_wall_pairs(bc) && wall_velocity_field(bc) === field || return false
+    current = _wall_op(bc)
+    return (checked_op !== nothing && current === checked_op) ||
+           (!wall_face_local(current) && wall_face(current, eq) === face)
+end
+
+function _validate_wall_field_map!(w::WallFaces{F, SHARED}, bc_map) where {F, SHARED}
+    setup = w.host.field_setup
+    if setup !== nothing
+        for (tag, field, op, face) in setup.fields
+            _same_wall_field_face(get(bc_map, tag, nothing), field, op, face, setup.eq) || _wall_field_changed(tag)
+        end
+    end
+    cacheable = true
+    for (tag, bc) in bc_map
+        # A custom condition with mutable data may change in place without editing the map.
+        cacheable &= isbits(bc)
+        setup !== nothing && 1 <= tag <= length(setup.tags) && setup.tags[tag] && continue
+        _check_new_wall_field(bc, tag, w.host.closing_tags, SHARED)
+    end
+    return cacheable
+end
+
+function _check_new_wall_field(bc, tag, closing_tags, shared)
+    wall_velocity_field(bc) === nothing && return nothing
+    shared === false ||
+        throw(ArgumentError("wall velocity field on tag $tag is incompatible with shared_wall_tags. Rebuild the flux with wall_faces"))
+    # A tag built as closing still has conservative pairs even if its live condition is mirror-only.
+    (closes_wall_pairs(bc) || tag in closing_tags) && _wall_field_changed(tag)
+    return nothing
+end
+
+_check_wall_field_step!(::Any, eq, pg) = _check_moving_wall_fields(pg.geometry)
+function _check_wall_field_step!(w::WallFaces, eq, pg)
+    setup = w.host.field_setup
+    (setup === nothing || eq === setup.eq) ||
+        throw(ArgumentError("the equation for the wall velocity field changed. Rebuild the flux with wall_faces and recreate the stepper"))
+    return _check_wall_field_map!(w, pg)
+end
+
+function _refresh_wall_field!(w::WallFaces, pg, backend)
+    _check_wall_field_map!(w, pg)
+    return _refresh_wall_field!(w.static_field, w, pg, backend)
+end
+_refresh_wall_field!(::Nothing, w, pg::ParticleGrid, backend) = nothing
+function _refresh_wall_field!(cache, w, pg::ParticleGrid{D, M, T}, backend) where {D, M, T}
+    setup = w.host.field_setup
+    version = pg.meta.geometry_version
+    N = pg.meta.N
+    setup.version[] == version && length(cache.params) >= N && length(cache.halves) >= N && return nothing
+    setup.version[] = -1
+    if _exact_run(pg)
+        _set_exact!(cache.params)
+        _set_exact!(cache.halves)
+    end
+    ensure_capacity!(cache.params, N)
+    ensure_capacity!(cache.halves, N)
+    status = pg.shared.int_buffer
+    flags = view(parent(status), 1:N)
+    L = length(eltype(w.resid))
+    for (tag, field, _, face) in setup.fields
+        _tabulate_wall_field!(cache, w, pg, backend, status, tag, field, face, setup, Val(L))
+        any(<(0), flags) &&
+            throw(ArgumentError("invalid wall velocity or unrealizable wall emission on tag $tag"))
+        # Check the numerical flux on a representative active emission, as for constant tags.
+        j = maximum(flags; init = 0)
+        if j != 0
+            loc = Vector{eltype(cache.params)}(undef, 1)
+            copyto!(loc, 1, parent(cache.params), j, 1)
+            _emission_halves(w.inner, face, setup.eq, only(loc), w.host.blocks, Val(D), Val(L), T)
+            if w.host.blocks
+                for (b, (m, _)) in enumerate(Array(w.mtab))
+                    e = BlockOf(setup.eq, b)
+                    _check_tab_mass(m, e, wall_emission(face, e, only(loc)))
+                end
+            end
+        end
+    end
+    setup.version[] = version
+    return nothing
+end
+
+function _tabulate_wall_field!(cache, w, pg, backend, status, tag, field::F, face, setup, L) where {F}
+    foreach_particle(_wall_field_body!, backend, pg.meta.N,
+                     (cache.params, cache.halves, status, pg.core, tag, field, face, setup.keq, setup.table, w.mtab,
+                      w.inner, Val(w.host.blocks), L))
+    return nothing
+end
+
+@inline function _wall_field_body!(i, params, halves, status, core, tag, field, face, eq, table, mtab, inner,
+                                   ::Val{B}, ::Val{L}) where {B, L}
+    @inbounds begin
+        status[i] = 0
+        core.is_boundary[i] && core.tags[i] == tag || return nothing
+        w, ok = _wall_foot_sample(field, core, i)
+        status[i] = -1
+        ok || return nothing
+        loc = wall_local_face(face, eq, w)
+        h = zero(eltype(halves))
+        mass = zero(SVector{L, eltype(w)})
+        # Every split part closes pairs with the full emission, while returning only its own blocks.
+        for b in 1:(B ? num_blocks(eq) : 1)
+            e = B ? _blockof(eq, table, b) : eq
+            me = B ? _TabMass(mtab[b]...) : eq
+            E = wall_emission(face, e, loc)
+            all(isfinite, E) || return nothing
+            h += _halves(inner, e, me, E, Val(L))
+            mass += _mass_vec(me, E, Val(L))
+        end
+        all(isfinite, h) && all(@inline(m -> isfinite(m) && m > zero(m)), mass) || return nothing
+        params[i] = loc
+        halves[i] = h
+        status[i] = i
+    end
+    return nothing
+end
+
 # The block pipeline's table of the conserved quantity of every block: `wall_mass(BlockOf(eq, b), U)` is linear in `U`, so it
 # is `m_b ⋅ U`, and the species `wall_block_species(eq, b)`. The kernels read them from the table instead of evaluating the
 # physics package's functions: those take the block's velocity weights and species from the equation at a run-time index,
 # and a device kernel copies its whole argument tuple to local memory for an index into it (3.6 kB per work-item of the
 # flux pass next to the walls of the He–Ar lid cavity). Checked on the emission of a wall.
-function _mass_table(eq, face, ::Val{M}, ::Type{T}, local_face) where {M, T}
+function _mass_table(eq, face, ::Val{M}, ::Type{T}, local_face; check_emission) where {M, T}
     tab = map(1:num_blocks(eq)) do b
         e = BlockOf(eq, b)
         m = State{M, T}(ntuple(j -> T(wall_mass(e, State{M, T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))), Val(M)))
-        E = wall_emission(face, e, local_face)
-        (!all(isfinite, E) || abs(_tab_mass(m, E) - wall_mass(e, E)) <= sqrt(eps(T)) * max(sum(abs, E) * maximum(abs, m), floatmin(T))) ||
-            throw(ArgumentError("wall_faces: `wall_mass` of block $b is not linear in the state (checked on the emission of a wall)"))
+        check_emission && _check_tab_mass(m, e, wall_emission(face, e, local_face))
         (m, Int(wall_block_species(eq, b)))
     end
     return tab
+end
+function _check_tab_mass(m::State{M, T}, e, E) where {M, T}
+    (!all(isfinite, E) || abs(_tab_mass(m, E) - wall_mass(e, E)) <= sqrt(eps(T)) * max(sum(abs, E) * maximum(abs, m), floatmin(T))) ||
+        throw(ArgumentError("wall_faces: `wall_mass` of block $(e.b) is not linear in the state (checked on the emission of a wall)"))
+    return nothing
 end
 @inline function _tab_mass(m::State{M, T}, U::State{M, T}) where {M, T}
     n = zero(T)
@@ -499,6 +702,14 @@ end
     H = length(eltype(w.half))
     return SVector{H, T}(ntuple(@inline(j -> (@inbounds h[j])), Val(H))), SVector{H, T}(ntuple(@inline(j -> (@inbounds h[H + j])), Val(H)))
 end
+@inline _field_tag(::Nothing, tag) = false
+@inline _field_tag(field, tag) = @inbounds field.tags[tag]
+
+@inline function _slot_halves(w, i, j, tag)
+    _field_tag(w.static_field, tag) && return @inbounds (w.half[i], w.static_field.halves[j])
+    return _pair_halves(w, i, tag)
+end
+
 # The closure of the pair of layer particle `i` with a ghost of the closing `tag` (slot weight `c`, sorting direction
 # `dir`: the particle is the left state of the axes with dir_d > 0): per conserved quantity the density λ = −a / b of the
 # emission (zero where the pair cannot be closed), whether it is open (1) and what the particle sends through it (zero
@@ -581,11 +792,11 @@ end
 @inline _shared_wall_tag(::WallFaces{F, false}, tag) where {F} = false
 @inline _shared_wall_tag(::WallFaces{F, MASK}, tag) where {F, MASK} = !iszero(MASK & (UInt8(1) << (tag - 1)))
 
-@inline function _wall_slot_closure(how, w, muscl, pg, p, tag, nb, c, dir, group, shared)
-    λ, χ, a = _pair_closure(w, p, tag, c, dir)
+@inline function _wall_slot_closure(how, w::WallFaces{F, SHARED, LOC, P, L}, muscl, pg, p, j, tag, nb, c, dir, group, shared) where {F, SHARED, LOC, P, L}
+    λ, χ, a = _face_closure(_slot_halves(w, p, j, tag)..., c, dir, Val(L))
     return (c, λ, χ, a, group)
 end
-@inline function _wall_slot_closure(how, w::WallFaces{F, MASK, false, P, L}, muscl, pg, p, tag, nb, c, dir, group::Tuple, shared) where {F, MASK, P, L}
+@inline function _wall_slot_closure(how, w::WallFaces{F, MASK, false, P, L}, muscl, pg, p, j, tag, nb, c, dir, group::Tuple, shared) where {F, MASK, P, L}
     if !shared
         λ, χ, a = _pair_closure(w, p, tag, c, dir)
         return (c, λ, χ, a, group)
@@ -622,6 +833,11 @@ end
 @inline _wall_emitted(w::WallFaces{F, SHARED, false}, eq, i, tag) where {F, SHARED} = wall_emission((@inbounds w.faces[tag]), eq, nothing)
 @inline _wall_emitted(w::WallFaces{F, SHARED, true}, eq, i, tag) where {F, SHARED} =
     (@inbounds w.loctag[tag]) ? wall_emission((@inbounds w.faces[tag]), eq, (@inbounds w.loc[i])) : wall_emission((@inbounds w.faces[tag]), eq, nothing)
+@inline function _wall_emitted(w, eq, i, j, tag)
+    _field_tag(w.static_field, tag) &&
+        return @inbounds wall_emission(w.faces[tag], eq, w.static_field.params[j])
+    return _wall_emitted(w, eq, i, tag)
+end
 # `U` scaled per conserved quantity (a block: by the factor of its species), and the factor of the quantities of a state
 # (a block: of its species), see `BlockStepper.jl`
 # (a block: by the factor of its species, from the table of the faces; see `BlockStepper.jl`), and the conserved quantities
@@ -681,8 +897,8 @@ end
         below = MO == 1 || eff < MO || ord[j] < MO
         dir   = _moment_active(muscl) ? _dissipation_direction(w, c, d_k, below) : _dissipation_direction(w.inner, c, d_k, below)
         shared = _shared_wall_tag(w, tag)
-        cn, λ, χ, a, group = _wall_slot_closure(how, w, muscl, pg, p, tag, nb, c, dir, group, shared)
-        g = all(iszero, λ) ? Ui : _scale(w, eq, _wall_emitted(w, eq, p, tag), λ) + _scale(w, eq, Ui, χ)
+        cn, λ, χ, a, group = _wall_slot_closure(how, w, muscl, pg, p, j, tag, nb, c, dir, group, shared)
+        g = all(iszero, λ) ? Ui : _scale(w, eq, _wall_emitted(w, eq, p, j, tag), λ) + _scale(w, eq, Ui, χ)
         f_L, f_R, F_L, F_R = sort_flux(Ui, g, F_i, flux(eq, g), dir)
         F_num = w.inner(f_L, f_R, F_L, F_R, eq)
         acc += _contract(cn, F_num - F_i)
@@ -958,13 +1174,14 @@ function _prepare_wall_rows!(w::WallFaces, pg::ParticleGrid, backend = get_backe
     return nothing
 end
 
-# Fill the compact reverse table with the current cached weights and particle volumes.
-_prepare_wall_faces!(::Any, pg, dw) = nothing
+# Check prescribed velocities and fill the compact reverse table of conservative wall faces.
+_prepare_wall_faces!(::Any, pg, dw) = _check_moving_wall_fields(pg.geometry)
 _prepare_projected_weights!(::Any, pg, dw, ok) = _project_plain_weights!(dw, ok, pg, nothing)
 _prepare_projected_weights!(w::WallFaces, pg, dw, ok) = _prepare_wall_faces!(w, pg, dw, ok)
 function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     N = pg.meta.N
     host = w.host
+    _refresh_wall_field!(w, pg, get_backend())
     _refresh_wall_motion!(w, pg)
     _prepare_wall_rows!(w, pg)
     if fit === nothing && host.version == pg.meta.geometry_version && host.volume_version == pg.meta.volume_version &&
@@ -1209,10 +1426,10 @@ end
         c     = _slot_weight(how, muscl, k, d_k, pg)
         below = MO == 1 || eff < MO || ord[j] < MO
         dir   = _moment_active(muscl) ? _dissipation_direction(w, c, d_k, below) : _dissipation_direction(w.inner, c, d_k, below)
-        cn, λ, _, _, group = _wall_slot_closure(how, w, muscl, pg, p, tag, nb, c, dir, group, _shared_wall_tag(w, tag))
+        cn, λ, _, _, group = _wall_slot_closure(how, w, muscl, pg, p, j, tag, nb, c, dir, group, _shared_wall_tag(w, tag))
         s = λ .* μ
         all(iszero, s) && continue
-        E = _scale(w, eq, _wall_emitted(w, eq, p, tag), s)
+        E = _scale(w, eq, _wall_emitted(w, eq, p, j, tag), s)
         f_L, f_R, F_L, F_R = sort_flux(z, E, Fz, flux(eq, E), dir)
         F_num = w.inner(f_L, f_R, F_L, F_R, eq)
         acc += _contract(cn, F_num - Fz)

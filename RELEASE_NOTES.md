@@ -7,9 +7,15 @@ break.
 
 ## Unreleased
 
+- Prescribe surface sliding by patch with `wall_velocity_field` and `RigidWallRotation`. Static conservative
+  faces support prescribed temperatures, and `patch_load` includes the field in its traction.
+  Rebuild conservative faces after changing a field or its equation. Steppers reject those changes
+  before synchronizing moving pieces, including changes made through bulk boundary map edits. Fields
+  on moving tags are rejected before synchronization and during MUSCL geometry preparation.
+
 - Conservative wall pairs can underpredict shear and torque at sliding diffuse walls. See
   [Wall Faces](docs/src/particle_grids/wall_faces.md) for measurements and alternatives.
-  
+
 ## 0.12.4 (2026-12-22)
 
 - Conservative plain-weight setup uses host threads for large conjugate-gradient solves and skips

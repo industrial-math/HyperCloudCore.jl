@@ -95,7 +95,32 @@ slot_buffers(m::MUSCL) = (m.dweights, (_moment_active(m) ? (m.mweights,) : ())..
 # vectors per slot of the three wall rings. The factors that every stage's right-hand side holds are made by
 # `_prepare_budget!` of the stepper; the residuals of a launch's blocks are the block stepper's (`_Blocked`).
 particle_buffers(w::WallFaces, ::Bool) =
-    (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, w.host.applied...)
+    (w.role, w.wtag, w.host.rev_start, w.half, w.lhalf, w.loc, w.resid, w.out, w.zz, w.r2, w.mu, _wall_field_buffers(w.static_field)..., w.host.applied...)
+_wall_field_buffers(::Nothing) = ()
+_wall_field_buffers(field) = (field.params, field.halves)
+fixed_arrays(m::MUSCL) = fixed_arrays(m.flux)
+fixed_arrays(w::WallFaces) = _wall_field_arrays(w.static_field, w.host.field_setup)
+_wall_field_arrays(::Nothing, setup) = ()
+function _wall_field_arrays(field, setup)
+    arrays = setup.table === nothing ? (field.tags,) : (field.tags, setup.table)
+    setup.keq === setup.eq && return arrays
+
+    # Follow the same Adapt rules as the kernel, collecting its added array storage without copying it.
+    host = _KernelArrayCollector()
+    adapt(host, setup.eq)
+    kernel = _KernelArrayCollector()
+    adapt(kernel, setup.keq)
+    return (arrays..., (a for a in keys(kernel.arrays) if !haskey(host.arrays, a))...)
+end
+
+struct _KernelArrayCollector
+    arrays::IdDict{AbstractArray, Nothing}
+end
+_KernelArrayCollector() = _KernelArrayCollector(IdDict{AbstractArray, Nothing}())
+function Adapt.adapt_storage(to::_KernelArrayCollector, a::AbstractArray)
+    isbits(a) || (to.arrays[a] = nothing)
+    return a
+end
 struct _WallSlots{G <: Growable}
     g::G
     used::Int
@@ -278,10 +303,11 @@ The estimate can allocate buffers that are created lazily, such as tag lists and
 `(; bytes, per_particle, per_slot, fixed, particles, slots, allocated)`.
 
 Include optional static patch scratch with [`prepare_patch_loads!`](@ref) before estimating or reserving.
-The estimate covers registered array payloads. A `BlockDevices` run also holds the capacities of
 The estimate covers registered array payloads. Temporary device query and donor-map arrays used by
 unreserved moving-boundary sweeps are outside this estimate. A device grid fixed by [`reserve!`](@ref)
-uses the host sweep and avoids those arrays. A `BlockDevices` run also holds the capacities of
+uses the host sweep and avoids those arrays. Estimate each `BlockDevices` part with its own grid,
+stepper, block state and scheme, including its copy of any prescribed wall velocity cache. A split run also
+holds the capacities of
 `BlockPart.rows` (gathered, send and receive rows, ghost index lists and maps, or one sum per ghost
 on the [wall sum path](@ref wall_partial_type)) and
 `BlockPart.scratch` (device reduction exchange arrays). The host also holds cached ghost lists and
@@ -349,7 +375,7 @@ Marks the run on `pg` as one that cannot grow its buffers (a static grid: no gri
 adaptivity; the caller decides, HyperCloud's runners for the block form): every buffer of the grid and of `objs` is
 sized exactly when it grows, without the headroom `GROWTH_HEADROOM`, and so are the buffers made later for the grid (a
 `BlockState`, the buffers of a block stepper at its first step). The grid keeps fixed reservations. Other existing grid buffers
-and wall-row buffers prepared by a memory estimate shrink to their live lengths if they have spare capacity.
+and prepared wall-row and wall field buffers shrink to their live lengths if they have spare capacity.
 A growable buffer normally takes 25 % headroom.
 `memory_estimate(…).allocated` accounts for the headroom of the registered buffers.
 """
@@ -371,6 +397,12 @@ function _cut_wall_rows!(w::WallFaces, n)
     for g in _wall_row_buffers(w)
         if length(g) > n && !g.fixed
             w.host.rows_version = -1
+            _cut!(g, n)
+        end
+    end
+    for g in _wall_field_buffers(w.static_field)
+        if length(g) > n && !g.fixed
+            w.host.field_setup.version[] = -1
             _cut!(g, n)
         end
     end

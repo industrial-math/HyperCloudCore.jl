@@ -123,7 +123,7 @@ device, the mirrored ghost rows of the kinetic walls:
 - for pairwise conservative wall faces with prescribed, static faces, the parts sum incident half fluxes across
   blocks before closing the wall pairs. Then they sum the band residuals in part order and share one set of
   emission factors. Build a separate [`WallFaces`](@ref) on each part with `first_block = first(blocks)`.
-  Construction checks that the parts have identical closing tags and prescribed face parameters.
+  Construction checks that the parts have identical closing tags, prescribed face parameters and velocity fields.
   The first exchange after each list build checks that the ordered layer and band index lists match.
 
 The parts' device work runs concurrently, one task per part, when every part has its own device (an `activate`) and
@@ -197,18 +197,23 @@ function _check_split_wall_faces(walls::WallFaces)
         throw(ArgumentError("BlockDevices: conservative wall faces across parts require pairwise closure (omit `shared_wall_tags`)"))
     return nothing
 end
+_split_face_fields(::Nothing) = ()
+_split_face_fields(setup) = Tuple((tag, field) for (tag, field, _, _) in setup.fields)
+
 function _check_split_face_parameters(parts)
     descriptors(pt) = _on_part(pt) do p
         w = _part_wall_faces(p)
-        return Array(w.closing), Array(w.faces)
+        return Array(w.closing), Array(w.faces), _split_face_fields(w.host.field_setup)
     end
-    closing, faces = descriptors(first(parts))
+    closing, faces, fields = descriptors(first(parts))
     for k in 2:length(parts)
-        tags, prescribed = descriptors(parts[k])
+        tags, prescribed, other_fields = descriptors(parts[k])
         tags == closing ||
             throw(ArgumentError("BlockDevices: part $k needs the same conservative closing tags as part 1"))
         all(i -> !closing[i] || isequal(prescribed[i], faces[i]), eachindex(closing)) ||
             throw(ArgumentError("BlockDevices: part $k needs the same prescribed wall face parameters as part 1"))
+        other_fields === fields ||
+            throw(ArgumentError("BlockDevices: part $k needs the same conservative wall velocity fields as part 1"))
     end
     return nothing
 end
@@ -590,6 +595,7 @@ _ghost_rows_w(pt::BlockPart, tag, N::Int, ng::Int) = (r = pt.rows[tag]; _GhostRo
 # =========================================================================
 function (devs::BlockDevices{D, W, T})(time::Real, dt::T) where {D, W, T}
     _check_split_bc_maps(devs.parts)
+    foreach(pt -> _check_wall_field_step!(_part_wall_faces(pt), devs.pde, pt.pg), devs.parts)
     if _CHUNK_E2[] && length(devs.parts) == 1
         pt = only(devs.parts)
         plan = _storage_plan(pt.ts, pt.pg)

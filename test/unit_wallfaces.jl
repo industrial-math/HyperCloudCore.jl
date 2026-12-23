@@ -8,11 +8,13 @@
 
 struct ForeignBackend <: HyperCloudCore.KA.Backend end
 
-struct EmitWall
+struct EmitWall{F}
     closing::Bool
     locally::Bool                # the emission made per particle (as for a wall whose face depends on the gas)
+    field::F
 end
-EmitWall(closing::Bool) = EmitWall(closing, false)
+EmitWall(closing::Bool, locally::Bool = false) = EmitWall(closing, locally, nothing)
+HyperCloudCore.wall_velocity_field(w::EmitWall) = w.field
 HyperCloudCore.wall_face_local(w::EmitWall) = w.locally
 # (the ghost fill: the even reflection, block by block in the block pipeline too)
 @inline (::EmitWall)(eq::Union{DiscreteTransport, BlockOf}, U::State, wall) = U
@@ -26,13 +28,23 @@ _emit_L(::DiscreteTransport{D, W, T, NB, L}) where {D, W, T, NB, L} = L
 @inline HyperCloudCore.wall_emission(::EmitFace, eq::DiscreteTransport{D, W, T}, loc) where {D, W, T} = State{W, T}(ntuple(_ -> one(T) / _emit_L(eq), Val(W)))
 @inline HyperCloudCore.wall_emission(::EmitFace, w::BlockOf{D, W, T, <:DiscreteTransport}, loc) where {D, W, T} =
     State{W, T}(ntuple(_ -> one(T) / _emit_L(w.eq), Val(W)))
+# A manufactured unit-mass equilibrium on symmetric velocities, with linear
+# momentum in w. The zero state models unrealizability on this velocity grid.
+@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport, w::Space) = w
+@inline function _sliding_emission(eq::DiscreteTransport{D, W, T, NB, L}, off, w) where {D, W, T, NB, L}
+    maximum(abs, w) < T(0.65) || return zero(State{W, T})
+    return State{W, T}(ntuple(@inline(k -> (one(T) + dot(w, @inbounds(eq.speeds[off + k]))) / L), Val(W)))
+end
+@inline HyperCloudCore.wall_emission(::EmitFace, eq::DiscreteTransport, w::Space) = _sliding_emission(eq, 0, w)
+@inline HyperCloudCore.wall_emission(::EmitFace, e::BlockOf{D, W, T, <:DiscreteTransport}, w::Space) where {D, W, T} =
+    _sliding_emission(e.eq, (e.b - 1) * W, w)
 @inline HyperCloudCore.wall_mass(::DiscreteTransport{D, W, T, 1}, U::State{W, T}) where {D, W, T} = SVector{1, T}(sum(U))
 @inline HyperCloudCore.wall_mass(::BlockOf{D, W, T, <:DiscreteTransport}, U::State{W, T}) where {D, W, T} = sum(U)
 # A wall that moves: the same emission (it does not move with the wall); the pairs are closed in the frame of the wall,
 # with the Rusanov flux of `ALEFrame(eq, w)`. The emission needs nothing of the particle: the local face is the wall's
 # velocity.
-@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Ui::State{W, T}, w) where {D, W, T} = w
-@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int, w) where {D, W, T} = w
+@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Ui::State{W, T}, w) where {D, W, T} = (; geometry_velocity = w)
+@inline HyperCloudCore.wall_local_face(::EmitFace, eq::DiscreteTransport{D, W, T}, Y, N::Int, nb::Int, p::Int, w) where {D, W, T} = (; geometry_velocity = w)
 # (the same wall on Burgers' equation, whose flux is not linear: refused)
 HyperCloudCore.wall_face(::EmitWall, ::Burgers) = EmitFace()
 HyperCloudCore.wall_species(::Burgers) = 1
@@ -823,7 +835,7 @@ end
             for k in nb
                 c = sc.dweights[k]
                 dir = HCC._dissipation_direction(w.inner, c, HCC.get_distances(pg)[k], true)
-                _, density, open, _, group = HCC._wall_slot_closure(how, w, sc, pg, p, 4, scan, c, dir, group, true)
+                _, density, open, _, group = HCC._wall_slot_closure(how, w, sc, pg, p, pg.neighbor.indices[k], 4, scan, c, dir, group, true)
                 @test only(density) == T(1.8)
                 @test iszero(open)
             end
@@ -998,3 +1010,5 @@ end
         end
     end
 end
+
+include("unit_wall_velocity.jl")

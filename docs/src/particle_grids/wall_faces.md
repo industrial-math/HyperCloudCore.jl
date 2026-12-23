@@ -169,7 +169,7 @@ With wall faces the vessel of the orifice keeps its content to about $10^{-4}$ (
 
 ## Scope
 
-Wall faces use MUSCL schemes and a static interior cloud. On one device, the standard and block pipelines support static walls, prescribed moving pieces and free bodies. Across devices, the block pipeline supports static, prescribed faces with pairwise closure. Each part must use the same closing tags, face parameters and ordered layer and band index lists. The physics package decides which conditions close their pairs and what a wall emits.
+Wall faces use MUSCL schemes and a static interior cloud. On one device, the standard and block pipelines support static walls, prescribed moving pieces and free bodies. Across devices, the block pipeline supports static, prescribed faces with pairwise closure. Each part must use the same closing tags, face parameters, velocity fields and ordered layer and band index lists. Each part caches the full emission half flux at each field ghost foot and applies the emission to its own block range. The physics package decides which conditions close their pairs and what a wall emits.
 
 Two assumptions of the closure, met by the kinetic models it was written for:
 
@@ -210,6 +210,22 @@ For a wall that moves, or whose emission depends on the gas (`wall_face_local(op
 |:--|:--|
 | `wall_local_face(face, eq, U_i, w)` | what the emission of the pairs of a particle needs of the wall besides the face of its tag (a bits value): for a kinetic wall its Maxwellian at the wall's velocity `w` next to the particle and, for a wall at the temperature of the gas, at the particle's temperature; once per particle and pass, and once on a zero state for its type |
 | `wall_emission(face, eq, loc)` | the emission with the local face `loc` |
+
+A static tag with a [`wall_velocity_field`](@ref) and prescribed temperature uses
+`wall_local_face(face, eq, w::Space)`, with the projected velocity at the ghost foot. The geometry-versioned
+cache stores its parameters and half fluxes by ghost. Each slot reads the entry for its ghost in both the
+pair closure and the residual return. The field is incompatible with gas-dependent conservative faces,
+moving pieces, and `shared_wall_tags`. Rebuild the flux and stepper when changing a closing tag's
+velocity field or using a different equation with a field. Pass the original host equation to the
+stepper and keep its data and derived kernel tables fixed for the lifetime of the cache. The
+standard, whole-block and split-block steppers check the equation and live boundary conditions before
+synchronizing moving pieces. Geometry preparation also checks that every field is on a static tag. The live checks
+detect replacements made through bulk edits of the boundary map.
+For bits operators, `wall_velocity_field`, `wall_face`, `wall_face_local` and `closes_wall_pairs`
+must depend only on the operator's stored values and the fixed equation where applicable. To change
+a parameter such as the rotation rate, replace the condition in the boundary map.
+Custom conditions containing mutable data are rechecked even when their identity is unchanged.
+A failed emission refresh invalidates the cache so it is rebuilt on the next use.
 
 In the block pipeline (`wall_faces(…; blocks = true)`, the default for an equation of several blocks) `wall_species` and `wall_face` of a block equation default to those of its [`parent_equation`](@ref), `wall_local_face(face, eq, Y, N, nb, p, w)` reduces over the blocks of a particle (e.g. with the summed [`block_moments`](@ref)), `wall_emission(face, BlockOf(eq, b), loc)` gives one block of the emission, `wall_mass(::BlockOf, U)` is the scalar of the block's species and `wall_block_species(eq, b)` names it.
 
