@@ -28,11 +28,44 @@ changelog.
   part's device on a miss. Live boundary checks detect bulk map edits, and mutable custom conditions
   are revalidated on each use. Exact sizing invalidates any trimmed field cache before it can be reused
   on another grid. Warm block stages reuse field validation without dispatching the sampling launch.
-  The memory budget includes the field cache and its added kernel tables.
+  Split block parts keep separate field caches with full emission half fluxes. Each part's memory budget includes
+  its field cache and the added kernel tables.
+
+### Documentation
+
+- Document the sliding-wall limitation of conservative wall pairs. In a free-molecular periodic channel
+  the pair closure gave 16.7 % less shear than the discrete reference. In the annulus it gave about
+  18 % less torque and unbalanced inner and outer loads. The Wall Faces page in the documentation
+  describes the orientation dependence and the mirror-only and shared planar alternatives.
+
+## 0.12.4 (2026-12-22)
+
+### Changed
+
+- Conservative plain-weight setup checks Cholesky fill before forming numeric factors. Large components
+  using the conjugate-gradient fallback split the normal-operator sweep over host threads and preserve
+  the order of additions within each row. Serial and threaded sweeps share the compiled edge correction
+  and produce identical bytes for the same inputs and build, in every supported dimension and for any
+  partition count and backend. Comparisons with the previous release matched byte for byte with default
+  compiler settings. The previous release could round differently under `--inline=no`.
+- Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
+  In the 72×72 diffuse BGK disc and static cylinder controls on KA CPU, the load
+  downloads fell by over 94% and forces and torques matched the full-cloud fit bit for bit.
+- The body-load fitting code can precompute weighted linear rows for repeated queries on a static cloud.
+### Added
+
+- Split block steppers support pairwise conservative wall faces with prescribed static faces. They exchange compact layer half fluxes and per-species band residuals in part order and share a single emission correction.
 - Gather surface donors and their stress moments on the active storage for free-body loads, including split block states. The host fit and body integration retain their original ordering.
   In the 72×72 diffuse BGK disc and static cylinder controls on KA CPU, the load
   downloads fell by over 94% and forces and torques matched the full-cloud fit bit for bit.
 - Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
+
+### Fixed
+
+- The block mass-table check uses the local emission sample when the first conservative wall tag needs a local face.
+- `BlockDevices` validates closing tags and prescribed wall face settings at construction and owns its exchange
+  caches. The first exchange after each list build rejects mismatched ordered layer or band particle indices.
+
 ### Changed
 
 - Moving-boundary sweeps on device grids use compact swept-box queries and update volumes on the device when
@@ -63,6 +96,10 @@ changelog.
   per particle on the KernelAbstractions CPU backend. The final fields matched bit for bit after five steps.
   Host estimates work with a device backend selected. The default `allocated` estimate includes any retained
   reverse slots from a reservation after a geometry change or when the cache uses only part of its capacity.
+
+### Added
+
+- Add `PatchLoad` and `patch_load` for force and torque on static tagged surfaces. The diagnostic reports donor counts and host-copy payload and rejects facets without ghost support for their tag. Use `prepare_patch_loads!` to include static patch scratch in a fixed memory reservation.
 
 ## 0.12.3 (2026-12-21)
 

@@ -357,6 +357,47 @@ end
         @test half_error <= 4eps(Float64)
         @test abs(handback_rate(curved,pg.rhos)/m0-1) < 5e-13
 
+        @testset "Block stages with rotation after checkpoint restore" begin
+            gas = HandbackGas(Val(3), HANDBACK_NODES)
+            block_grid = ParticleGrid(geom, (0.1, 0.1), ExponentialWeightFunction(1.0, 0.25), 3;
+                                      volume_estimator = MLSVolumes(2))
+            faces = wall_faces(RusanovFlux(), gas, block_grid)
+            muscl = MUSCL(Float64, 2, 3, 2, NoLimiter(), faces;
+                          streamed = true, conservative_plain_weights = true)
+            stepper = BlockTimeStepper(gas, muscl, MOOD(), (), RK2_SSP_Tableau(Float64); blocks_per_launch = 2)
+            bs = BlockState(gas, block_grid)
+            sim = (; gas, pg = block_grid, w = faces, scheme = muscl, ts = stepper, bs)
+            handback_init!(sim, (x, b, u) -> (1 + 0.005cos(2x[1])) * u)
+            ck = checkpoint_state(block_grid, bs)
+            mass = handback_rate(sim, bs.data)
+            dt = 0.0005
+            handback_step!(sim, 0.0, dt)
+
+            restore_checkpoint!(block_grid, bs, ck)
+            fill!(faces.static_field.params, handback_face(gas, Space(0.0, 0.0), 1.0))
+            fill!(faces.handback.B, NaN)
+            fill!(faces.handback.gamma, NaN)
+            for i in 1:4
+                handback_step!(sim, (i - 1) * dt, dt)
+                for rhs in stepper.stages.K_E_stages
+                    @test abs(handback_rate(sim, rhs)) <= 64eps(Float64) * mass
+                end
+            end
+            for j in 1:block_grid.meta.N
+                block_grid.core.is_boundary[j] && block_grid.core.tags[j] == 1 || continue
+                n = block_grid.core.normals[j]
+                foot = block_grid.core.positions[j] - block_grid.core.wall_distances[j] * n
+                slide = rotation(foot)
+                face = handback_face(gas, slide - dot(slide, n) * n, 1.0)
+                expected_B = sum(sum(min(dot(n, gas.nodes[(b - 1) * 3 + k]), 0.0) * e
+                                     for (k, e) in enumerate(handback_eqpop(gas, b, face)))
+                                 for b in 1:num_blocks(gas))
+                @test faces.static_field.params[j].velocity ≈ face.velocity atol=4eps(Float64)
+                @test faces.handback.B[j] ≈ expected_B atol=4eps(Float64)
+            end
+            @test abs(handback_rate(sim, bs.data) - mass) <= 64eps(Float64) * mass
+        end
+
         moving = GeometricDomain(outer-Moving(inner,translating((1e-3,0.0)));
                                  mins=(-1.5,-1.5), maxs=(1.5,1.5), bc_map=walls)
         moving_pg = ParticleGrid(pg.meta,moving,pg.domain,pg.core,pg.shared,pg.neighbor,pg.reorder,pg.bins,pg.mover,pg.rhos)

@@ -331,7 +331,8 @@ Wrap `flux` with the conservative wall policy selected by the boundary condition
 Return `flux` unchanged when no tag selects a policy. `eq` is the equation of the run (the block equation in the block pipeline), `storage` the array type
 of the per-particle arrays, `cap` the upper bound of the factor of the closure, `first_block` the first block of
 the state's range in the block pipeline, `blocks` whether the faces run in the block pipeline (the physics package's
-functions are then called in their block forms).
+functions are then called in their block forms). For pairwise closure with [`BlockDevices`](@ref), build a separate
+set of faces for each part and pass its first global block index as `first_block`.
 
 The experimental `shared_wall_tags` tuple chooses conservative faces of a fixed 2-D or 3-D Cuboid. On each
 selected face, a layer particle shares one emission density per species across its ghost slots. An accepted
@@ -404,7 +405,11 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
     else
         loc = Growable{Bool}(AT); lhalf = Growable{Bool}(AT)
     end
-    mtab = blocks ? _mass_table(eq, facev[first(tags)], Val(M), T; check_emission = wall_velocity_field(first(ops)) === nothing) :
+    first_tag = first(tags)
+    # Use the same sample as the flux check when the first tag needs a local face.
+    # A field tag is checked on its cached emission at an active ghost foot instead.
+    sample = loctag[first_tag] ? q0 : nothing
+    mtab = blocks ? _mass_table(eq, facev[first_tag], Val(M), T, sample; check_emission = wall_velocity_field(first(ops)) === nothing) :
                     Tuple{State{M, T}, Int}[]
     if !blocks && selected !== nothing
         mtab = [(_handback_mass_weights(eq, Val(M), T), 1)]
@@ -578,6 +583,7 @@ end
         loc = wall_local_face(face, eq, w)
         h = zero(eltype(halves))
         mass = zero(SVector{L, eltype(w)})
+        # Every split part closes pairs with the full emission, while returning only its own blocks.
         for b in 1:(B ? num_blocks(eq) : 1)
             e = B ? _blockof(eq, table, b) : eq
             me = B ? _TabMass(mtab[b]...) : eq
@@ -599,11 +605,11 @@ end
 # physics package's functions: those take the block's velocity weights and species from the equation at a run-time index,
 # and a device kernel copies its whole argument tuple to local memory for an index into it (3.6 kB per work-item of the
 # flux pass next to the walls of the He–Ar lid cavity). Checked on the emission of a wall.
-function _mass_table(eq, face, ::Val{M}, ::Type{T}; check_emission = true) where {M, T}
+function _mass_table(eq, face, ::Val{M}, ::Type{T}, local_face; check_emission) where {M, T}
     tab = map(1:num_blocks(eq)) do b
         e = BlockOf(eq, b)
         m = State{M, T}(ntuple(j -> T(wall_mass(e, State{M, T}(ntuple(k -> k == j ? one(T) : zero(T), Val(M))))), Val(M)))
-        check_emission && _check_tab_mass(m, e, wall_emission(face, e, nothing))
+        check_emission && _check_tab_mass(m, e, wall_emission(face, e, local_face))
         (m, Int(wall_block_species(eq, b)))
     end
     return tab
@@ -1526,13 +1532,13 @@ function _wall_key(K_stages, K_E)
     return i === nothing ? objectid(K_E) : UInt(i)
 end
 # The factors after a flux pass: `w.mu` holds what the emission pass has to apply to the right-hand side with the key `key`
-function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::Bool)
+function _wall_factors!(w::WallFaces, pg::ParticleGrid, key::UInt, dirty, full::Bool, resid = w.resid)
     N = pg.meta.N
     backend = get_backend()
     idx = pg.neighbor.indices; ranges = pg.neighbor.ranges; V = pg.core.volumes
     foreach_particle(_wall_zz_body!, backend, N, (w.zz, w.out, w.role, V, idx, ranges))
-    foreach_particle(_wall_outer_handover_body!, backend, N, (w.r2, w.resid, w.zz, w.role, idx, ranges))
-    foreach_particle(_wall_handover_body!, backend, N, (w.r2, w.resid, w.out, w.zz, w.role, V, idx, ranges))
+    foreach_particle(_wall_outer_handover_body!, backend, N, (w.r2, resid, w.zz, w.role, idx, ranges))
+    foreach_particle(_wall_handover_body!, backend, N, (w.r2, resid, w.out, w.zz, w.role, V, idx, ranges))
     if w.handback === nothing
         applied = _wall_applied!(w, key, N)
         foreach_particle(_wall_mu_body!, backend, N, (w.mu, applied, w.r2, w.zz, w.role, idx, ranges, w.cap, dirty, full))

@@ -95,7 +95,14 @@ end
         p = [SVector{2, T}(0.1, y) for y in (-0.1, 0.0, 0.1)]
         v = [SVector(T(1) + 3y) for (_, y) in p]
         bins = HyperCloudCore._bin_points(p, falses(3), 3, SVector{2, T}(-1, -1), SVector{2, T}(1, 1), T(0.3), SVector{2, T}(0, 0), SVector{2, T}(0, 0))
-        @test first(HyperCloudCore._fit_at(bins, p, v, SVector{2, T}(0, 0.05), T(0.3), 1))[1] ≈ T(1.15) rtol = 10eps(T)
+        x = SVector{2, T}(0, 0.05)
+        @test first(HyperCloudCore._fit_at(bins, p, v, x, T(0.3), 1))[1] ≈ T(1.15) rtol = 10eps(T)
+        keep(i) = i == 2 ? T(0.8) : one(T)
+        idx, ws, sw = HyperCloudCore._fit_row(bins, p, x, T(0.3), keep)
+        expected, expected_sw = HyperCloudCore._fit_at(bins, p, v, x, T(0.3), 1, keep)
+        @test sum(w * v[i] for (i, w) in zip(idx, ws)) ≈ expected rtol = 10eps(T)
+        @test sw === expected_sw
+        @test HyperCloudCore._fit_row(bins, p, SVector{2, T}(0.7, 0.7), T(0.3)) === nothing
     end
 end
 
