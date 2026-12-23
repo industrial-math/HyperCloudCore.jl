@@ -2,12 +2,12 @@
 # The same nodes can be laid out as a standard state or in blocks.
 const HandbackCore = HyperCloudCore
 
-struct HandbackGas{W, T, A <: AbstractVector{Space{2, T}}} <: HyperbolicPDE{2, W, T}
+struct HandbackGas{W, T, D, A <: AbstractVector{Space{D, T}}} <: HyperbolicPDE{D, W, T}
     nodes::A
     mass_nodes::Int
 end
-HandbackGas(::Val{W}, nodes::A, mass_nodes = length(nodes)) where {W, T, A <: AbstractVector{Space{2, T}}} =
-    HandbackGas{W, T, A}(nodes, mass_nodes)
+HandbackGas(::Val{W}, nodes::A, mass_nodes = length(nodes)) where {W, T, D, A <: AbstractVector{Space{D, T}}} =
+    HandbackGas{W, T, D, A}(nodes, mass_nodes)
 HandbackCore.Adapt.adapt_structure(to, gas::HandbackGas{W}) where {W} =
     HandbackGas(Val(W), HandbackCore.Adapt.adapt(to, gas.nodes), gas.mass_nodes)
 
@@ -27,14 +27,14 @@ end
 @inline HandbackCore.wall_mass(gas::HandbackGas, U::State) = SVector(handback_mass(gas, U, 1))
 @inline HandbackCore.wall_mass(e::BlockOf{D, W, T, <:HandbackGas}, U::State) where {D, W, T} = handback_mass(e.eq, U, e.b)
 
-struct HandbackWall{T, F, Mode}
-    velocity::Space{2, T}
+struct HandbackWall{T, F, Mode, D}
+    velocity::Space{D, T}
     field::F
     accommodation::T
     temperature::T
 end
-HandbackWall(v::Space{2, T}, mode; field = nothing, accommodation = one(T), temperature = one(T)) where {T} =
-    HandbackWall{T, typeof(field), mode}(v, field, T(accommodation), T(temperature))
+HandbackWall(v::Space{D, T}, mode; field = nothing, accommodation = one(T), temperature = one(T)) where {D, T} =
+    HandbackWall{T, typeof(field), mode, D}(v, field, T(accommodation), T(temperature))
 HandbackCore.closes_wall_pairs(op::HandbackWall) = HandbackCore.wall_closure_mode(op) === :pairwise
 HandbackCore.wall_closure_mode(::HandbackWall{T, F, Mode}) where {T, F, Mode} = Mode
 HandbackCore.mirror_handback_velocity(op::HandbackWall, ::HandbackGas) = op.velocity
@@ -44,8 +44,8 @@ HandbackCore.wall_face_local(op::HandbackWall) = isnan(op.temperature)
 HandbackCore.wall_velocity_field(op::HandbackWall) = op.field
 HandbackCore.uses_wall_state(::HandbackWall) = true
 
-struct HandbackFace{T}
-    velocity::Space{2, T}
+struct HandbackFace{T, D}
+    velocity::Space{D, T}
     temperature::T
     norm::T
 end
@@ -102,7 +102,8 @@ end
     a, m = handback_ghost_halves(gas, Uw, 1, wall.normal, face)
     return handback_ghost(gas, U, 1, wall.normal, face, a / m)
 end
-HandbackCore.wall_reduction_type(::HandbackWall{T}, ::HandbackGas) where {T} = Tuple{HandbackFace{T}, T}
+HandbackCore.wall_reduction_type(::HandbackWall{T,F,Mode,D}, ::HandbackGas) where {T,F,Mode,D} =
+    Tuple{HandbackFace{T,D}, T}
 @inline function HandbackCore.block_wall_reduce(op::HandbackWall{T}, gas::HandbackGas, Y, N, nb, g, wall, Yw) where {T}
     face = handback_face(gas, handback_slide(op.field, op, wall), op.temperature)
     halves = zero(SVector{2, T})
@@ -122,7 +123,7 @@ end
 
 function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, velocity = T(0.04), field = nothing,
                           lower_velocity = zero(T), limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
-                          rows = 12, jitter = zero(T), project = true, cap = T(4), shared = (), slot_major = false,
+                          cols = 8, rows = 12, jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false,
                           volumes = MLSVolumes(2), mood = MOOD(), streamed = true, mover = NoGridMover(),
                           sides = (), bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
                           top = HandbackWall(Space(field === nothing ? velocity : zero(T), zero(T)), mode; field)) where {W, T}
@@ -131,15 +132,21 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
     for (tag, op) in enumerate(sides)
         bcs[tag] = MirrorBC(op)
     end
-    dom = get_rectangular_domain(T, (zero(T), zero(T)), (T(1)/3, rows*h); is_periodic = (isempty(sides), false), bc_map = bcs)
-    pg = ParticleGrid(dom, (h, h), ExponentialWeightFunction(one(T), T(2.5)*h), W;
-                      volume_estimator = volumes, mover, randomness = (jitter, jitter), rng = Random.MersenneTwister(78))
+    dom = get_rectangular_domain(T, (zero(T), zero(T)), (cols*h, rows*h); is_periodic = (isempty(sides), false), bc_map = bcs)
+    return handback_setup(gas, dom, h; limiter, blocks, chunk, jitter, seed, project, cap, shared, slot_major, volumes, mood, streamed, mover)
+end
+
+function handback_setup(gas::HandbackGas{W,T,D}, dom, h; limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
+                        jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false, volumes = MLSVolumes(2),
+                        mood = MOOD(), streamed = true, mover = NoGridMover()) where {W,T,D}
+    pg = ParticleGrid(dom, ntuple(_ -> h, D), ExponentialWeightFunction(one(T), T(2.5)*h), W;
+                      volume_estimator = volumes, mover, randomness = ntuple(_ -> jitter, D), rng = Random.MersenneTwister(seed))
     if slot_major
         nd = HandbackCore.with_slot_layout(pg.neighbor, pg.meta.N, HandbackCore.SlotMajorSlots)
         pg = ParticleGrid(pg.meta, pg.geometry, pg.domain, pg.core, pg.shared, nd, pg.reorder, pg.bins, pg.mover, pg.rhos)
     end
     w = wall_faces(RusanovFlux(), gas, pg; blocks, shared_wall_tags = shared, cap)
-    scheme = MUSCL(T, 2, W, 2, limiter, w; streamed, conservative_plain_weights = project)
+    scheme = MUSCL(T, D, W, 2, limiter, w; streamed, conservative_plain_weights = project)
     rk = RK2_SSP_Tableau(T)
     if blocks
         ts = BlockTimeStepper(gas, scheme, mood, (), rk; blocks_per_launch = chunk)
@@ -147,6 +154,16 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
     end
     ts = GeneralRKTimeStepper(gas, scheme, mood, rk)
     return (; gas, pg, w, scheme, ts, bs = nothing)
+end
+
+function handback_cavity(gas::HandbackGas{W,T,D}, cells; kwargs...) where {W,T,D}
+    h = inv(T(24))
+    stationary = zero(Space{D,T})
+    slide = setindex(stationary, T(0.04), 1)
+    bcs = Dict{Int,AbstractBoundaryCondition}(
+        tag => MirrorBC(HandbackWall(tag == 2D ? slide : stationary, :mirror_handback)) for tag in 1:2D)
+    dom = get_rectangular_domain(T, Tuple(stationary), ntuple(i -> cells[i]*h, D); bc_map = bcs)
+    return handback_setup(gas, dom, h; kwargs...)
 end
 
 function handback_init!(sim, perturbation; velocity = zero(first(sim.gas.nodes)))

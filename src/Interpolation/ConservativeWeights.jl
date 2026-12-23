@@ -12,7 +12,7 @@ end
 _no_projection(reason) = throw(ArgumentError("conservative_plain_weights: " * reason))
 
 function _project_plain_weights!(dw, ok, pg::ParticleGrid{D, M, T}, role;
-                                 max_partitions = Threads.nthreads()) where {D, M, T}
+                                 max_partitions = Threads.nthreads(), roundoff_row_sums = false) where {D, M, T}
     n = pg.meta.N
     boundary = _host_copy(pg.core.is_boundary, n)
     plain = isnothing(role) ? .!boundary : .!boundary .& iszero.(_host_copy(role, n))
@@ -50,14 +50,14 @@ function _project_plain_weights!(dw, ok, pg::ParticleGrid{D, M, T}, role;
         end
         ids = particles[component]
         _project_plain_component!(weights, indices, ranges, distances, x, boundary, row,
-                                  local_row, ids, scales, h, Val(D), max_partitions)
+                                  local_row, ids, scales, h, Val(D), max_partitions, roundoff_row_sums)
     end
     copyto!(dw, 1, weights, 1, length(weights))
     return nothing
 end
 
 function _project_plain_component!(weights, indices, ranges, distances, x, boundary, row,
-                                    local_row, ids, scales, h::S, ::Val{D}, max_partitions) where {S, D}
+                                    local_row, ids, scales, h::S, ::Val{D}, max_partitions, roundoff_row_sums) where {S, D}
     P = SVector{D + 1, S}
     edges = _PlainEdge{P}[]
     faces = SVector{D, S}[]
@@ -85,7 +85,7 @@ function _project_plain_component!(weights, indices, ranges, distances, x, bound
             push!(faces, face)
         end
     end
-    _project_edge_vectors!(faces, edges, rhs, x[ids]; max_partitions)
+    _project_edge_vectors!(faces, edges, rhs, x[ids]; max_partitions, roundoff_row_sums)
     # Check the moment equations and reciprocity again after rounding to the
     # stored slot type. Failed components never reach the grid's weight cache.
     stored = copy(rhs)
@@ -375,11 +375,17 @@ end
 
 # Each correction is in the range of A', so a feasible result is the
 # minimum-norm change to the original antisymmetric face vectors.
-function _project_edge_vectors!(faces, edges, rhs, positions; max_partitions = Threads.nthreads())
+function _project_edge_vectors!(faces, edges, rhs, positions;
+                                max_partitions = Threads.nthreads(), roundoff_row_sums = false)
     r = similar(rhs)
     S = eltype(eltype(r))
     limit = _plain_residual_limit(S, rhs)
-    tolerance = limit / 8
+    # Hand-back cancels the center flux using every stored row's zero sum.
+    # Refine toward a few ulps of the scaled moments before its componentwise
+    # certification of the stored weights. The full moment limit still checks
+    # the projection if rounding prevents further progress.
+    target = roundoff_row_sums ? limit / 64 : limit
+    tolerance = target / 8
     residual = _plain_residual!(r, rhs, edges, faces)
     residual <= tolerance && return nothing
     isempty(edges) && _no_projection("plain particles need neighbours")
@@ -411,7 +417,7 @@ function _project_edge_vectors!(faces, edges, rhs, positions; max_partitions = T
             faces[k] += _plain_edge_correction(e, λ)
         end
         residual = _plain_residual!(r, rhs, edges, faces)
-        residual <= limit && break
+        residual <= target && break
     end
     @debug "Conservative plain weights projection" particles=length(r) method=(factor === nothing ? :cg : :cholesky) iterations residual
     residual <= limit ||

@@ -269,6 +269,13 @@ RHS computations are rejected.
 
 Geometry setup requires one reciprocal slot with the opposite displacement for each interior
 neighbor link. The displacement must be finite and have at least one nonzero component.
+The center-flux term cancels when the divergence weights sum to zero over the complete
+stored row, including ghost slots. For each axis, setup permits a residual of at most
+`4n eps(T)` times the sum of the absolute weights in that axis, where `n` is the row's
+slot count. This allowance covers summation and weight rounding at the scale of that
+axis's flux. When enabled for hand-back, plain-pair projection refines its solve before
+this check while preserving the linear moment and opposing-pair constraints.
+
 Hand-back checkpoints carry the MLS volume provenance as a Boolean. Restoring a checkpoint
 without that provenance requires updating MLS volumes before using the policy. A malformed
 provenance field is rejected before the restore changes the grid.

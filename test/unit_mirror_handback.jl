@@ -15,6 +15,20 @@ function handback_rate(s, data)
 end
 handback_pulse(x, b, u) = (1 + 0.08sin(6x[1] + 9x[2])) * u
 
+function check_jittered_handback(s)
+    handback_init!(s, handback_pulse)
+    mass0 = handback_rate(s, handback_state(s))
+    dt = 0.001
+    for i in 1:24
+        handback_step!(s, (i-1)*dt, dt)
+        for rhs in handback_stages(s).K_E_stages
+            @test abs(handback_rate(s, rhs)) <= 64eps(Float64) * mass0
+        end
+    end
+    @test abs(handback_rate(s, handback_state(s)) - mass0) <= 64eps(Float64) * mass0
+    return nothing
+end
+
 # Independent standard-state audit. Use the retained gradient and mirror state, but form
 # each axis-upwind flux, raw mass ledger and entering correction directly.
 function audit_handback(s; require_ineligible = false, require_corner = false)
@@ -157,6 +171,37 @@ end
     audit = audit_handback(s)
     get(ENV, "T189_AUDIT", "") == "true" && println(audit)
     @test abs(handback_rate(s, handback_state(s)) / mass0 - 1) < 5e-13
+
+    @testset "Projected row sums on jittered clouds" begin
+        # The grid takes absolute jitter. Use 20% of its spacing and a seed
+        # that exposes the projection's early stopping on both 2-D clouds.
+        jitter = 0.2 / 24
+        nodes3 = [Space(0.0,0.0,0.0), Space(1.0,0.0,0.0), Space(-1.0,0.0,0.0),
+                  Space(0.0,1.0,0.0), Space(0.0,-1.0,0.0), Space(0.0,0.0,1.0),
+                  Space(0.0,0.0,-1.0), Space(1.0,1.0,1.0), Space(-1.0,-1.0,-1.0)]
+        for width in (Val(9), Val(3))
+            channel = handback_channel(HandbackGas(width, HANDBACK_NODES); cols = 16, rows = 64, jitter, seed = 1, chunk = 2)
+            cavity = handback_cavity(HandbackGas(width, HANDBACK_NODES), (64,64); jitter, seed = 1, chunk = 2)
+            box = handback_cavity(HandbackGas(width, nodes3), (16,16,16); jitter, seed = 1, chunk = 2)
+            for sim in (channel, cavity, box)
+                check_jittered_handback(sim)
+            end
+
+            pg, w, dw = channel.pg, channel.w, channel.scheme.dweights
+            @test any(p -> iszero(w.role[p]), handback_interior(channel))
+            # Use a plain-to-band coefficient, which has no opposing-pair check.
+            rows, indices = pg.neighbor.ranges, pg.neighbor.indices
+            k = argmax(k -> abs(dw[k][1]), (k for p in handback_interior(channel) if iszero(w.role[p])
+                                           for k in rows[p] if !iszero(w.role[indices[k]])))
+            original = dw[k]
+            for relative in (1e-9, 1e-12)
+                dw[k] = setindex(original, (1 + relative)*original[1], 1)
+                @test_throws "do not sum to zero" HB._prepare_handback_weights!(w.handback, w, pg, dw)
+            end
+            dw[k] = original
+            @test HB._prepare_handback_weights!(w.handback, w, pg, dw) === nothing
+        end
+    end
 
     @testset "Full standard and chunked block RHS agree" begin
         for (backend, width, chunk) in ((PolyesterBackend(), 3, 1), (PolyesterBackend(), 1, 4),

@@ -243,12 +243,12 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
         isfinite(V) && V >= zero(T) || _handback_error("invalid MLS volume at row $p")
         isempty(rows[p]) && _handback_error("missing linear divergence fit at row $p")
         row_sum = zero(Space{D,T})
-        row_size = zero(T)
+        row_size = zero(row_sum)
         for k in rows[p]
             q = indices[k]
             all(isfinite, weights[k]) || _handback_error("nonfinite divergence weight at row $p")
             row_sum += weights[k]
-            row_size += norm(weights[k])
+            row_size += abs.(weights[k])
             boundary[q] && continue
             seen[q] == p && _handback_error("duplicate interior neighbour $q in row $p")
             seen[q] = p
@@ -263,7 +263,13 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
             norm(a + b) <= 64eps(T) * max(norm(a), norm(b)) ||
                 _handback_error("plain neighbours $p and $q need opposing volume-weighted coefficients. Enable conservative_plain_weights")
         end
-        norm(row_sum) <= 256eps(T) * row_size || _handback_error("divergence weights at row $p do not sum to zero")
+        # Sequential summation of n slots costs at most about n eps(T) times
+        # the component's L1 scale. Allow a factor of four for fitting and
+        # storing the weights. This bounds the center-flux term in each axis
+        # even when the flux scales differ between axes.
+        tolerance = (4 * length(rows[p]) * eps(T)) * row_size
+        all(isfinite, row_size) && all(abs.(row_sum) .<= tolerance) ||
+            _handback_error("divergence weights at row $p do not sum to zero")
     end
     ensure_capacity!(h.gamma, w.host.rev_slots)
     return nothing

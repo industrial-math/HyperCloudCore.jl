@@ -1261,7 +1261,7 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     end
     ensure_capacity!(w.rev, host.rev_slots)
     backend = get_backend()
-    fit === nothing || _project_plain_weights!(dw, fit, pg, w.role)
+    fit === nothing || _project_plain_weights!(dw, fit, pg, w.role; roundoff_row_sums = w.handback !== nothing)
     _prepare_handback_weights!(w.handback, w, pg, dw)
     foreach_particle(_wall_rev_body!, backend, N, (w.rev, host.rev_start, host.rev_stride, w.role, pg.core.is_boundary,
                                                   pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, dw))
