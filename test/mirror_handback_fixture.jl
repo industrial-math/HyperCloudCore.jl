@@ -128,7 +128,8 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
                           lower_velocity = zero(T), limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
                           cols = 8, rows = 12, jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false,
                           volumes = MLSVolumes(2), mood = MOOD(), streamed = true, mover = NoGridMover(),
-                          flux = RusanovFlux(), low_storage = true, sides = (), bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
+                          flux = RusanovFlux(), low_storage = true, support = T(2.5), sides = (),
+                          bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
                           top = HandbackWall(Space(field === nothing ? velocity : zero(T), zero(T)), mode; field)) where {W, T}
     h = inv(T(24))
     bcs = Dict{Int, AbstractBoundaryCondition}(3 => MirrorBC(bottom), 4 => MirrorBC(top))
@@ -137,14 +138,14 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
     end
     dom = get_rectangular_domain(T, (zero(T), zero(T)), (cols*h, rows*h); is_periodic = (isempty(sides), false), bc_map = bcs)
     return handback_setup(gas, dom, h; limiter, blocks, chunk, jitter, seed, project, cap, shared, slot_major,
-                          volumes, mood, streamed, mover, flux, low_storage)
+                          volumes, mood, streamed, mover, flux, low_storage, support)
 end
 
 function handback_setup(gas::HandbackGas{W,T,D}, dom, h; limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
                         jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false, volumes = MLSVolumes(2),
                         mood = MOOD(), streamed = true, mover = NoGridMover(), flux = RusanovFlux(),
-                        low_storage = true) where {W,T,D}
-    pg = ParticleGrid(dom, ntuple(_ -> h, D), ExponentialWeightFunction(one(T), T(2.5)*h), W;
+                        low_storage = true, support = T(2.5)) where {W,T,D}
+    pg = ParticleGrid(dom, ntuple(_ -> h, D), ExponentialWeightFunction(one(T), T(support)*h), W;
                       volume_estimator = volumes, mover, randomness = ntuple(_ -> jitter, D), rng = Random.MersenneTwister(seed))
     if slot_major
         nd = HandbackCore.with_slot_layout(pg.neighbor, pg.meta.N, HandbackCore.SlotMajorSlots)

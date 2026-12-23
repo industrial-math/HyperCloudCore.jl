@@ -203,6 +203,24 @@ end
         end
     end
 
+    @testset "Thin-channel divergence row certification" begin
+        gas = HandbackGas(Val(9), HANDBACK_NODES)
+        options = (; rows = 2, cols = 16, seed = 10, jitter = 0.3 / 24)
+        thin = handback_channel(gas; options..., support = 1.25)
+        @test_throws ["at row", "(3 slots)", "do not sum to zero", "residual/limit by axis",
+                      "Try wider support or more rows"] HB.prepare_geometry!(thin.scheme, thin.pg)
+
+        wider = handback_channel(gas; options..., support = 1.30)
+        check_jittered_handback(wider)
+        pg, w, dw = wider.pg, wider.w, wider.scheme.dweights
+        k = argmax(k -> abs(dw[k][2]), (k for p in handback_interior(wider) if w.role[p] == 2
+                                       for k in pg.neighbor.ranges[p] if pg.core.is_boundary[pg.neighbor.indices[k]]))
+        original = dw[k]
+        dw[k] = setindex(original, (1 + 1e-7)*original[2], 2)
+        @test_throws "do not sum to zero" HB._prepare_handback_weights!(w.handback, w, pg, dw)
+        dw[k] = original
+    end
+
     @testset "Full standard and chunked block RHS agree" begin
         for (backend, width, chunk) in ((PolyesterBackend(), 3, 1), (PolyesterBackend(), 1, 4),
                                         (KABackend(HB.KA.CPU()), 3, 2))

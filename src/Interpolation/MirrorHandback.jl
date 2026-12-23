@@ -267,9 +267,16 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
         # the component's L1 scale. Allow a factor of four for fitting and
         # storing the weights. This bounds the center-flux term in each axis
         # even when the flux scales differ between axes.
-        tolerance = (4 * length(rows[p]) * eps(T)) * row_size
-        all(isfinite, row_size) && all(abs.(row_sum) .<= tolerance) ||
-            _handback_error("divergence weights at row $p do not sum to zero")
+        n = length(rows[p])
+        tolerance = (4 * n * eps(T)) * row_size
+        if !all(isfinite, row_size) || !all(abs.(row_sum) .<= tolerance)
+            ratios = map(row_sum, tolerance) do residual, limit
+                isfinite(limit) || return T(NaN)
+                return iszero(residual) && iszero(limit) ? zero(T) : abs(residual) / limit
+            end
+            _handback_error("divergence weights at row $p ($n slots) do not sum to zero " *
+                            "(residual/limit by axis = $(Tuple(ratios))). Try wider support or more rows of particles in thin regions.")
+        end
     end
     ensure_capacity!(h.gamma, w.host.rev_slots)
     return nothing

@@ -22,6 +22,7 @@ changelog.
   direct block flux launch writes stage data. Preserve split-step allocations with abstract part vectors.
 - Refine plain-pair projection for mirror hand-back on jittered clouds. Check the stored
   divergence row sums against a componentwise roundoff bound based on the stencil length.
+  A failed check reports the row's slot count and each axis's residual relative to its limit.
 - Add `RigidWallRotation` and `wall_velocity_field` for static tagged walls. Fixed-temperature conservative
   faces cache projected emission parameters and half fluxes per ghost. Patch loads include projected sliding
   velocity at quadrature points. Wall faces reject changes to the attached field or equation until

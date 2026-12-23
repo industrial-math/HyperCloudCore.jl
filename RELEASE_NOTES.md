@@ -14,7 +14,8 @@ break.
   stage RHS, and known MLS volumes after restart. Malformed MLS provenance is rejected before
   restoring the grid. Nonfinite emission errors identify the stage and row.
 - Mirror hand-back refines conservative plain weights on jittered clouds to satisfy the
-  zero-sum divergence check at roundoff scale.
+  zero-sum divergence check at roundoff scale. If the check fails in a thin channel,
+  use wider support or more particle rows across the channel.
 - Prescribe surface sliding by patch with `wall_velocity_field` and `RigidWallRotation`. Static conservative
   faces support prescribed temperatures, and `patch_load` includes the field in its traction.
   Rebuild conservative faces after changing a field or its equation. Steppers reject those changes

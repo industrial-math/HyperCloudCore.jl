@@ -263,7 +263,7 @@ slots can carry raw mass and the wall can exchange momentum and energy with the 
 Use a static cloud and surface, a single discrete-velocity gas, streamed MUSCL2, and disabled MOOD.
 Choose [`RusanovFlux`](@ref) or [`AlignedRusanovFlux`](@ref). At full reconstruction order both
 sort the interface states by displacement, using the first nonzero component to break an axis tie.
-If a reconstruction order drops, AlignedRusanov sorts by the directed divergence weight. The
+If either endpoint drops reconstruction order, AlignedRusanov sorts by the directed divergence weight. The
 ledger uses the actual ghost flux and the plain partner’s own flux at the edge of the outer ring. Both standard and block states can run on a host or on one KernelAbstractions
 device. Block launch chunking is supported when the state and RHS remain available for the full
 stage. Mixed boundary policies, mixtures, partial accommodation, gas-temperature walls, moving or
@@ -278,6 +278,9 @@ stored row, including ghost slots. For each axis, setup permits a residual of at
 slot count. This allowance covers summation and weight rounding at the scale of that
 axis's flux. When enabled for hand-back, plain-pair projection refines its solve before
 this check while preserving the linear moment and opposing-pair constraints.
+A full-rank stencil can still fail when its fit leaves a larger residual, especially in
+thin channels. The error reports the row, slot count and residual divided by the limit
+for each axis. Try increasing the support radius or using more particle rows across the channel.
 
 Hand-back checkpoints carry the MLS volume provenance as a Boolean. Restoring a checkpoint
 without that provenance requires updating MLS volumes before using the policy. A malformed
