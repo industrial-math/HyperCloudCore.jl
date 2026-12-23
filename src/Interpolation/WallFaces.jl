@@ -343,7 +343,8 @@ requires MUSCL without active moment correction and a single device. Use `()` fo
 A closed static grid can select `:mirror_handback` through [`wall_closure_mode`](@ref) on
 every active mirror wall. This policy keeps reconstructed mirror transport and returns the
 stage mass defect through the physical entering half of the emission. It requires a supported
-single-gas diffuse model, MLS volumes, streamed MUSCL2 with Rusanov, disabled MOOD and one device.
+single-gas diffuse model, MLS volumes, streamed MUSCL2 with Rusanov or AlignedRusanov,
+disabled MOOD and one device.
 It rejects a nonempty `shared_wall_tags`.
 
 Throws an `ArgumentError` when the closure cannot work: a moving grid, faces of different types, or a flux that is not
@@ -1049,9 +1050,9 @@ Adapt.adapt_structure(to, p::_PlainFaces) = _PlainFaces(adapt(to, p.inner))
 @inline _upwind_kind(p::_PlainFaces) = _upwind_kind(p.inner)
 
 # The faces as the flux pass of the particles next to the walls sees them (the band and the layer, `_wall_flux_pass!`):
-# the wrapped flux for every interior pair, the slots of the ghosts of closing walls skipped (their pairs are the layer's
-# wall pairs, `_wall_pair_body!`, after the pass), and the residual of the interior pairs as the only accumulator. A
-# work-item carries the tag of the moving wall next to its particle and one residual.
+# Pairwise closure skips closing ghost slots and handles them in `_wall_pair_body!`. Mirror hand-back uses
+# the wrapped flux for those slots and adds their raw mass flux to the residual. A work-item carries the tag
+# of the moving wall next to its particle and one residual.
 struct _BandFaces{W <: WallFaces, A <: AbstractVector{Int}} <: NumericalFluxFunction
     w::W
     rev_start::A
@@ -1594,15 +1595,15 @@ function _wall_layer_list!(w::WallFaces, pg::ParticleGrid)
     return (g, length(idx))
 end
 # The flux pass in two launches and the wall pairs: the particles away from the closing walls (role 0) with the flux the
-# faces wrap, those next to them (the outer ring, band and layer) with `_BandFaces`, which skips the slots of the ghosts of
-# closing walls, and then the layer's pairs with those ghosts in a pass of their own (`_wall_pair_body!`). The stencils of
+# faces wrap, those next to them (the outer ring, band and layer) with `_BandFaces`. Pairwise closure skips closing
+# ghost slots there and handles them in `_wall_pair_body!`. Hand-back includes the ghost slots in the band pass. The stencils of
 # the particles away from the walls hold no ghost of a closing wall, so the wrapped flux gives them the same pairs; their
 # divergence takes the scheme's own path (the cached fit, or the dynamic one) instead of the per-slot weights: the same
 # weights, summed in another order. On a device every wall hook compiled into the flux kernel costs registers and local
 # memory in each of its work-items (the flux pass of the lid cavity on a V100 took 3.6 ms per launch against 0.17 ms with
 # ordinary walls while the faces ran in every work-item; then the layer's launch, with the ghost states and two
 # accumulators, still spilled 6–9 kB per work-item). The work-items of the band and the layer now carry the tag of the
-# moving wall next to them and the residual of their interior pairs, and nothing of the ghosts.
+# moving wall next to them and the residual.
 # The lists: every particle of role 0 (ghosts included: the standard pass writes their rows), the interior ones of role 0
 # (the block pipeline zeroes the ghosts' rows in a pass of its own), those next to the walls (band and layer) and the layer.
 function _wall_split_lists!(w::WallFaces, pg::ParticleGrid)

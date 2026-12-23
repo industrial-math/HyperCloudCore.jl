@@ -260,8 +260,11 @@ to roundoff at each complete stage. Sources contribute their own mass rates. Ena
 integrated mass in a closed domain. Individual ghost
 slots can carry raw mass and the wall can exchange momentum and energy with the gas.
 
-Use a static cloud and surface, a single discrete-velocity gas, `RusanovFlux()`, streamed MUSCL2,
-and disabled MOOD. Both standard and block states can run on a host or on one KernelAbstractions
+Use a static cloud and surface, a single discrete-velocity gas, streamed MUSCL2, and disabled MOOD.
+Choose [`RusanovFlux`](@ref) or [`AlignedRusanovFlux`](@ref). At full reconstruction order both
+sort the interface states by displacement, using the first nonzero component to break an axis tie.
+If a reconstruction order drops, AlignedRusanov sorts by the directed divergence weight. The
+ledger uses the actual ghost flux and the plain partner’s own flux at the edge of the outer ring. Both standard and block states can run on a host or on one KernelAbstractions
 device. Block launch chunking is supported when the state and RHS remain available for the full
 stage. Mixed boundary policies, mixtures, partial accommodation, gas-temperature walls, moving or
 free surfaces, grid movers, adaptivity, split devices, nonempty `shared_wall_tags` and partial

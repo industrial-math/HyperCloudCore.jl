@@ -11,7 +11,7 @@ changelog.
 ## [Unreleased]
 
 - Add the opt-in `:mirror_handback` wall policy for static single-gas diffuse transport with streamed
-  MUSCL2 and Rusanov. It retains reconstructed mirror transport, books raw wall-slot mass, and
+  MUSCL2 and either Rusanov or AlignedRusanov. It retains reconstructed mirror transport, books raw wall-slot mass, and
   returns the stage defect through each receiving ghost's physical entering velocities. The
   standard and block pipelines validate stage capacity and factor limits before emission.
 - Reject unsupported hand-back launches before changing stage data. Validate reciprocal stencil slots

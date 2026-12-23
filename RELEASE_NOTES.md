@@ -8,8 +8,8 @@ break.
 ## Unreleased
 
 - Opt-in `:mirror_handback` preserves mirror transport while conserving the integrated MLS mass
-  of supported closed static single-gas runs. The policy requires streamed MUSCL2, Rusanov
-  and disabled MOOD.
+  of supported closed static single-gas runs. The policy requires streamed MUSCL2 with
+  Rusanov or AlignedRusanov, and disabled MOOD.
 - Hand-back requires reciprocal interior slots with finite, nonzero displacements, the complete
   stage RHS, and known MLS volumes after restart. Malformed MLS provenance is rejected before
   restoring the grid. Nonfinite emission errors identify the stage and row.

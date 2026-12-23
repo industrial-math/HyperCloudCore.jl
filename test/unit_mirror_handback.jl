@@ -270,7 +270,8 @@ end
                                                            ts.K_V_stages[1], ts.V_stages[1], ts.Y_stages[1], 0.0, false)
         @test_throws "active MOOD" GeneralRKTimeStepper(s.gas, s.scheme, MOOD(HB.OnlyMOOD()), RK2_SSP_Tableau(Float64))
         @test_throws "grid movers" handback_channel(s.gas; mover = LagrangianMover())
-        @test_throws "RusanovFlux" wall_faces(AlignedRusanovFlux(),s.gas,s.pg)
+        @test wall_faces(AlignedRusanovFlux(), s.gas, s.pg).inner isa AlignedRusanovFlux
+        @test_throws "requires RusanovFlux or AlignedRusanovFlux" wall_faces(UpwindFlux(), s.gas, s.pg)
         @test_throws "single device" wall_faces(RusanovFlux(),s.gas,s.pg; first_block=2)
         @test_throws "adaptivity" HB.build_adaptivity(Dict(:enabled=>true), Dict(:Grid=>s.pg))
         @test_throws "entire stage RHS" HB._check_handback_rhs(s.w, true, :chunk_predictor)

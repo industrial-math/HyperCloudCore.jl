@@ -5,11 +5,12 @@ const HandbackCore = HyperCloudCore
 struct HandbackGas{W, T, D, A <: AbstractVector{Space{D, T}}} <: HyperbolicPDE{D, W, T}
     nodes::A
     mass_nodes::Int
+    reduced_order::Bool
 end
-HandbackGas(::Val{W}, nodes::A, mass_nodes = length(nodes)) where {W, T, D, A <: AbstractVector{Space{D, T}}} =
-    HandbackGas{W, T, D, A}(nodes, mass_nodes)
+HandbackGas(::Val{W}, nodes::A, mass_nodes = length(nodes); reduced_order = false) where {W, T, D, A <: AbstractVector{Space{D, T}}} =
+    HandbackGas{W, T, D, A}(nodes, mass_nodes, reduced_order)
 HandbackCore.Adapt.adapt_structure(to, gas::HandbackGas{W}) where {W} =
-    HandbackGas(Val(W), HandbackCore.Adapt.adapt(to, gas.nodes), gas.mass_nodes)
+    HandbackGas(Val(W), HandbackCore.Adapt.adapt(to, gas.nodes), gas.mass_nodes; gas.reduced_order)
 
 @inline HandbackCore.num_blocks(gas::HandbackGas{W}) where {W} = length(gas.nodes) ÷ W
 @inline function HandbackCore.block_transport_speeds(gas::HandbackGas{W, T}, d::Int, b::Int) where {W, T}
@@ -125,7 +126,7 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
                           lower_velocity = zero(T), limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
                           cols = 8, rows = 12, jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false,
                           volumes = MLSVolumes(2), mood = MOOD(), streamed = true, mover = NoGridMover(),
-                          sides = (), bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
+                          flux = RusanovFlux(), low_storage = true, sides = (), bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
                           top = HandbackWall(Space(field === nothing ? velocity : zero(T), zero(T)), mode; field)) where {W, T}
     h = inv(T(24))
     bcs = Dict{Int, AbstractBoundaryCondition}(3 => MirrorBC(bottom), 4 => MirrorBC(top))
@@ -133,23 +134,26 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
         bcs[tag] = MirrorBC(op)
     end
     dom = get_rectangular_domain(T, (zero(T), zero(T)), (cols*h, rows*h); is_periodic = (isempty(sides), false), bc_map = bcs)
-    return handback_setup(gas, dom, h; limiter, blocks, chunk, jitter, seed, project, cap, shared, slot_major, volumes, mood, streamed, mover)
+    return handback_setup(gas, dom, h; limiter, blocks, chunk, jitter, seed, project, cap, shared, slot_major,
+                          volumes, mood, streamed, mover, flux, low_storage)
 end
 
 function handback_setup(gas::HandbackGas{W,T,D}, dom, h; limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
                         jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false, volumes = MLSVolumes(2),
-                        mood = MOOD(), streamed = true, mover = NoGridMover()) where {W,T,D}
+                        mood = MOOD(), streamed = true, mover = NoGridMover(), flux = RusanovFlux(),
+                        low_storage = true) where {W,T,D}
     pg = ParticleGrid(dom, ntuple(_ -> h, D), ExponentialWeightFunction(one(T), T(2.5)*h), W;
                       volume_estimator = volumes, mover, randomness = ntuple(_ -> jitter, D), rng = Random.MersenneTwister(seed))
     if slot_major
         nd = HandbackCore.with_slot_layout(pg.neighbor, pg.meta.N, HandbackCore.SlotMajorSlots)
         pg = ParticleGrid(pg.meta, pg.geometry, pg.domain, pg.core, pg.shared, nd, pg.reorder, pg.bins, pg.mover, pg.rhos)
     end
-    w = wall_faces(RusanovFlux(), gas, pg; blocks, shared_wall_tags = shared, cap)
+    w = wall_faces(flux, gas, pg; blocks, shared_wall_tags = shared, cap)
     scheme = MUSCL(T, D, W, 2, limiter, w; streamed, conservative_plain_weights = project)
     rk = RK2_SSP_Tableau(T)
     if blocks
-        ts = BlockTimeStepper(gas, scheme, mood, (), rk; blocks_per_launch = chunk)
+        stages = HandbackCore.StageBuffers(BlockOf(gas, 1), scheme, mood, rk; low_storage)
+        ts = BlockTimeStepper(gas, stages, (); blocks_per_launch = chunk)
         return (; gas, pg, w, scheme, ts, bs = BlockState(gas, pg))
     end
     ts = GeneralRKTimeStepper(gas, scheme, mood, rk)
@@ -181,3 +185,13 @@ function handback_init!(sim, perturbation; velocity = zero(first(sim.gas.nodes))
     return sim
 end
 @inline handback_step!(s, t, dt) = s.bs === nothing ? s.ts(s.gas, s.pg, t, dt) : s.ts(s.gas, s.pg, s.bs, t, dt)
+
+# Force constant reconstruction after the normal order reset on this test gas alone.
+# The step still uses MUSCL2's cached linear divergence weights and disabled MOOD.
+for Part in (HandbackCore._StandardPart, HandbackCore._BlockStepPart, HandbackCore._ChunkE2Part)
+    @eval function HandbackCore._part_begin!(pt::$Part, gas::HandbackGas, time, dt)
+        invoke(HandbackCore._part_begin!, Tuple{$Part, Any, Any, Any}, pt, gas, time, dt)
+        gas.reduced_order && fill!(view(pt.pg.core.particle_orders, 1:pt.pg.meta.N), 1)
+        return nothing
+    end
+end

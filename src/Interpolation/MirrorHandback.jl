@@ -37,7 +37,7 @@ function _handback_selection(pg, eq, flux, shared, first_block, blocks, cap)
     end
     any(bc -> wall_closure_mode(bc) === :mirror_handback, values(bc_map)) || return nothing
     isempty(shared) || _handback_error("incompatible with nonempty shared_wall_tags (Flux_shared_wall_tags)")
-    flux isa RusanovFlux || _handback_error("requires RusanovFlux")
+    flux isa Union{RusanovFlux, AlignedRusanovFlux} || _handback_error("requires RusanovFlux or AlignedRusanovFlux")
     first_block == 1 || _handback_error("requires all blocks on a single device")
     (!blocks && num_blocks(eq) != 1) && _handback_error("the standard stepper requires a single full state")
     isfinite(cap) && cap >= 0 || _handback_error("requires a finite nonnegative cap")
