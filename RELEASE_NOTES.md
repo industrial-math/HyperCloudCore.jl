@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+## 0.12.5 (2026-12-23)
+
 - Opt-in `:mirror_handback` preserves mirror transport while conserving the integrated MLS mass
   of supported closed static single-gas runs. The policy requires streamed MUSCL2 with
   Rusanov or AlignedRusanov, and disabled MOOD.
