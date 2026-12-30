@@ -516,7 +516,7 @@ end
             pg = (; core, neighbor, meta = (; N = 2))
             band = HB._BandFaces(w, [1,0], 1)
             flags = zeros(Int, 2)
-            HB._handback_emission_body!(2, w, pg, w.handback.B, flags, gas, nothing, Val(false), fill(zero(n),4))
+            HB._handback_emission_body!(2, w, pg, w.handback.B, flags, gas, nothing, Val(false), fill(zero(n),4), [false])
             @test iszero(flags[2])
             Ui = State{9,Float64}(0.08,0.10,0.12,0.13,0.12,0.05,0.12,0.16,0.12)
             out = HB._handback_capacity_slots!(HB.CachedWeights(), 1, 1:1, band, (; dweights = [c]),
