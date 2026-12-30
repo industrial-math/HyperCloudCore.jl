@@ -10,6 +10,17 @@ changelog.
 
 ## [Unreleased]
 
+- `:mirror_handback` accepts open faces next to its walls: active tags with `FixedDirichlet` or `OutflowBC`
+  are excluded from the hand-back tags and returned as `open_tags` in the hand-back setup, and the emission
+  kernel skips their ghosts (a per-tag mask; every other ghost without a closing tag still fails with
+  "missing wall tag"). Their ghost slots stay ordinary boundary fluxes, so the integrated MLS mass changes by
+  exactly the open-face flux (checked to round-off per stage on a jittered open box, standard and block
+  states, Polyester and KernelAbstractions CPU). The exact free-molecular Couette field keeps zero
+  half-domain mass and momentum residuals with Dirichlet faces present (hyperclouddev-T212 §1b). Pairwise,
+  mirror-only and gas-temperature walls and tags without a condition stay refused next to hand-back walls:
+  the message names the condition found and the accepted ones. The plain-pair error names HyperCloud's run
+  key `:Scheme_conservative_plain_weights`.
+
 ## 0.12.5 (2026-12-23)
 
 - Add the opt-in `:mirror_handback` wall policy for static single-gas diffuse transport with streamed
