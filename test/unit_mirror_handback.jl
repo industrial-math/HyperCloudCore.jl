@@ -343,8 +343,11 @@ end
             @test_throws "no receiving capacity" HB._wall_factors!(w, pg, UInt(2), nothing, true)
             w.out[p] = SVector(0.01)
             @test_throws "would clip" HB._wall_factors!(w, pg, UInt(2), nothing, true)
+            # The message names the factor, the interval and the violated bound (hand-back never clips).
+            @test_throws r"row \d+: emission factor would clip: μ = [0-9.e+]+ is outside the allowed interval \[-1, 4\.0\], above the upper bound" HB._wall_factors!(w, pg, UInt(2), nothing, true)
             w.resid[p] = SVector(-1.0)
             @test_throws "would clip" HB._wall_factors!(w, pg, UInt(2), nothing, true)
+            @test_throws r"μ = -[0-9.e+]+ is outside the allowed interval \[-1, 4\.0\], below the lower bound -1" HB._wall_factors!(w, pg, UInt(2), nothing, true)
 
             # A layer row without capacity can still send to a layer neighbour.
             w.resid[p] = SVector(0.0)
@@ -516,7 +519,7 @@ end
             pg = (; core, neighbor, meta = (; N = 2))
             band = HB._BandFaces(w, [1,0], 1)
             flags = zeros(Int, 2)
-            HB._handback_emission_body!(2, w, pg, w.handback.B, flags, gas, nothing, Val(false), fill(zero(n),4), [false])
+            HB._handback_emission_body!(2, w, pg, w.handback.B, flags, gas, nothing, Val(false), fill(zero(n),4), Int[])
             @test iszero(flags[2])
             Ui = State{9,Float64}(0.08,0.10,0.12,0.13,0.12,0.05,0.12,0.16,0.12)
             out = HB._handback_capacity_slots!(HB.CachedWeights(), 1, 1:1, band, (; dweights = [c]),

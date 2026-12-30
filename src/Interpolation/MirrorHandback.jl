@@ -44,7 +44,8 @@ function _handback_selection(pg, eq, flux, shared, first_block, blocks, cap)
     _check_handback_geometry(pg)
     boundary = _host_copy(pg.core.is_boundary, pg.meta.N)
     active = sort!(unique!(_host_copy(pg.core.tags, pg.meta.N)[boundary]))
-    # Open faces keep their ghost slots as ordinary boundary fluxes: the ledger books interior pairs only.
+    # Open faces keep their ghost slots as ordinary boundary fluxes, outside the ledger (which books interior pairs
+    # and the slots of closing wall ghosts): the total transport mass rate is then the signed open ghost-slot flux.
     open_tags = filter(tag -> _handback_open_bc(get(bc_map, tag, nothing)), active)
     tags = filter(tag -> !(tag in open_tags), active)
     isempty(tags) && _handback_error("requires active wall ghosts")
@@ -75,13 +76,15 @@ function _handback_bc_kind(bc)
     return "a wall in mode $(repr(mode))"
 end
 
-# Per boundary tag: whether its ghosts belong to an open face (a kernel argument; index 1 pads an empty set).
-function _handback_open_mask(open_tags)
-    mask = zeros(Bool, max(1, maximum(open_tags; init = 0)))
-    mask[open_tags] .= true
-    return mask
+# The sorted active open tags as a kernel argument: a short array searched in the kernel, so the memory does not
+# grow with the largest tag id.
+_handback_open_ids(open_tags) = collect(Int, open_tags)
+@inline function _handback_open_ghost(open, tag)
+    @inbounds for k in 1:length(open)
+        open[k] == tag && return true
+    end
+    return false
 end
-@inline _handback_open_ghost(mask, tag) = 1 <= tag <= length(mask) && (@inbounds mask[tag])
 
 function _check_handback_geometry(pg)
     pg.mover isa NoGridMover || _handback_error("grid movers are unsupported")
@@ -183,7 +186,7 @@ function _prepare_handback_emission!(h::_MirrorHandback, w, pg::ParticleGrid{D, 
     end
     foreach_particle(_handback_emission_body!, backend, N,
                      (w, pg, h.B, status, keq, table, Val(blocks), adapt(AT, velocities),
-                      adapt(AT, _handback_open_mask(setup.open_tags))))
+                      adapt(AT, _handback_open_ids(setup.open_tags))))
     bad = maximum(view(parent(status), 1:N); init = 0)
     if bad != 0
         reason = ("missing wall tag or invalid normal", "non-tangential constant velocity. Use velocity_field for curved walls",
@@ -430,8 +433,18 @@ function _handback_stage_mu!(w, pg, backend, key)
         (w.mu, w.resid, w.r2, w.zz, w.out, w.role, pg.core.volumes, pg.neighbor.indices, pg.neighbor.ranges, w.cap, status))
     bad = maximum(view(parent(status), 1:N); init = 0)
     if bad != 0
-        reason = ("nonfinite mass ledger or singular divergence fit", "residual has no receiving capacity", "emission factor would clip")[bad % 4]
-        _handback_error("explicit stage $key, row $(bad ÷ 4): $reason")
+        row = bad ÷ 4
+        if bad % 4 == 3
+            # The factor pass stored the rejected factor.
+            μ = only(only(Array(view(parent(w.mu), row:row))))
+            bound = μ < -1 ? "below the lower bound -1 (the wall would emit less than nothing)" :
+                             "above the upper bound cap = $(w.cap) (the cap keyword of wall_faces)"
+            _handback_error("explicit stage $key, row $row: emission factor would clip: μ = $μ is outside the allowed interval " *
+                            "[-1, $(w.cap)], $bound. A steep jump next to the walls, e.g. at the corner of an open " *
+                            "face, can violate either bound: start from a smooth state")
+        end
+        reason = ("nonfinite mass ledger or singular divergence fit", "residual has no receiving capacity")[bad % 4]
+        _handback_error("explicit stage $key, row $row: $reason")
     end
     return nothing
 end
@@ -461,11 +474,11 @@ end
                 end
             end
             isfinite(μ) || return nothing
+            mu[p] = SVector(μ)                   # (also the rejected factor, for the message)
             if !(-one(cap) <= μ <= cap)
                 status[p] = 4p + 3
                 return nothing
             end
-            mu[p] = SVector(μ)
         end
         status[p] = 0
     end

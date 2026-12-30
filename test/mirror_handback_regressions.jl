@@ -134,7 +134,7 @@ end
     pg = (; core, neighbor, meta = (; N = 2))
     band = HB._BandFaces(w, [1, 0], 1)
     status = zeros(Int, 2)
-    HB._handback_emission_body!(2, w, pg, w.handback.B, status, gas, nothing, Val(false), fill(zero(n), 4), [false])
+    HB._handback_emission_body!(2, w, pg, w.handback.B, status, gas, nothing, Val(false), fill(zero(n), 4), Int[])
     @test iszero(status[2])
     U = State{9,Float32}(0, 0, 0, 0, 0.5, 0, 0, 0.5, 0)
     muscl = (; dweights = [4n])
