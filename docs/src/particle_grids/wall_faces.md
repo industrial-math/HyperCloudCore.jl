@@ -245,8 +245,8 @@ hand-back wall ghosts), and the emission skips them. Any other condition on an a
 or mirror-only wall, a gas-temperature wall, another condition, or a tag without one. Both OutflowBC
 and FixedDirichlet ghosts are fixed during a stage RHS, which is all the ledger relies on.
 
-The streamed MUSCL2 flux pass uses the reconstructed interior and mirror states in every
-ghost slot. Each raw outward numerical mass flux through a hand-back wall ghost slot joins the interior-pair ledger, including
+The streamed MUSCL2 flux pass reconstructs each ghost slot from the interior state and that slot's own
+ghost state: the mirror state for a closing wall ghost, the boundary data for an open ghost. Each raw outward numerical mass flux through a hand-back wall ghost slot joins the interior-pair ledger, including
 the flux through slots that have no capacity to receive a correction. For a ghost with
 outward normal $n_g$, write $c_n = c_{pg}\cdot n_g$ and $v_n = v\cdot n_g$. The stage
 uses $A = m(\max(v_n,0) U_p)$ and the cached $B = m(\min(v_n,0) E_g)$, where $U_p$ is
@@ -261,8 +261,9 @@ changes the diffuse population. A constant slide must be tangent to every active
 tag. For a curved patch use [`wall_velocity_field`](@ref), sampled and projected at each foot.
 
 With reciprocal neighbours, positive mass quadrature, fixed MLS volumes and opposing volume-weighted
-coefficients of the unbooked plain pairs, the return cancels the volume-weighted transport mass rate
-to roundoff at each complete stage. Sources contribute their own mass rates. Enable
+coefficients of the unbooked plain pairs, the return cancels the booked contribution of the closing wall
+slots (the interior pairs and the hand-back wall ghost slots), so the volume-weighted transport mass rate
+vanishes to roundoff at each complete stage when no open ghost slot carries flux. Sources contribute their own mass rates. Enable
 `conservative_plain_weights = true` to project the plain weights when necessary. The check covers
 integrated mass in a closed domain. With open faces, the total transport mass rate equals the signed
 mass flux through the open ghost slots to roundoff. This is a global balance: an individual wall has
