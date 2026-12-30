@@ -5,22 +5,23 @@ const HB_REST = Space(0.0, 0.0)
 handback_open_ramp(x, b, u) = (1 + 0.9x[1] + 0.05sin(9x[2])) * u
 handback_open_box(gas; sides = HB_OPEN_SIDES, kwargs...) = handback_channel(gas; sides, jitter = 0.08, kwargs...)
 
-# Independent mass rate through the open ghost slots of the last stage: -2 V_p m(c ⋅ F*) of each slot of an interior
-# row with an open ghost, with F* the axis-upwind flux of the reconstructed states (as `audit_handback_slots`).
-function handback_open_slot_rate(s)
+# The fixture's open faces are its side tags 1 and 2 (independent of the selection under test).
+const HB_OPEN_TAGS = (1, 2)
+
+# Independent mass rate through the open ghost slots of a stage with state `Y`: -2 V_p m(c ⋅ F*) of each slot of an
+# interior row with an open ghost, with F* the axis-upwind flux of the states reconstructed with the scheme's
+# current gradients (as `audit_handback_slots`). Re-gather the gradients of `Y` first (`handback_open_gather!`).
+function handback_open_slot_rate(s, Y)
     pg = s.pg
-    stage = handback_stages(s)
-    Y = stage.Y_stages[2]
     dw, grads = s.scheme.dweights, s.scheme.gradients
     nb, V = pg.neighbor, pg.core.volumes
-    open = s.w.host.handback_setup.open_tags
     states = [SVector{9}(handback_data(s, Y, p)) for p in 1:pg.meta.N]
     massflux(f, g, d, positive) = sum(v[d] * ((v[d] > 0) == positive ? f[l] : g[l]) for (l, v) in enumerate(s.gas.nodes))
     rate = scale = 0.0
     nslots = 0
     for p in handback_interior(s), k in nb.ranges[p]
         j = nb.indices[k]
-        pg.core.is_boundary[j] && pg.core.tags[j] in open || continue
+        pg.core.is_boundary[j] && pg.core.tags[j] in HB_OPEN_TAGS || continue
         c, x = dw[k], nb.distances[k]
         basis = HB.build_basis(Val(1), x / 2)
         f = states[p] + sum(grads[p] .* basis)
@@ -35,21 +36,38 @@ function handback_open_slot_rate(s)
     end
     return rate, scale, nslots
 end
+handback_open_gather!(s, Y) = HB._explicit_gather!(s.ts, s.pg, Y, true)
 
+# Steps SSP-RK2 and checks, for both stages of every step, the stage RHS mass rate against the independent open-slot
+# rate of the stage state (the gradients re-gathered per stage), and the mass increment of the step against
+# dt/2 times the sum of the two independent rates. Block states (no standard gradients) collect their stage RHS for a
+# componentwise comparison instead. Returns the per-stage RHS of every step and the smallest relative open-slot rate.
 function handback_open_steps!(s; steps = 3, dt = 0.001)
     handback_init!(s, handback_open_ramp)
     mass = handback_rate(s, handback_state(s))
-    rates = Float64[]
+    rhs = []
+    weight = Inf
     for i in 1:steps
         handback_step!(s, (i - 1) * dt, dt)
-        stage_rates = [handback_rate(s, rhs) for rhs in handback_stages(s).K_E_stages]
+        stage = handback_stages(s)
         new_mass = handback_rate(s, handback_state(s))
-        # SSP-RK2: the step adds dt/2 of both stage rates; the ghosts keep their states.
-        @test abs(new_mass - mass - dt / 2 * sum(stage_rates)) <= 64eps(Float64) * new_mass
+        push!(rhs, [[SVector{9}(handback_data(s, K, p)) for p in 1:s.pg.meta.N] for K in stage.K_E_stages])
+        s.bs === nothing || continue
+        increment = scale = 0.0
+        for (Y, K) in zip(stage.Y_stages, stage.K_E_stages)
+            handback_open_gather!(s, Y)
+            rate, rscale, nslots = handback_open_slot_rate(s, Y)
+            @test nslots > 0
+            @test abs(handback_rate(s, K) - rate) <= 64eps(Float64) * rscale
+            weight = min(weight, abs(rate) / rscale)
+            increment += dt / 2 * rate
+            scale += dt / 2 * rscale
+        end
+        # SSP-RK2: the step adds dt/2 of both stage rates.
+        @test abs(new_mass - mass - increment) <= 64eps(Float64) * (scale + new_mass)
         mass = new_mass
-        append!(rates, stage_rates)
     end
-    return rates
+    return rhs, weight
 end
 
 @testset "Mirror hand-back with open faces" begin
@@ -97,22 +115,47 @@ end
         @test all(i -> !pg.core.is_boundary[i] || pg.core.tags[i] in (1, 2) || w.handback.B[i] < 0, 1:pg.meta.N)
     end
 
+    @testset "A sparse open tag id needs no mask of its size" begin
+        big = 1_000_000_000
+        h = inv(24.0)
+        bcs = Dict{Int, AbstractBoundaryCondition}(1 => FixedDirichlet(), big => OutflowBC(),
+                                                   3 => MirrorBC(wall(:mirror_handback)),
+                                                   4 => MirrorBC(HandbackWall(Space(0.04, 0.0), :mirror_handback)))
+        box = Tagged(Cuboid{2, Float64}((0.0, 0.0), (8h, 12h)), t -> t == 2 ? big : t)
+        dom = GeometricDomain(box; bc_map = bcs, mins = (0.0, 0.0), maxs = (8h, 12h))
+        s = handback_setup(gas, dom, h; jitter = 0.08)
+        pg, w = s.pg, s.w
+        setup = w.host.handback_setup
+        @test setup.open_tags == [1, big] && setup.tags == [3, 4]
+        @test HB._handback_open_ids(setup.open_tags) == [1, big]
+        prepare!() = (setup.version[] = -1; HB._prepare_handback_emission!(w.handback, w, pg, get_backend()))
+        prepare!()
+        @test @allocated(prepare!()) < 10^7          # (a dense mask had taken 10^9 bytes)
+        @test all(i -> !pg.core.is_boundary[i] || pg.core.tags[i] in (1, big) || w.handback.B[i] < 0, 1:pg.meta.N)
+        handback_init!(s, handback_open_ramp)
+        handback_step!(s, 0.0, 0.001)
+        @test all(K -> isfinite(handback_rate(s, K)), handback_stages(s).K_E_stages)
+    end
+
     @testset "MLS mass changes by the open ghost-slot flux ($(nameof(typeof(right))))" for right in (FixedDirichlet(), OutflowBC())
         s = handback_open_box(gas; sides = (FixedDirichlet(), right), field = HANDBACK_ILLUMINATED)
-        rates = handback_open_steps!(s)
-        rate, scale, nslots = handback_open_slot_rate(s)
-        @test nslots > 0 && abs(rate) > 0.02scale
-        @test abs(last(rates) - rate) <= 64eps(Float64) * scale
+        _, weight = handback_open_steps!(s)
+        @test weight > 0.01          # (in every stage the open flux is not negligible against its slot terms)
         @test 0x02 in s.w.role[1:s.pg.meta.N]
     end
 
-    @testset "Block states match the standard state with open faces" begin
+    @testset "Block states match the standard state componentwise with open faces" begin
         ref = handback_open_box(gas; field = HANDBACK_ILLUMINATED)
-        ref_rates = handback_open_steps!(ref)
+        ref_rhs, _ = handback_open_steps!(ref)
         s = handback_open_box(HandbackGas(Val(3), HANDBACK_NODES); field = HANDBACK_ILLUMINATED)
-        rates = handback_open_steps!(s)
-        @test maximum(abs, rates - ref_rates) <= 1e-13
-        @test maximum(abs(handback_rate(s, handback_state(s)) - handback_rate(ref, handback_state(ref)))) <= 1e-13
+        rhs, _ = handback_open_steps!(s)
+        ix = handback_interior(s)
+        @test length(rhs) == length(ref_rhs) == 3 && all(r -> length(r) == 2, rhs)
+        for (step, ref_step) in zip(rhs, ref_rhs), (K, Kref) in zip(step, ref_step)
+            @test maximum(p -> maximum(abs, K[p] - Kref[p]), ix) <= 1e-13
+        end
+        state = [SVector{9}(handback_data(s, handback_state(s), p)) for p in ix]
+        @test maximum(maximum.(abs, state .- [ref.pg.rhos[p] for p in ix])) <= 1e-15
     end
 
     # The exact free-molecular Couette state of the discrete gas between a wall at rest and a lid sliding at 0.04 is
@@ -151,18 +194,16 @@ end
 
     @testset "KernelAbstractions CPU with open faces" begin
         ref = handback_open_box(gas; field = HANDBACK_ILLUMINATED)
-        handback_open_steps!(ref; steps = 1)
+        ref_rhs, _ = handback_open_steps!(ref; steps = 1)
         backend = get_backend()
         set_backend!(KABackend(HB.KA.CPU()))
         try
             s = handback_open_box(gas; field = HANDBACK_ILLUMINATED, slot_major = true)
             @test s.w.host.handback_setup.open_tags == [1, 2]
-            handback_open_steps!(s; steps = 1)
-            for (rhs, expected) in zip(handback_stages(s).K_E_stages, handback_stages(ref).K_E_stages)
-                @test maximum(p -> maximum(abs, rhs[p] - expected[p]), handback_interior(s)) < 4e-13
+            rhs, _ = handback_open_steps!(s; steps = 1)     # (both stages against the open-slot flux)
+            for (K, expected) in zip(only(rhs), only(ref_rhs))
+                @test maximum(p -> maximum(abs, K[p] - expected[p]), handback_interior(s)) < 4e-13
             end
-            rate, scale, _ = handback_open_slot_rate(s)
-            @test abs(handback_rate(s, last(handback_stages(s).K_E_stages)) - rate) <= 64eps(Float64) * scale
             @test handback_couette!(handback_channel(gas; sides = HB_OPEN_SIDES, slot_major = true)) < 1e-14
         finally
             set_backend!(backend)
