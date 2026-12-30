@@ -43,20 +43,45 @@ function _handback_selection(pg, eq, flux, shared, first_block, blocks, cap)
     isfinite(cap) && cap >= 0 || _handback_error("requires a finite nonnegative cap")
     _check_handback_geometry(pg)
     boundary = _host_copy(pg.core.is_boundary, pg.meta.N)
-    tags = sort!(unique!(_host_copy(pg.core.tags, pg.meta.N)[boundary]))
+    active = sort!(unique!(_host_copy(pg.core.tags, pg.meta.N)[boundary]))
+    # Open faces keep their ghost slots as ordinary boundary fluxes: the ledger books interior pairs only.
+    open_tags = filter(tag -> _handback_open_bc(get(bc_map, tag, nothing)), active)
+    tags = filter(tag -> !(tag in open_tags), active)
     isempty(tags) && _handback_error("requires active wall ghosts")
     for tag in tags
         bc = get(bc_map, tag, nothing)
         bc isa MirrorBC && wall_closure_mode(bc) === :mirror_handback ||
-            _handback_error("every active physical tag must opt in through MirrorBC (tag $tag has a different boundary condition)")
+            _handback_error("every active physical tag must be a MirrorBC wall that opts in, or an open face " *
+                            "($_HANDBACK_OPEN_NAMES); tag $tag has $(_handback_bc_kind(bc)). " *
+                            "Pairwise closure, mirror-only and gas-temperature walls cannot be mixed with hand-back")
         op = bc.op
         wall_face_local(op) && _handback_error("tag $tag requires a fixed wall temperature (:gas is unsupported)")
         supported = mirror_handback_support(op, eq)
         supported === true || _handback_error("tag $tag: $supported")
     end
     wall_species(eq) == 1 || _handback_error("requires one mass channel, with no mixtures")
-    return (; tags, eq, conditions = collect(bc_map), version = Ref(-1), normals = Ref(WeakRef(nothing)))
+    return (; tags, open_tags, eq, conditions = collect(bc_map), version = Ref(-1), normals = Ref(WeakRef(nothing)))
 end
+
+# Conditions whose ghosts hold boundary data instead of a wall: their slots stay open-boundary fluxes under hand-back.
+_handback_open_bc(bc) = bc isa Union{FixedDirichlet, OutflowBC}
+const _HANDBACK_OPEN_NAMES = "FixedDirichlet or OutflowBC"
+_handback_bc_kind(::Nothing) = "no boundary condition"
+function _handback_bc_kind(bc)
+    bc isa MirrorBC || return "the unsupported condition $(nameof(typeof(bc)))"
+    mode = wall_closure_mode(bc)
+    mode === :pairwise && return "a pairwise-closure wall"
+    mode === :none && return "a mirror-only wall"
+    return "a wall in mode $(repr(mode))"
+end
+
+# Per boundary tag: whether its ghosts belong to an open face (a kernel argument; index 1 pads an empty set).
+function _handback_open_mask(open_tags)
+    mask = zeros(Bool, max(1, maximum(open_tags; init = 0)))
+    mask[open_tags] .= true
+    return mask
+end
+@inline _handback_open_ghost(mask, tag) = 1 <= tag <= length(mask) && (@inbounds mask[tag])
 
 function _check_handback_geometry(pg)
     pg.mover isa NoGridMover || _handback_error("grid movers are unsupported")
@@ -157,7 +182,8 @@ function _prepare_handback_emission!(h::_MirrorHandback, w, pg::ParticleGrid{D, 
         v === nothing || (velocities[tag] = v)
     end
     foreach_particle(_handback_emission_body!, backend, N,
-                     (w, pg, h.B, status, keq, table, Val(blocks), adapt(AT, velocities)))
+                     (w, pg, h.B, status, keq, table, Val(blocks), adapt(AT, velocities),
+                      adapt(AT, _handback_open_mask(setup.open_tags))))
     bad = maximum(view(parent(status), 1:N); init = 0)
     if bad != 0
         reason = ("missing wall tag or invalid normal", "non-tangential constant velocity. Use velocity_field for curved walls",
@@ -196,11 +222,13 @@ end
 @inline _handback_mass(w, eq, U) = only(_wmass(w, eq, U))
 @inline _handback_mass(w, eq::BlockOf, U) = _wmass(w, eq, U)
 
-@inline function _handback_emission_body!(j, w, pg, B, status, eq, table, ::Val{Blocks}, velocities) where {Blocks}
+@inline function _handback_emission_body!(j, w, pg, B, status, eq, table, ::Val{Blocks}, velocities, open) where {Blocks}
     @inbounds begin
         status[j] = 0
         pg.core.is_boundary[j] || return nothing
         tag = _closing_tag(w, pg, j)
+        # A ghost of an open face is boundary data, not a wall; any other ghost without a closing tag is an error.
+        tag == 0 && _handback_open_ghost(open, pg.core.tags[j]) && return nothing
         n = pg.core.normals[j]
         T = eltype(n)
         status[j] = 4j + 1
@@ -261,7 +289,8 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
             iszero(roles[p]) && iszero(roles[q]) || continue
             a, b = V * weights[k], volumes[q] * weights[reverse]
             norm(a + b) <= 64eps(T) * max(norm(a), norm(b)) ||
-                _handback_error("plain neighbours $p and $q need opposing volume-weighted coefficients. Enable conservative_plain_weights")
+                _handback_error("plain neighbours $p and $q need opposing volume-weighted coefficients. Enable conservative_plain_weights " *
+                                "(HyperCloud: :Scheme_conservative_plain_weights => true)")
         end
         # Sequential summation of n slots costs at most about n eps(T) times
         # the component's L1 scale. Allow a factor of four for fitting and

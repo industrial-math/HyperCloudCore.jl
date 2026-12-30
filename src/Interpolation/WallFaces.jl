@@ -340,9 +340,11 @@ group closes the signed normal mass flux before the local band correction. Tange
 with the particle state on both sides. Local return can perturb a matching state on jittered clouds. The option
 requires MUSCL without active moment correction and a single device. Use `()` for the pairwise closure.
 
-A closed static grid can select `:mirror_handback` through [`wall_closure_mode`](@ref) on
+A static grid can select `:mirror_handback` through [`wall_closure_mode`](@ref) on
 every active mirror wall. This policy keeps reconstructed mirror transport and returns the
-stage mass defect through the physical entering half of the emission. It requires a supported
+stage mass defect through the physical entering half of the emission. Other active tags may be
+open faces ([`FixedDirichlet`](@ref), [`OutflowBC`](@ref)), whose ghost slots stay ordinary boundary
+fluxes: mass is then conserved up to the flux through the open faces. It requires a supported
 single-gas diffuse model, MLS volumes, streamed MUSCL2 with Rusanov or AlignedRusanov,
 disabled MOOD and one device.
 It rejects a nonempty `shared_wall_tags`.

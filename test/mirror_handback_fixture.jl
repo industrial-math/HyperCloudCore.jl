@@ -134,7 +134,8 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
     h = inv(T(24))
     bcs = Dict{Int, AbstractBoundaryCondition}(3 => MirrorBC(bottom), 4 => MirrorBC(top))
     for (tag, op) in enumerate(sides)
-        bcs[tag] = MirrorBC(op)
+        op === nothing && continue   # (a side tag without a condition)
+        bcs[tag] = op isa AbstractBoundaryCondition ? op : MirrorBC(op)
     end
     dom = get_rectangular_domain(T, (zero(T), zero(T)), (cols*h, rows*h); is_periodic = (isempty(sides), false), bc_map = bcs)
     return handback_setup(gas, dom, h; limiter, blocks, chunk, jitter, seed, project, cap, shared, slot_major,

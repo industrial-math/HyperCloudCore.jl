@@ -316,7 +316,7 @@ end
         @test_throws "MLSVolumes" handback_channel(s.gas; volumes = ShepardVolumes())
         @test_throws "streamed MUSCL2" handback_channel(s.gas; streamed = false, project = false)
         top(mode; kwargs...) = HandbackWall(Space(0.04, 0.0), mode; kwargs...)
-        @test_throws "different boundary condition" handback_channel(s.gas; top = top(:pairwise))
+        @test_throws "has a pairwise-closure wall" handback_channel(s.gas; top = top(:pairwise))
         @test_throws "unknown wall closure mode" handback_channel(s.gas; top = top(:unknown))
         @test_throws "partial accommodation" handback_channel(s.gas; top = top(:mirror_handback; accommodation = 0.5))
         @test_throws "fixed wall temperature" handback_channel(s.gas; top = top(:mirror_handback; temperature = NaN))
@@ -572,3 +572,4 @@ end
 end
 
 include("mirror_handback_regressions.jl")
+include("mirror_handback_open.jl")
