@@ -240,13 +240,13 @@ fully accommodating diffuse wall. Periodic seams require no wall condition.
 
 Other active tags may be open faces with [`FixedDirichlet`](@ref) or [`OutflowBC`](@ref)
 (an inlet, an outlet, a reservoir face). Their ghosts hold boundary data, not a wall: their slots
-stay ordinary boundary fluxes, outside the ledger (which books interior partners and wall slots
-only), and the emission skips them. Any other condition on an active tag is rejected: a pairwise
+stay ordinary boundary fluxes, outside the ledger (which books the interior pairs and the slots of
+hand-back wall ghosts), and the emission skips them. Any other condition on an active tag is rejected: a pairwise
 or mirror-only wall, a gas-temperature wall, another condition, or a tag without one. Both OutflowBC
 and FixedDirichlet ghosts are fixed during a stage RHS, which is all the ledger relies on.
 
 The streamed MUSCL2 flux pass uses the reconstructed interior and mirror states in every
-ghost slot. Each raw outward numerical mass flux joins the interior-pair ledger, including
+ghost slot. Each raw outward numerical mass flux through a hand-back wall ghost slot joins the interior-pair ledger, including
 the flux through slots that have no capacity to receive a correction. For a ghost with
 outward normal $n_g$, write $c_n = c_{pg}\cdot n_g$ and $v_n = v\cdot n_g$. The stage
 uses $A = m(\max(v_n,0) U_p)$ and the cached $B = m(\min(v_n,0) E_g)$, where $U_p$ is
@@ -264,9 +264,17 @@ With reciprocal neighbours, positive mass quadrature, fixed MLS volumes and oppo
 coefficients of the unbooked plain pairs, the return cancels the volume-weighted transport mass rate
 to roundoff at each complete stage. Sources contribute their own mass rates. Enable
 `conservative_plain_weights = true` to project the plain weights when necessary. The check covers
-integrated mass in a closed domain; with open faces the integrated mass changes by exactly the flux
-through their ghost slots. Individual wall ghost
-slots can carry raw mass and the wall can exchange momentum and energy with the gas.
+integrated mass in a closed domain. With open faces, the total transport mass rate equals the signed
+mass flux through the open ghost slots to roundoff. This is a global balance: an individual wall has
+no separate zero-flux guarantee, and individual wall ghost slots can carry raw mass. The wall can
+exchange momentum and energy with the gas.
+
+The factor $\mu$ of a layer row must lie in $[-1, \text{cap}]$ (`cap` of [`wall_faces`](@ref), 4 by
+default). Hand-back never clips it: a stage whose factor leaves the interval fails with the row, the
+factor and the bound it violates. A steep jump next to the walls, for example a reservoir state
+against a different gas state at the corner where an open face meets a wall, can violate either
+bound (in a channel between reservoirs a density jump of 1 against 0.5 at the inlet face gave
+$\mu \approx -1.3$ next to the inlet corners). Start from a smooth state.
 
 Use a static cloud and surface, a single discrete-velocity gas, streamed MUSCL2, and disabled MOOD.
 Choose [`RusanovFlux`](@ref) or [`AlignedRusanovFlux`](@ref). At full reconstruction order both

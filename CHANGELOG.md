@@ -12,14 +12,22 @@ changelog.
 
 - `:mirror_handback` accepts open faces next to its walls: active tags with `FixedDirichlet` or `OutflowBC`
   are excluded from the hand-back tags and returned as `open_tags` in the hand-back setup, and the emission
-  kernel skips their ghosts (a per-tag mask; every other ghost without a closing tag still fails with
-  "missing wall tag"). Their ghost slots stay ordinary boundary fluxes, so the integrated MLS mass changes by
-  exactly the open-face flux (checked to round-off per stage on a jittered open box, standard and block
-  states, Polyester and KernelAbstractions CPU). The exact free-molecular Couette field keeps zero
+  kernel skips their ghosts (it searches the short array of the sorted active open tags, so no memory grows
+  with the largest tag id; every other ghost without a closing tag still fails with "missing wall tag").
+  Their ghost slots stay ordinary boundary fluxes, outside the ledger, so the total transport mass rate
+  equals the signed mass flux through the open ghost slots to round-off (a global balance; an individual
+  wall has no separate zero-flux guarantee). Checked on a jittered open box for both stages of every step
+  against the flux rebuilt from the re-gathered stage gradients, for the stage rates and their RK2-weighted
+  sum; block states match the standard state componentwise; Polyester and KernelAbstractions CPU. The exact free-molecular Couette field keeps zero
   half-domain mass and momentum residuals with Dirichlet faces present (hyperclouddev-T212 §1b). Pairwise,
   mirror-only and gas-temperature walls and tags without a condition stay refused next to hand-back walls:
   the message names the condition found and the accepted ones. The plain-pair error names HyperCloud's run
   key `:Scheme_conservative_plain_weights`.
+- The hand-back "emission factor would clip" error now gives the factor μ, the allowed interval
+  `[-1, cap]` and the bound it violates. A steep jump next to the walls can violate either bound: in a
+  channel between reservoirs a density jump of 1 against 0.5 at the inlet face gave μ ≈ −1.31 to −1.39
+  next to the inlet corners, below the lower bound, so raising `cap` does not help there; start from a
+  smooth state. Hand-back still never clips the factor.
 
 ## 0.12.5 (2026-12-23)
 
