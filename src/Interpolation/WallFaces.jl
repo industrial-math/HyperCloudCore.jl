@@ -1,4 +1,4 @@
-export wall_closure_mode, mirror_handback_support, mirror_handback_velocity
+export wall_closure_mode, mirror_handback_support, mirror_handback_velocity, handback_plain_defect
 export WallFaces, wall_faces, closes_wall_pairs, wall_face, wall_emission, wall_mass, wall_species
 
 # =========================================================================
@@ -325,7 +325,7 @@ end
 
 """
     wall_faces(flux, eq, pg; storage = Array, cap = 4, first_block = 1, blocks = num_blocks(eq) > 1,
-               shared_wall_tags = ()) -> NumericalFluxFunction
+               shared_wall_tags = (), handback_plain_tolerance = :strict) -> NumericalFluxFunction
 
 Wrap `flux` with the conservative wall policy selected by the boundary conditions of `pg` ([`WallFaces`](@ref)).
 Return `flux` unchanged when no tag selects a policy. `eq` is the equation of the run (the block equation in the block pipeline), `storage` the array type
@@ -349,14 +349,24 @@ single-gas diffuse model, MLS volumes, streamed MUSCL2 with Rusanov or AlignedRu
 disabled MOOD and one device.
 It rejects a nonempty `shared_wall_tags`.
 
+`handback_plain_tolerance` decides what hand-back does with plain pairs (interior pairs outside the wall rings,
+not booked by its ledger) whose volume-weighted divergence weights do not oppose, as on a jittered cloud without
+`conservative_plain_weights`. `:strict` (the default) refuses them with an error when the weights are prepared. A
+nonnegative real `tol` accepts them: mass is then conserved up to the unbooked plain-pair fluxes, and when the
+measured relative defect (see [`handback_plain_defect`](@ref)) exceeds `tol` and some pair fails the strict test,
+the closure warns once. `Inf` never warns, and a cloud that passes the strict test never warns. The option is
+stored in the closure's host setup and is ignored without hand-back.
+
 Throws an `ArgumentError` when the closure cannot work: a moving grid, faces of different types, or a flux that is not
 linear in the states on the emission of a wall (`F*(E, E) = F*(E, 0) + F*(0, E)` and `F*(2E, 0) = 2 F*(E, 0)`).
 """
 function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; storage::Type{AT} = Array, cap::Real = 4,
-                    first_block::Int = 1, blocks::Bool = num_blocks(eq) > 1, shared_wall_tags = ()) where {D, M, T, AT <: AbstractArray}
+                    first_block::Int = 1, blocks::Bool = num_blocks(eq) > 1, shared_wall_tags = (),
+                    handback_plain_tolerance = :strict) where {D, M, T, AT <: AbstractArray}
+    plain_tolerance = _handback_plain_tolerance(handback_plain_tolerance, T)
     geom = pg.geometry
     hasproperty(geom, :bc_map) || return flux
-    selected = _handback_selection(pg, eq, flux, shared_wall_tags, first_block, blocks, T(cap))
+    selected = _handback_selection(pg, eq, flux, shared_wall_tags, first_block, blocks, T(cap); plain_tolerance)
     shared = _shared_wall_mode(shared_wall_tags, pg)
     backend = _launch_backend(pg)
     for (tag, bc) in geom.bc_map

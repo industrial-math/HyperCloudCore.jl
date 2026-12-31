@@ -128,7 +128,7 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
                           lower_velocity = zero(T), limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
                           cols = 8, rows = 12, jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false,
                           volumes = MLSVolumes(2), mood = MOOD(), streamed = true, mover = NoGridMover(),
-                          flux = RusanovFlux(), low_storage = true, support = T(2.5), sides = (),
+                          flux = RusanovFlux(), low_storage = true, support = T(2.5), sides = (), plain_tolerance = :strict,
                           bottom = HandbackWall(Space(lower_velocity, zero(T)), mode),
                           top = HandbackWall(Space(field === nothing ? velocity : zero(T), zero(T)), mode; field)) where {W, T}
     h = inv(T(24))
@@ -139,20 +139,20 @@ function handback_channel(gas::HandbackGas{W, T}; mode = :mirror_handback, veloc
     end
     dom = get_rectangular_domain(T, (zero(T), zero(T)), (cols*h, rows*h); is_periodic = (isempty(sides), false), bc_map = bcs)
     return handback_setup(gas, dom, h; limiter, blocks, chunk, jitter, seed, project, cap, shared, slot_major,
-                          volumes, mood, streamed, mover, flux, low_storage, support)
+                          volumes, mood, streamed, mover, flux, low_storage, support, plain_tolerance)
 end
 
 function handback_setup(gas::HandbackGas{W,T,D}, dom, h; limiter = NoLimiter(), blocks = num_blocks(gas) > 1, chunk = 0,
                         jitter = zero(T), seed = 78, project = true, cap = T(4), shared = (), slot_major = false, volumes = MLSVolumes(2),
                         mood = MOOD(), streamed = true, mover = NoGridMover(), flux = RusanovFlux(),
-                        low_storage = true, support = T(2.5)) where {W,T,D}
+                        low_storage = true, support = T(2.5), plain_tolerance = :strict) where {W,T,D}
     pg = ParticleGrid(dom, ntuple(_ -> h, D), ExponentialWeightFunction(one(T), T(support)*h), W;
                       volume_estimator = volumes, mover, randomness = ntuple(_ -> jitter, D), rng = Random.MersenneTwister(seed))
     if slot_major
         nd = HandbackCore.with_slot_layout(pg.neighbor, pg.meta.N, HandbackCore.SlotMajorSlots)
         pg = ParticleGrid(pg.meta, pg.geometry, pg.domain, pg.core, pg.shared, nd, pg.reorder, pg.bins, pg.mover, pg.rhos)
     end
-    w = wall_faces(flux, gas, pg; blocks, shared_wall_tags = shared, cap)
+    w = wall_faces(flux, gas, pg; blocks, shared_wall_tags = shared, cap, handback_plain_tolerance = plain_tolerance)
     scheme = MUSCL(T, D, W, 2, limiter, w; streamed, conservative_plain_weights = project)
     rk = RK2_SSP_Tableau(T)
     if blocks

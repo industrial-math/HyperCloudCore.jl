@@ -28,7 +28,8 @@ end
 
 _handback_error(message) = throw(ArgumentError("mirror_handback: " * message))
 
-function _handback_selection(pg, eq, flux, shared, first_block, blocks, cap)
+function _handback_selection(pg::ParticleGrid{D, M, T}, eq, flux, shared, first_block, blocks, cap;
+                             plain_tolerance = :strict) where {D, M, T}
     bc_map = pg.geometry.bc_map
     for (tag, bc) in bc_map
         mode = wall_closure_mode(bc)
@@ -61,8 +62,46 @@ function _handback_selection(pg, eq, flux, shared, first_block, blocks, cap)
         supported === true || _handback_error("tag $tag: $supported")
     end
     wall_species(eq) == 1 || _handback_error("requires one mass channel, with no mixtures")
-    return (; tags, open_tags, eq, conditions = collect(bc_map), version = Ref(-1), normals = Ref(WeakRef(nothing)))
+    return (; tags, open_tags, eq, conditions = collect(bc_map), version = Ref(-1), normals = Ref(WeakRef(nothing)),
+            plain_tolerance, plain_defect = Ref{Union{Nothing, _HandbackPlainDefect{T}}}(nothing), plain_warned = Ref(false))
 end
+
+# The plain-pair defect measured when the weights are prepared (see `handback_plain_defect`)
+const _HandbackPlainDefect{T} = NamedTuple{(:rel, :max, :pairs, :defective, :tolerance), Tuple{T, T, Int, Int, Union{Symbol, T}}}
+
+# `:strict` (every plain pair opposes to round-off, else an error) or a relative bound on the measured defect
+function _handback_plain_tolerance(tol, ::Type{T}) where {T}
+    tol === :strict && return :strict
+    tol isa Real && !(tol isa Bool) && !isnan(tol) && tol >= 0 && return T(tol)
+    throw(ArgumentError("wall_faces: handback_plain_tolerance must be :strict or a nonnegative real bound " *
+                        "on the relative plain-pair defect, got $(repr(tol))"))
+end
+
+"""
+    handback_plain_defect(w) -> NamedTuple or nothing
+
+The plain-pair defect of a `:mirror_handback` closure, measured on the host when the divergence weights are
+prepared for the cloud (`prepare_geometry!` of the scheme, or the first step). `w` is the flux returned by
+[`wall_faces`](@ref) or a [`MUSCL`](@ref) scheme built with it. Returns `nothing` for a flux without hand-back
+and before the weights are prepared, otherwise `(; rel, max, pairs, defective, tolerance)`:
+
+- `rel`: the relative defect `Σ |a + b| / Σ ½(|a| + |b|)` over the unordered plain pairs, with
+  `a = V_p c_pq`, `b = V_q c_qp` the volume-weighted divergence weights of the pair (Euclidean norms). A pair is
+  plain when neither particle is in the three wall rings, so its flux is not booked by the hand-back ledger.
+  This is the normalisation of [`HyperCloudCore.conservation_defect`](@ref) (`equal.rel`, `total.rel`), restricted to the
+  plain pairs; it is a round-off number for projected weights and on lattice clouds;
+- `max`: the largest per-pair `|a + b| / max(|a|, |b|)`;
+- `pairs`: the number of unordered plain pairs, `defective`: how many of them fail the strict test
+  `|a + b| <= 64 eps(T) max(|a|, |b|)`;
+- `tolerance`: the `handback_plain_tolerance` of [`wall_faces`](@ref) (`:strict` or the bound).
+
+The unbooked part of the plain-pair fluxes changes the integrated mass at the rate
+`-Σ_pairs (2a + 2b) ⋅ F*_pq` (summed over the conserved mass channel), so the drift grows with `rel` and with the
+flux variation across the cloud; it is not bounded by `rel` alone. See the "Wall Faces" page for measured drifts.
+"""
+handback_plain_defect(::Any) = nothing
+handback_plain_defect(m::MUSCL) = handback_plain_defect(m.flux)
+handback_plain_defect(w::WallFaces) = w.handback === nothing || w.host === nothing ? nothing : w.host.handback_setup.plain_defect[]
 
 # Conditions whose ghosts hold boundary data instead of a wall: their slots stay open-boundary fluxes under hand-back.
 _handback_open_bc(bc) = bc isa Union{FixedDirichlet, OutflowBC}
@@ -268,6 +307,10 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
     weights = _host_copy(dw, slots)
     distances = _host_copy(pg.neighbor.distances, slots)
     seen = zeros(Int, N)
+    setup = w.host.handback_setup
+    strict = setup.plain_tolerance === :strict
+    defect = scale = largest = zero(T)
+    pairs = defective = 0
     for p in 1:N
         boundary[p] && continue
         V = volumes[p]
@@ -291,9 +334,17 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
                 _handback_error("asymmetric interior support between rows $p and $q")
             iszero(roles[p]) && iszero(roles[q]) || continue
             a, b = V * weights[k], volumes[q] * weights[reverse]
-            norm(a + b) <= 64eps(T) * max(norm(a), norm(b)) ||
+            d, la, lb = norm(a + b), norm(a), norm(b)
+            opposing = d <= 64eps(T) * max(la, lb)
+            opposing || !strict ||
                 _handback_error("plain neighbours $p and $q need opposing volume-weighted coefficients. Enable conservative_plain_weights " *
                                 "(HyperCloud: :Scheme_conservative_plain_weights => true)")
+            p < q || continue                       # every unordered pair once
+            pairs += 1
+            defective += !opposing
+            defect += d
+            scale += (la + lb) / 2
+            largest = max(largest, iszero(d) ? zero(T) : d / max(la, lb))
         end
         # Sequential summation of n slots costs at most about n eps(T) times
         # the component's L1 scale. Allow a factor of four for fitting and
@@ -309,6 +360,16 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
             _handback_error("divergence weights at row $p ($n slots) do not sum to zero " *
                             "(residual/limit by axis = $(Tuple(ratios))). Try wider support or more rows of particles in thin regions.")
         end
+    end
+    rel = iszero(defect) ? zero(T) : defect / scale
+    tolerance = setup.plain_tolerance
+    setup.plain_defect[] = (; rel, max = largest, pairs, defective, tolerance)
+    if !strict && defective > 0 && !(rel <= tolerance) && !setup.plain_warned[]
+        setup.plain_warned[] = true
+        @warn "mirror_handback: the relative plain-pair defect $rel exceeds the bound handback_plain_tolerance = " *
+              "$tolerance ($defective of $pairs plain pairs do not oppose): mass is not conserved to round-off. " *
+              "Enable conservative_plain_weights (HyperCloud: :Scheme_conservative_plain_weights => true) for " *
+              "round-off conservation"
     end
     ensure_capacity!(h.gamma, w.host.rev_slots)
     return nothing
