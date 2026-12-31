@@ -69,6 +69,15 @@ end
 # The plain-pair defect measured when the weights are prepared (see `handback_plain_defect`)
 const _HandbackPlainDefect{T} = NamedTuple{(:rel, :max, :pairs, :defective, :tolerance), Tuple{T, T, Int, Int, Union{Symbol, T}}}
 
+# The two sums of the relative plain-pair defect, accumulated in at least Float64: a sequential sum of 1e7 pair
+# terms in Float32 is off by percents. The per-pair terms stay in T; the ratio is rounded to T once.
+_plain_defect_sums(::Type{T}) where {T} = (z = zero(promote_type(T, Float64)); (; defect = z, scale = z))
+@inline function _add_plain_defect(sums, d, la, lb)
+    A = typeof(sums.defect)
+    return (; defect = sums.defect + A(d), scale = sums.scale + (A(la) + A(lb)) / 2)
+end
+_plain_defect_rel(sums, ::Type{T}) where {T} = iszero(sums.defect) ? zero(T) : T(sums.defect / sums.scale)
+
 # `:strict` (every plain pair opposes to round-off, else an error) or a relative bound on the measured defect
 function _handback_plain_tolerance(tol, ::Type{T}) where {T}
     tol === :strict && return :strict
@@ -95,9 +104,17 @@ and before the weights are prepared, otherwise `(; rel, max, pairs, defective, t
   `|a + b| <= 64 eps(T) max(|a|, |b|)`;
 - `tolerance`: the `handback_plain_tolerance` of [`wall_faces`](@ref) (`:strict` or the bound).
 
-The unbooked part of the plain-pair fluxes changes the integrated mass at the rate
-`-Σ_pairs (2a + 2b) ⋅ F*_pq` (summed over the conserved mass channel), so the drift grows with `rel` and with the
-flux variation across the cloud; it is not bounded by `rel` alone. See the "Wall Faces" page for measured drifts.
+Both sums of `rel` are accumulated in at least `Float64` and the ratio is rounded to `T` once. The value is the
+last successful measurement of the closure: a later preparation that throws leaves it unchanged.
+
+The unbooked plain-pair fluxes change the integrated mass at the rate
+`-2 Σ_pairs [a ⋅ m(F*_pq) + b ⋅ m(F*_qp)]`, with `m(F*_pq)` the mass part of the flux evaluated in the slot of `p`
+towards `q` (and `F*_qp` in the slot of `q`). When both slots evaluate the same interface flux (`F*_qp = F*_pq`,
+as with Rusanov from full-order reconstructions) it reduces to `-2 Σ_pairs (a + b) ⋅ m(F*_pq)`; AlignedRusanov
+orders the states by the directed weight on rows of reduced order, so the two slots can differ there. The drift
+therefore depends on the flow (no mass flux, no drift) and on cancellation over the cloud as well as on the
+geometry: `rel` measures the geometric defect, it does not bound the drift and the drift need not grow
+monotonically with it. See the "Wall Faces" page for measured drifts.
 """
 handback_plain_defect(::Any) = nothing
 handback_plain_defect(m::MUSCL) = handback_plain_defect(m.flux)
@@ -309,7 +326,8 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
     seen = zeros(Int, N)
     setup = w.host.handback_setup
     strict = setup.plain_tolerance === :strict
-    defect = scale = largest = zero(T)
+    sums = _plain_defect_sums(T)
+    largest = zero(T)
     pairs = defective = 0
     for p in 1:N
         boundary[p] && continue
@@ -342,8 +360,7 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
             p < q || continue                       # every unordered pair once
             pairs += 1
             defective += !opposing
-            defect += d
-            scale += (la + lb) / 2
+            sums = _add_plain_defect(sums, d, la, lb)
             largest = max(largest, iszero(d) ? zero(T) : d / max(la, lb))
         end
         # Sequential summation of n slots costs at most about n eps(T) times
@@ -361,9 +378,10 @@ function _prepare_handback_weights!(h::_MirrorHandback, w, pg::ParticleGrid{D, M
                             "(residual/limit by axis = $(Tuple(ratios))). Try wider support or more rows of particles in thin regions.")
         end
     end
-    rel = iszero(defect) ? zero(T) : defect / scale
+    rel = _plain_defect_rel(sums, T)
     tolerance = setup.plain_tolerance
     setup.plain_defect[] = (; rel, max = largest, pairs, defective, tolerance)
+    # The stored (rounded) `rel` against the stored bound, both in T: warns exactly when the accessor shows rel > tolerance
     if !strict && defective > 0 && !(rel <= tolerance) && !setup.plain_warned[]
         setup.plain_warned[] = true
         @warn "mirror_handback: the relative plain-pair defect $rel exceeds the bound handback_plain_tolerance = " *

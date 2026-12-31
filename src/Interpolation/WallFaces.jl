@@ -354,8 +354,10 @@ not booked by its ledger) whose volume-weighted divergence weights do not oppose
 `conservative_plain_weights`. `:strict` (the default) refuses them with an error when the weights are prepared. A
 nonnegative real `tol` accepts them: mass is then conserved up to the unbooked plain-pair fluxes, and when the
 measured relative defect (see [`handback_plain_defect`](@ref)) exceeds `tol` and some pair fails the strict test,
-the closure warns once. `Inf` never warns, and a cloud that passes the strict test never warns. The option is
-stored in the closure's host setup and is ignored without hand-back.
+the closure warns once (equality, `rel == tol`, does not warn; both are compared as stored, in the grid's
+precision). `Inf` never warns, and a cloud that passes the strict test never warns. The option is stored in the
+closure's host setup. Its value is always validated (also when no tag selects hand-back), but it has no effect on
+other wall policies and does not change the projection flag of the scheme.
 
 Throws an `ArgumentError` when the closure cannot work: a moving grid, faces of different types, or a flux that is not
 linear in the states on the emission of a wall (`F*(E, E) = F*(E, 0) + F*(0, E)` and `F*(2E, 0) = 2 F*(E, 0)`).
