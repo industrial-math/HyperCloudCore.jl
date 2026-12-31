@@ -7,6 +7,12 @@ break.
 
 ## Unreleased
 
+- `:mirror_handback` walls can now be combined with open faces (`FixedDirichlet`, `OutflowBC`), e.g. a
+  channel between reservoirs. Mass is conserved up to the flux through the open faces. Other mixed wall
+  conditions are still rejected, with a message that names them.
+- The hand-back "emission factor" error names the factor and the violated bound of `[-1, cap]`; steep
+  jumps at open-face corners can fall below −1, so start such runs from a smooth state.
+
 ## 0.12.5 (2026-12-23)
 
 - Opt-in `:mirror_handback` preserves mirror transport while conserving the integrated MLS mass

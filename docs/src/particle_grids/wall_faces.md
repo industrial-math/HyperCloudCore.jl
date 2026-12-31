@@ -238,8 +238,15 @@ Select `:mirror_handback` through [`wall_closure_mode`](@ref) on each active phy
 [`mirror_handback_support`](@ref) and the existing emission hooks for a fixed-temperature,
 fully accommodating diffuse wall. Periodic seams require no wall condition.
 
-The streamed MUSCL2 flux pass uses the reconstructed interior and mirror states in every
-ghost slot. Each raw outward numerical mass flux joins the interior-pair ledger, including
+Other active tags may be open faces with [`FixedDirichlet`](@ref) or [`OutflowBC`](@ref)
+(an inlet, an outlet, a reservoir face). Their ghosts hold boundary data, not a wall: their slots
+stay ordinary boundary fluxes, outside the ledger (which books the interior pairs and the slots of
+hand-back wall ghosts), and the emission skips them. Any other condition on an active tag is rejected: a pairwise
+or mirror-only wall, a gas-temperature wall, another condition, or a tag without one. Both OutflowBC
+and FixedDirichlet ghosts are fixed during a stage RHS, which is all the ledger relies on.
+
+The streamed MUSCL2 flux pass reconstructs each ghost slot from the interior state and that slot's own
+ghost state: the mirror state for a closing wall ghost, the boundary data for an open ghost. Each raw outward numerical mass flux through a hand-back wall ghost slot joins the interior-pair ledger, including
 the flux through slots that have no capacity to receive a correction. For a ghost with
 outward normal $n_g$, write $c_n = c_{pg}\cdot n_g$ and $v_n = v\cdot n_g$. The stage
 uses $A = m(\max(v_n,0) U_p)$ and the cached $B = m(\min(v_n,0) E_g)$, where $U_p$ is
@@ -254,11 +261,21 @@ changes the diffuse population. A constant slide must be tangent to every active
 tag. For a curved patch use [`wall_velocity_field`](@ref), sampled and projected at each foot.
 
 With reciprocal neighbours, positive mass quadrature, fixed MLS volumes and opposing volume-weighted
-coefficients of the unbooked plain pairs, the return cancels the volume-weighted transport mass rate
-to roundoff at each complete stage. Sources contribute their own mass rates. Enable
+coefficients of the unbooked plain pairs, the return cancels the booked contribution of the closing wall
+slots (the interior pairs and the hand-back wall ghost slots), so the volume-weighted transport mass rate
+vanishes to roundoff at each complete stage when no open ghost slot carries flux. Sources contribute their own mass rates. Enable
 `conservative_plain_weights = true` to project the plain weights when necessary. The check covers
-integrated mass in a closed domain. Individual ghost
-slots can carry raw mass and the wall can exchange momentum and energy with the gas.
+integrated mass in a closed domain. With open faces, the total transport mass rate equals the signed
+mass flux through the open ghost slots to roundoff. This is a global balance: an individual wall has
+no separate zero-flux guarantee, and individual wall ghost slots can carry raw mass. The wall can
+exchange momentum and energy with the gas.
+
+The factor $\mu$ of a layer row must lie in $[-1, \text{cap}]$ (`cap` of [`wall_faces`](@ref), 4 by
+default). Hand-back never clips it: a stage whose factor leaves the interval fails with the row, the
+factor and the bound it violates. A steep jump next to the walls, for example a reservoir state
+against a different gas state at the corner where an open face meets a wall, can violate either
+bound (in a channel between reservoirs a density jump of 1 against 0.5 at the inlet face gave
+$\mu \approx -1.3$ next to the inlet corners). Start from a smooth state.
 
 Use a static cloud and surface, a single discrete-velocity gas, streamed MUSCL2, and disabled MOOD.
 Choose [`RusanovFlux`](@ref) or [`AlignedRusanovFlux`](@ref). At full reconstruction order both
@@ -266,7 +283,7 @@ sort the interface states by displacement, using the first nonzero component to 
 If either endpoint drops reconstruction order, AlignedRusanov sorts by the directed divergence weight. The
 ledger uses the actual ghost flux and the plain partner’s own flux at the edge of the outer ring. Both standard and block states can run on a host or on one KernelAbstractions
 device. Block launch chunking is supported when the state and RHS remain available for the full
-stage. Mixed boundary policies, mixtures, partial accommodation, gas-temperature walls, moving or
+stage. Mixed wall policies, mixtures, partial accommodation, gas-temperature walls, moving or
 free surfaces, grid movers, adaptivity, split devices, nonempty `shared_wall_tags` and partial
 RHS computations are rejected.
 
