@@ -7,6 +7,8 @@ break.
 
 ## Unreleased
 
+## 0.12.6 (2027-01-01)
+
 - New opt-in `handback_plain_tolerance` of `wall_faces`: `:mirror_handback` can run without
   `conservative_plain_weights` on clouds whose plain pairs do not oppose (jittered clouds), with a measured
   defect (`handback_plain_defect`) and a warning above the bound instead of an error. Mass then drifts

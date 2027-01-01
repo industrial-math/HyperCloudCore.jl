@@ -10,6 +10,8 @@ changelog.
 
 ## [Unreleased]
 
+## 0.12.6 (2027-01-01)
+
 - `wall_faces` takes `handback_plain_tolerance` (default `:strict`, today's behaviour: hand-back refuses plain
   pairs whose volume-weighted divergence coefficients do not oppose, with the same error). A nonnegative real
   bound runs hand-back without the plain-weight projection: setup measures the relative plain-pair defect
