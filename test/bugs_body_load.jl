@@ -49,6 +49,35 @@ end
     @test body_state(body, 0.1).center[1] == 0.5
 end
 
+@testset "A light free slab in a drifting transport gas stops with an error, not an InexactError" begin
+    # k dt / M > 2: the explicit update of a body of 0.002 in a gas of 0.2 per slab grows by a factor ~ -2.5 per step
+    # (before the guard it ended as `InexactError: Int64(6.3e37)` in an index conversion); a body of 0.05 is stable
+    sym = [(-2.0,), (-1.5,), (-1.0,), (-0.5,), (0.5,), (1.0,), (1.5,), (2.0,)]
+    eq  = DiscreteTransport(Val(8), sym)
+    h   = 1 / 40
+    function run_slab(mass)
+        slab = free_body(Tagged(Cuboid((0.4,), (0.6,)), 3); mass, center = (0.5,))
+        geom = GeometricDomain(Cuboid((0.0,), (1.0,); open = true) - slab; mins = (0.0,), maxs = (1.0,), is_periodic = true,
+                               bc_map = Dict{Int, AbstractBoundaryCondition}(3 => MirrorBC(_EmitOp())))
+        pg = ParticleGrid(geom, (h,), ExponentialWeightFunction(1.0, 2.5h), 8)
+        for i in 1:pg.meta.N
+            pg.rhos[i] = State{8, Float64}(ntuple(k -> 1.0 + 0.25 * sym[k][1], 8))
+        end
+        ts = GeneralRKTimeStepper(eq, MUSCL(Float64, 1, 8, 2, MinmodLimiter(:hard), RusanovFlux()), MOOD(NoMOOD()), RK2_SSP_Tableau(Float64))
+        advance!((t, d) -> ts(eq, pg, t, d), 0.1, 0.3 * h / 2.0)
+        return only(free_bodies(pg))
+    end
+    err = try
+        run_slab(0.002); nothing
+    catch e
+        e
+    end
+    @test err isa ErrorException
+    @test occursin("piece 1, tag 3", err.msg) && occursin("mass 0.002", err.msg) && occursin("runaway", err.msg)
+    @test occursin("k Δt / M > 2", err.msg) && occursin("Moving Boundaries", err.msg)
+    @test isfinite(body_state(run_slab(0.05), 0.1).velocity[1])
+end
+
 # A fluid whose wall traction is its one moment times the wall normal: a uniform pressure
 struct _PressureProbe{T} <: HyperbolicPDE{2, 1, T} end
 HyperCloudCore.wall_traction(::_PressureProbe, m, wall) = m[1] * wall.normal

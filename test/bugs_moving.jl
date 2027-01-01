@@ -17,6 +17,46 @@
     end
 end
 
+@testset "A free body with a non-finite or runaway update stops with a clear error" begin
+    for T in (Float32, Float64)
+        body = free_body(Cuboid((zero(T),), (one(T),)); mass = 0.25, center = (0,)).motion
+        nosuch = SVector{0, T}()
+        # a finite load is recorded as before
+        advance_body!(body, zero(T), T(0.1), Space{1, T}(1), nosuch; label = "piece 1, tag 3", max_move = 10)
+        advance_body!(body, T(0.1), T(0.1), Space{1, T}(1), nosuch; label = "piece 1, tag 3", max_move = 10)
+        @test length(body_history(body).time) == 2
+        # a non-finite load: an error naming the body, its mass and the docs, and the record untouched
+        for bad in (T(NaN), T(Inf))
+            err = try
+                advance_body!(body, T(0.1), T(0.1), Space{1, T}(bad), nosuch; label = "piece 1, tag 3"); nothing
+            catch e
+                e
+            end
+            @test err isa ErrorException
+            msg = err.msg
+            @test occursin("piece 1, tag 3", msg) && occursin("mass 0.25", msg) && occursin("non-finite", msg)
+            @test occursin("t = 0.1", msg) && occursin("Moving Boundaries", msg) && occursin("Limits", msg)
+            @test length(body_history(body).time) == 2
+        end
+        # a runaway velocity: more than `max_move` in one step
+        err = try
+            advance_body!(body, T(0.1), T(0.1), Space{1, T}(1e6), nosuch; label = "piece 1", max_move = 10); nothing
+        catch e
+            e
+        end
+        @test err isa ErrorException && occursin("runaway", err.msg) && occursin("mass 0.25", err.msg)
+        @test length(body_history(body).time) == 2
+        # the error comes before the clearance limit sees the velocity
+        called = Ref(false)
+        @test_throws ErrorException advance_body!(body, T(0.1), T(0.1), Space{1, T}(NaN), nosuch;
+                                                  limit = (X, R, V, W) -> (called[] = true; V))
+        @test !called[]
+        # without `max_move` there is no bound (direct calls keep their behaviour)
+        advance_body!(body, T(0.1), T(0.1), Space{1, T}(1e6), nosuch)
+        @test length(body_history(body).time) == 2
+    end
+end
+
 @testset "An escaping particle cannot block an inflow seed" begin
     h = 0.1
     bc = Dict{Int, AbstractBoundaryCondition}(1 => OutflowBC(), 2 => OutflowBC())

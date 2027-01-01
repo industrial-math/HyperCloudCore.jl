@@ -7,6 +7,10 @@ break.
 
 ## Unreleased
 
+- A free body whose update blows up (a light body, `k Δt / M > 2` in the explicit load update) now stops with a clear
+  error naming the body, its mass and the step, instead of an `InexactError` later in the sweep. Finite runs are
+  unchanged.
+
 ## 0.12.6 (2027-01-01)
 
 - New opt-in `handback_plain_tolerance` of `wall_faces`: `:mirror_handback` can run without

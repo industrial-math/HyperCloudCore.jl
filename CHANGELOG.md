@@ -10,6 +10,13 @@ changelog.
 
 ## [Unreleased]
 
+- Free bodies: a body update with a velocity that is not finite, or that moves the body by more than ten times the
+  largest extent of the domain in one step (a blow-up of the explicit load update of a light body, `k Δt / M > 2`),
+  stops with an `ErrorException` that names the body (piece index, tag), its mass, the step and the documentation,
+  before the velocity reaches the clearance limit, the record or any index conversion (it used to end as an
+  `InexactError` in the sweep, e.g. a 1-D slab of 0.01 of the gas's density at CFL 0.3). `advance_body!` takes the
+  keywords `label` and `max_move` (default: no bound) for this; finite runs are unchanged bit for bit.
+
 ## 0.12.6 (2027-01-01)
 
 - `wall_faces` takes `handback_plain_tolerance` (default `:strict`, today's behaviour: hand-back refuses plain

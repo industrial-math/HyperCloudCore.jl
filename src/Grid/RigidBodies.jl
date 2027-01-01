@@ -339,6 +339,25 @@ _limited(V::Tuple{SVector, SVector}) = V
     return (R * b.inertia * R') \ L
 end
 
+# The guard of the body's update: a velocity that is not finite, or that moves the body (or turns it) by more than
+# `max_move` in one step, stops the run with an error that names the body (the time stepper passes `label`), its mass,
+# the step and the documentation. It is the explicit load update of a light body that is unstable for k Δt / M > 2.
+_absmax(v::SVector{N, T}) where {N, T} = foldl((m, x) -> max(m, abs(x)), v; init = zero(T))
+
+function _check_body_step(b::RigidBody{D, T}, label, t, dt, F, Vn, Wn, max_move) where {D, T}
+    finite = all(isfinite, Vn) && all(isfinite, Wn)
+    runaway = finite && (dt * _absmax(Vn) > max_move || dt * _absmax(Wn) > 1e3)
+    (finite && !runaway) && return nothing
+    name = isempty(label) ? "free body" : "free body ($label)"
+    what = finite ? "runaway state (it moves by $(dt * _absmax(Vn)) in one step, more than the allowed $max_move)" :
+                    "non-finite state"
+    error("advance_body!: $name of mass $(b.mass) has a $what in the step from t = $t with dt = $dt: velocity $Vn, ",
+          "angular velocity $Wn, load $F. A light body advanced with the load of the step's start is unstable for ",
+          "k Δt / M > 2 (k: the drag coefficient of the fluid), which the fluid's CFL step does not check: use a smaller ",
+          "time step or a heavier body (a tenth of the gas's density is stable in the tests); see the section ",
+          "\"Limits\" of the documentation page \"Moving Boundaries\" (free bodies, explicit load and light body).")
+end
+
 """
     advance_body!(body::RigidBody, t, dt, force, torque; contact_force = 0, contact_torque = 0, limit = nothing)
 
@@ -351,12 +370,14 @@ spacing, so small steps at late times stay apart. `limit(X, R, V, W)` may change
 clearance to the walls): it returns the velocity the body moves with in this step, or that and the velocity the body
 keeps for the next one, `(V_step, V_kept)`. The two differ where the step's velocity holds a correction of the
 position, which is no momentum: kept, it launched a body whose corner had turned into the clearance. The acceleration
-the boundary conditions see is that of the kept velocity. The time stepper calls this function; call it yourself to
-move a body without a fluid.
+the boundary conditions see is that of the kept velocity. A velocity that is not finite, or that moves the body by more
+than `max_move` in the step (default: no bound; the time stepper passes ten times the largest extent of the domain),
+raises an error that names the body (`label`), its mass and the step, before the record or `limit` see it. The time
+stepper calls this function; call it yourself to move a body without a fluid.
 """
 function advance_body!(b::RigidBody{D, T, L, A}, t::Real, dt::Real, force::Space{D, T}, torque::SVector{A, T};
                        contact_force::Space{D, T} = zero(Space{D, T}), contact_torque::SVector{A, T} = zero(SVector{A, T}),
-                       limit = nothing) where {D, T, L, A}
+                       limit = nothing, label::AbstractString = "", max_move::Real = Inf) where {D, T, L, A}
     t, dt = T(t), T(dt)
     tol = _time_tol(t, dt)
     if length(b.times) >= 2
@@ -383,15 +404,18 @@ function advance_body!(b::RigidBody{D, T, L, A}, t::Real, dt::Real, force::Space
         Xc, R, ang = b.X[n] + τ * b.V[n], _rotation(τ * b.W[n], Val(D)) * R0, b.angle[n] + τ * b.W[n]
         V, W = b.Vc[n], b.W[n]
     end
-    for v in (b.times, b.X, b.R, b.angle, b.V, b.Vc, b.W, b.F, b.torque, b.Fc, b.acc, b.wdot)
-        resize!(v, n)
-    end
     Ftot = force + contact_force
     τtot = torque + contact_torque
     a  = Space{D, T}(ntuple(d -> b.translate[d] ? Ftot[d] / b.mass + b.gravity[d] : zero(T), Val(D)))
     Vn = V + dt * a
     Wn = b.rotate ? _angular_rate(b, R0, R, W, τtot, dt) : W
+    # (before `limit`, before the record is cut back to `t` and extended: a non-finite or runaway velocity would reach the geometry and index conversions)
+    _check_body_step(b, label, t, dt, Ftot, Vn, Wn, max_move)
     Vn, Vk = _limited(limit === nothing ? Vn : limit(Xc, R, Vn, Wn))
+    _check_body_step(b, label, t, dt, Ftot, Vn, Wn, max_move)
+    for v in (b.times, b.X, b.R, b.angle, b.V, b.Vc, b.W, b.F, b.torque, b.Fc, b.acc, b.wdot)
+        resize!(v, n)
+    end
     push!(b.times, t); push!(b.X, Xc); push!(b.R, R); push!(b.angle, ang); push!(b.V, Vn); push!(b.Vc, Vk); push!(b.W, Wn)
     push!(b.F, force); push!(b.torque, torque); push!(b.Fc, contact_force)
     push!(b.acc, dt > zero(T) ? (Vk - V) / dt : zero(Vn)); push!(b.wdot, dt > zero(T) ? (Wn - W) / dt : zero(Wn))
@@ -1033,11 +1057,15 @@ function advance_bodies!(eq, pg::ParticleGrid{D, M, T}, t, dt, launch!) where {D
     return _advance_bodies!(pg, t, dt, loaded ? load : nothing)
 end
 
+_body_label(pc, ip) = pc.shape isa Tagged ? "piece $ip, tag $(pc.shape.tag)" : "piece $ip"
+
 function _advance_bodies!(pg::ParticleGrid{D, M, T}, t, dt, load) where {D, M, T}
     geom = pg.geometry
     has_free_bodies(geom) || return nothing
     prescribed = any(pc -> !(pc.motion isa RigidBody), geom.pieces)
-    for pc in geom.pieces
+    extent = maximum(geom.maxs .- geom.mins)
+    max_move = isfinite(extent) ? 10 * extent : T(Inf)        # (ten times the domain per step is a blow-up, not motion)
+    for (ip, pc) in enumerate(geom.pieces)
         b = pc.motion
         b isa RigidBody || continue
         surf = _surface!(b, pc.shape, minimum(pg.meta.dx) / 2, geom)
@@ -1050,7 +1078,8 @@ function _advance_bodies!(pg::ParticleGrid{D, M, T}, t, dt, load) where {D, M, T
         clearance_rest = use_end_pose ? _surroundings(geom, pc, _ClearanceTimes(T(t), T(t + dt))) : rest
         Fc, τc = _contact_load(b.contact, b, surf, rest, Xc, m.R, T(minimum(pg.meta.dx)))
         advance_body!(b, t, dt, F, τ; contact_force = Fc, contact_torque = τc,
-                      limit = (X, R, V, W) -> _keep_clearance(b, surf, clearance_rest, X, R, V, W, T(dt)))
+                      limit = (X, R, V, W) -> _keep_clearance(b, surf, clearance_rest, X, R, V, W, T(dt)),
+                      label = _body_label(pc, ip), max_move = max_move)
     end
     return nothing
 end
