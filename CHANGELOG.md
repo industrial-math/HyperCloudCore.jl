@@ -10,6 +10,13 @@ changelog.
 
 ## [Unreleased]
 
+- **Stricter input:** `ParticleGrid` refuses a periodic axis whose period is shorter than twice the stencil radius
+  `R` of the weight function (`L < 2R`) with an `ArgumentError` naming the axis, the period and `2R`; it only warned
+  once before. The neighbour lists hold one periodic image of every particle, the nearest, so with `L < 2R` a
+  particle within `R` of both images of another one saw only the nearer and its stencil along the axis was
+  one-sided: a wrong result behind a warning. `L = 2R` is accepted, wall-bounded axes are not affected. Widen the
+  domain or reduce the support radius.
+
 ## 0.12.6 (2027-01-01)
 
 - `wall_faces` takes `handback_plain_tolerance` (default `:strict`, today's behaviour: hand-back refuses plain

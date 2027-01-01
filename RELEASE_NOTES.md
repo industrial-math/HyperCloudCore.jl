@@ -7,6 +7,12 @@ break.
 
 ## Unreleased
 
+- **Check before upgrading (stricter input):** a periodic axis shorter than twice the stencil radius `R` of the
+  weight function (`L < 2R`) is now an `ArgumentError` from `ParticleGrid` (it was a warning, "shorter than twice
+  the stencil radius", and the run used one-sided stencils along the axis, i.e. wrong results). If you saw that
+  warning, widen the domain along the axis to at least `2R` or reduce the support radius; runs that never warned
+  are unchanged.
+
 ## 0.12.6 (2027-01-01)
 
 - New opt-in `handback_plain_tolerance` of `wall_faces`: `:mirror_handback` can run without

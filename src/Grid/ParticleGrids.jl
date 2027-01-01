@@ -216,14 +216,14 @@ end
 
 # The neighbour search lists one periodic image of every particle, the nearest (`get_distance`): with a period below
 # 2R a particle within R of both images of another one sees only the nearer, and its stencil is one-sided along the
-# axis. Warned once per period and radius.
+# axis (a wrong result, not a rough one). Refused.
 function _check_period_range(cd::ComputationalDomain{D, T}, R) where {D, T}
     for d in 1:D
         (cd.is_periodic[d] && cd.L[d] < 2 * R) || continue
-        _first_warning((:period_range, d, cd.L[d], T(R))) || continue
-        @warn "The period $(cd.L[d]) of axis $d is shorter than twice the stencil radius R = $R: the neighbour lists hold " *
-              "only the nearest periodic image of a particle, so stencils along the axis are one-sided. Use a period of " *
-              "at least 2R (or a smaller radius). Reported once."
+        throw(ArgumentError("The period $(cd.L[d]) of periodic axis $d is shorter than twice the stencil radius " *
+                            "R = $R (2R = $(2 * R)): the neighbour lists hold only the nearest periodic image of a " *
+                            "particle, so stencils along the axis would be one-sided. Widen the domain along axis $d " *
+                            "to at least 2R, or reduce the stencil (a smaller support radius of the weight function)."))
     end
     return nothing
 end

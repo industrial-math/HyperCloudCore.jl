@@ -465,10 +465,18 @@ end
 
     @testset "Small periodic domains do not duplicate neighbours" begin
         geom = get_rectangular_domain(Float64, (0.0,), (1.0,); is_periodic = true)
-        # a period below 2R lists only the nearest image (one-sided stencils): warned once, at the grid's construction
-        @test_logs (:warn, r"shorter than twice the stencil radius") match_mode = :any ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, 0.6), 1)
-        @test_logs ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, 0.6), 1)                                     # once
-        for R in (0.45, 0.6)                                   # two and one coarse bins along the axis
+        # a period below 2R lists only the nearest image (one-sided stencils): refused, naming axis, period and 2R
+        err = try; ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, 0.6), 1); nothing; catch e; e; end
+        @test err isa ArgumentError
+        @test occursin("periodic axis 1", err.msg) && occursin("period 1.0", err.msg) && occursin("2R = 1.2", err.msg)
+        @test occursin("Widen the domain", err.msg)
+        @test_throws ArgumentError ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, 0.6), 1)                     # every time
+        # only the short periodic axis counts: a short wall-bounded axis and a long periodic one are fine, the axis is named
+        geom2 = get_rectangular_domain(Float64, (0.0, 0.0), (2.0, 0.5); is_periodic = (true, true))
+        @test_throws r"periodic axis 2 " ParticleGrid(geom2, (0.1, 0.1), ExponentialWeightFunction(1.0, 0.3), 1)
+        geom3 = get_rectangular_domain(Float64, (0.0, 0.0), (2.0, 0.5); is_periodic = (true, false))
+        @test ParticleGrid(geom3, (0.1, 0.1), ExponentialWeightFunction(1.0, 0.3), 1) isa ParticleGrid
+        for R in (0.45, 0.5)                                   # two coarse bins along the axis; 2R = L is allowed
             pg = ParticleGrid(geom, (0.1,), ExponentialWeightFunction(1.0, R), 1)
             nb = pg.neighbor
             @test pg.bins.coarse_dims[1] <= 2
