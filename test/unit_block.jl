@@ -481,8 +481,9 @@ using HyperCloudCore: kernel_ir_findings
                                     (ExplicitMeanRelaxationFull(0.2), MeanRelaxationFull(0.05)), IMEX_ARS222_Tableau(Float64))
         @test dev < 1e-13
         # two implicit sources, applied one after another: the rates add up to the single source's (to the splitting error)
-        _, bs2, pg2 = relaxation_runs((BlockSourceTerm(MeanRelaxation(0.1)), BlockSourceTerm(MeanRelaxation(0.1))), (MeanRelaxationFull(0.05),),
-                                      IMEX_ARS222_Tableau(Float64))
+        _, bs2, pg2 = @test_logs (:warn, r"first order in the splitting") relaxation_runs(
+            (BlockSourceTerm(MeanRelaxation(0.1)), BlockSourceTerm(MeanRelaxation(0.1))), (MeanRelaxationFull(0.05),),
+            IMEX_ARS222_Tableau(Float64))
         _, bs1, _   = relaxation_runs((BlockSourceTerm(MeanRelaxation(0.05)),), (MeanRelaxationFull(0.05),), IMEX_ARS222_Tableau(Float64))
         @test maximum(maximum(abs.(block_view(bs2, b)[i] - block_view(bs1, b)[i])) for b in 1:4, i in 1:pg2.meta.N) < 2e-3
         # the KernelAbstractions CPU backend (the parameter array is a kernel argument)

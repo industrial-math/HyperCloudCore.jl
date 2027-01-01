@@ -327,6 +327,13 @@ false` checks the stage candidates everywhere. The time in the rate tolerance of
 `Δt/C` for an Euler substep, `c_t[i] * Δt` for a stage (the explicit abscissa also for IMEX),
 and `Δt` for the final combination when checked against `Uⁿ`.
 
+# Several implicit sources
+With several implicit sources the solve of a stage is not one joint solve: the consequences are measured in the docs
+("Several implicit sources" on the time stepper page). In the stiff limit the stepper does not reach the
+equilibrium (0.27 off equilibrium for two relaxations with `τ = 1e-6, 2e-6` at `Δt = 0.02` against 9e-7 for one
+combined source `τ₁τ₂/(τ₁+τ₂)`; the stepper is not asymptotic preserving). Combine interacting implicit sources into
+one source term. Building a stepper with more than one implicit source warns once.
+
 # Keyword options
 - `full_search_per_stage = false`: rebuild the neighbour topology at every stage position
   (default: freeze topology, refresh distances/weights only).
@@ -376,6 +383,7 @@ struct GeneralRKTimeStepper{D, M, T, PDE <: HyperbolicPDE, G <: DivergenceInterp
         end
         C = ssp_coefficient(tableau)                    # (of the tableau as given: the converted one below has an implicit part)
         tableau = _implicit_sources_tableau(tableau, !isempty(implicit_sources), :standard)
+        _warn_several_implicit(length(implicit_sources), :standard)
         sb = StageBuffers(pde, div_interp, mood, tableau; ssp = C, kwargs...)
         new{D, M, T, typeof(pde), G, typeof(sb.mood), EST, IST, typeof(sb)}(pde, explicit_sources, implicit_sources, sb)
     end
@@ -450,6 +458,22 @@ function _implicit_sources_tableau(tableau::IMEXButcherTableau, has_implicit::Bo
     @warn "Implicit source terms given with a tableau whose implicit part has $reason: they are " *
           "evaluated explicitly, with the implicit weights of the tableau (no implicit solve)."
     return tableau
+end
+
+# Several implicit sources are not one joint implicit solve (measured in the docs, "Several implicit sources"):
+# warn once per pipeline at construction. Separate call sites so that `maxlog = 1` counts per pipeline.
+function _warn_several_implicit(n::Int, pipeline::Symbol)
+    n > 1 || return nothing
+    if pipeline === :block
+        @warn "BlockTimeStepper with $n implicit block sources: the sources are solved one after another and their " *
+              "increments added, which is first order in the splitting (also away from the stiff limit). Combine strongly " *
+              "interacting sources into one `BlockSourceTerm`." maxlog = 1 _id = :several_implicit_block_sources
+    else
+        @warn "GeneralRKTimeStepper with $n implicit sources: the solve is not asymptotic preserving (the stage " *
+              "state is not the joint implicit solution, so the stiff limit is not reached). Combine the sources " *
+              "into one source term." maxlog = 1 _id = :several_implicit_standard_sources
+    end
+    return nothing
 end
 
 # An explicit tableau (`a = 0`, `b = 0`) has no implicit part to carry implicit sources. With the explicit
