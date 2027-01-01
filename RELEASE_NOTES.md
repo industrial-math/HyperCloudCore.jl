@@ -7,6 +7,11 @@ break.
 
 ## Unreleased
 
+- Changed results: block runs with an explicit block source, conservative walls (`wall_faces`) and MOOD added the
+  source twice at a few wall-layer particles when MOOD lowered an order next to the wall (in HyperCloud: BGK and
+  mixture block relaxation with an explicit tableau). Fixed. Results can change when a MOOD partial pass adds
+  wall-layer particles outside the original flux mask and an explicit block source contributes there; other runs
+  (including IMEX runs without explicit sources) are unchanged.
 - A stepper built with more than one implicit source now logs a warning once (standard stepper: not asymptotic
   preserving, the stiff limit is not reached; block stepper: first order in the splitting). Results are unchanged;
   combine interacting implicit sources into one source term. Measurements in the changelog.

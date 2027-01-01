@@ -1499,12 +1499,15 @@ end
     end
     return nothing
 end
-# An explicit source added to the right-hand side of stage `i` from its reduced parameters
-function _launch_explicit_source!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, i::Int, N::Int, nb::Int, t_i, full::Bool)
+# An explicit source added to the right-hand side of stage `i` from its reduced parameters (a partial pass: on the
+# particles of `work.dirty`, or of its copy from before the flux pass in `work.scratch` with `snap`, see `_parts_rhs!`)
+function _launch_explicit_source!(ts::BlockTimeStepper, pg, src::BlockSourceTerm, i::Int, N::Int, nb::Int, t_i, full::Bool,
+                                  snap::Bool = false)
     stages = ts.stages
+    mask = snap ? parent(stages.work.scratch) : parent(stages.work.dirty)
     foreach_block(_block_explicit_source!, get_backend(), N, 1:nb,
         (PerBlock(stages.K_E_stages[i]), PerBlock(stages.Y_stages[i]), src.params, src.term, PerBlockIndex(), pg.core.is_boundary, pg, t_i,
-         full, parent(stages.work.dirty)); block_offset = _block_offset(ts))
+         full, mask); block_offset = _block_offset(ts))
     return nothing
 end
 
@@ -1769,15 +1772,23 @@ end
 
 # The right-hand side of stage `i` on every part: the frame velocity of a moving grid (also on a partial pass: the stage
 # may be an earlier one), the scheme's pre-pass and the flux pass (all interior particles, or the dirty ones of a MOOD
-# re-form) and the explicit sources (reduced at the stage state on a full pass; a partial pass reuses the parameters)
+# re-form) and the explicit sources (reduced at the stage state on a full pass; a partial pass reuses the parameters).
+# On a partial pass the sources go to the particles whose fluxes were recomputed, i.e. the dirty mask as it was before
+# the flux pass: conservative wall faces add the layer particles whose factor changed to the mask during the pass
+# (`_wall_mu_body!`, so that MOOD checks them again), but only the emission difference goes into their right-hand side,
+# which still holds the flux and the sources of the earlier pass. The mask is kept in MOOD's `work.scratch` (free
+# between `expand_mask!` and the flag pass).
 function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     p1 = first(parts)
     N  = p1.pg.meta.N
+    flux = _scheme_flux(p1.ts.stages.divergence_interpolator)
     _is_moving(p1.pg) && _frame_velocity!(ex, parts, eq, i, t_i)
-    _parts_flux!(ex, parts, eq, i, t_i, full, N, _scheme_flux(p1.ts.stages.divergence_interpolator))
+    snap = !full && !isempty(p1.ts.explicit_sources) && flux isa WallFaces
+    snap && _foreach_part(pt -> copyto!(parent(pt.ts.stages.work.scratch), 1, parent(pt.ts.stages.work.dirty), 1, N), parts)
+    _parts_flux!(ex, parts, eq, i, t_i, full, N, flux)
     for n in eachindex(p1.ts.explicit_sources)
         full && _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
-        _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full), parts)
+        _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full, snap), parts)
     end
     return nothing
 end

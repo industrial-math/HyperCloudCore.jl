@@ -10,6 +10,20 @@ changelog.
 
 ## [Unreleased]
 
+- Block pipeline: a MOOD re-form (partial pass) with conservative wall faces (`wall_faces`) no longer adds the explicit
+  block sources (`BlockSourceTerm` of an `AbstractExplicitBlockSource`) a second time to the layer particles that the
+  wall factors add to MOOD's dirty mask during the flux pass. Their right-hand side is not recomputed there (only the
+  change of the emission is applied), so it already held the sources of the earlier pass; `_parts_rhs!` now adds the
+  sources on the mask as it was before the flux pass (a copy in MOOD's `work.scratch`, no new buffer), and the added
+  particles are still re-checked by MOOD. The partial pass now equals the full pass to round-off on every interior
+  particle (one part and split `BlockDevices`, Polyester and KernelAbstractions CPU); before, the layer particles of
+  the order-drop fixture of `test/unit_wallfaces.jl` with `ExplicitMeanRelaxation(0.2)` were off by exactly one source
+  (0.119, 0.083, 0.075). **Results can change** when a MOOD partial pass adds wall-layer particles outside the original
+  flux mask and an explicit block source contributes there (block runs with conservative walls and MOOD; in
+  HyperCloud: BGK and mixture block relaxation with an explicit tableau); on a 1-D jump next to a closed wall
+  (MOODu1, τ = 0.05, t = 0.3) the states moved by 3e-8 (RK1) and 6e-10 (RK3). Runs without an explicit block source,
+  without conservative walls, without MOOD, IMEX runs without explicit sources, the standard pipeline and
+  `:mirror_handback` (which refuses MOOD) are bit for bit unchanged.
 - Several implicit sources: the consequences are documented (time stepper and block state pages, docstrings of
   `GeneralRKTimeStepper` / `BlockTimeStepper`) and building a stepper with more than one implicit source now warns
   once per pipeline: the standard stepper is "not asymptotic preserving" (it evaluates `S_I(Y_k)` of all sources at

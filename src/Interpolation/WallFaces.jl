@@ -1455,6 +1455,7 @@ end
 # A partial pass (MOOD lowered orders) changes the residuals next to the particles it recomputes, and through the factors
 # the emission into layer particles up to three stencils away, beyond the dirty mask of the orders' reach: a particle whose
 # factor changed joins the mask (`dirty`), so that MOOD checks its candidate again (it read only its own entry here).
+# (Its right-hand side is not recomputed: the explicit block sources of the partial pass skip it, see `_parts_rhs!`.)
 @inline function _wall_mu_body!(p, mu, applied, r2, zz, role, indices, ranges, cap, dirty, full)
     @inbounds begin
         role[p] == 0x02 || return nothing
