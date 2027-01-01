@@ -7,6 +7,10 @@ break.
 
 ## Unreleased
 
+- New opt-in `handback_plain_tolerance` of `wall_faces`: `:mirror_handback` can run without
+  `conservative_plain_weights` on clouds whose plain pairs do not oppose (jittered clouds), with a measured
+  defect (`handback_plain_defect`) and a warning above the bound instead of an error. Mass then drifts
+  (2-D jittered box: ~5e-5 per unit time). The default `:strict` is unchanged.
 - `:mirror_handback` walls can now be combined with open faces (`FixedDirichlet`, `OutflowBC`), e.g. a
   channel between reservoirs. Mass is conserved up to the flux through the open faces. Other mixed wall
   conditions are still rejected, with a message that names them.

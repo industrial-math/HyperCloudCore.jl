@@ -10,6 +10,25 @@ changelog.
 
 ## [Unreleased]
 
+- `wall_faces` takes `handback_plain_tolerance` (default `:strict`, today's behaviour: hand-back refuses plain
+  pairs whose volume-weighted divergence coefficients do not oppose, with the same error). A nonnegative real
+  bound runs hand-back without the plain-weight projection: setup measures the relative plain-pair defect
+  `Σ |V_p c_pq + V_q c_qp| / Σ ½(|V_p c_pq| + |V_q c_qp|)` over the unordered plain pairs (the normalisation of
+  `conservation_defect`, restricted to the pairs outside the wall rings; both sums accumulated in at least
+  Float64, the ratio rounded once), stores it in the closure's host setup and warns once when it exceeds the bound
+  (`rel > tol`, equality does not warn) and some pair fails the strict test; the unbooked mass rate is
+  `-2 Σ [a⋅m(F*_pq) + b⋅m(F*_qp)]` over the directed plain slots. The option value is always validated, also
+  without hand-back tags. The new exported `handback_plain_defect(w)` (or of the scheme) returns
+  `(; rel, max, pairs, defective, tolerance)`. Host set-up code only, no kernel change. Measured on the closed 2-D BGK
+  lid box of hyperclouddev-T213 (25 % jitter, no projection): rel 0.137 / 0.152 / 0.152 and relative mass drift
+  −1.9e-5 / +6.2e-5 / −5.3e-5 per unit time at 16² / 32² / 64² (bit for bit the drift of T213's session patch);
+  lattice clouds whose pairs pass the strict test keep a round-off defect and unchanged results. In 3-D the
+  lattice box is unchanged (rel 6.7e-16, drift 2e-13 per unit time at 16³, BGK Nv = 6³); a jittered 16³ box
+  (25 %) has rel 0.140 like the 2-D clouds and drifts (BGK lid box −4.0e-6 per unit time over t ≤ 0.05 while the
+  flow starts from rest; the Core test fixture's pulse −7.8e-5 / +8.5e-6 per unit time at 16³ / 24³), so the
+  relaxed mode is a degraded mode on jittered clouds in 3-D as in 2-D. Projection cost for comparison (fixture
+  cavities, 3 threads): 0.4 / 0.9 s on 32³ / 48³ lattices, 1.2 / 8.0 / 35.6 / 311 s for 9 261 / 24 389 / 50 653 /
+  148 877 plain rows on jittered 32³ / 40³ / 48³ / 64³ clouds (growing faster than linearly).
 - `:mirror_handback` accepts open faces next to its walls: active tags with `FixedDirichlet` or `OutflowBC`
   are excluded from the hand-back tags and returned as `open_tags` in the hand-back setup, and the emission
   kernel skips their ghosts (it searches the short array of the sorted active open tags, so no memory grows
