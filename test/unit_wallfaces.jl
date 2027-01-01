@@ -380,6 +380,66 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         end
     end
 
+    @testset "A partial pass adds the explicit block sources once on the wall-added particles" begin
+        # The order drop above with an explicit block source: the flux pass of MOOD's partial pass marks the layer
+        # particles whose wall factor changed as dirty (`_wall_mu_body!`), but only their emission difference is applied
+        # there. The sources of the partial pass go to the particles whose fluxes were recomputed: added to the
+        # wall-added ones too, they held the source twice (0.119, 0.083, 0.075 at the three of this fixture).
+        core = HyperCloudCore
+        function src_part(blocks)
+            pg = block_pg_1d(60, 2; bc = bc(true), range = 3.5, jitter = 0.05)
+            w = wall_faces(RusanovFlux(), eq_b, pg; first_block = first(blocks))
+            g = MUSCL(Float64, 1, 2, 3, NoLimiter(), w)
+            ts = BlockTimeStepper(eq_b, g, MOOD(MOODPAD()), (BlockSourceTerm(ExplicitMeanRelaxation(0.2)),), RK1_Euler_Tableau(Float64); blocks)
+            bs = BlockState(eq_b, pg; blocks)
+            set_block_states!((x, b) -> State{2, Float64}(ic(x[1] - 0.2, 2b - 1), ic(x[1] - 0.2, 2b)), bs, pg)
+            return BlockPart(pg, ts, bs)
+        end
+        function partial_vs_full(split, backend)
+            set_backend!(backend)
+            try
+                devs = BlockDevices(eq_b, split ? [src_part(1:2), src_part(3:4)] : [src_part(1:4)])
+                parts = devs.parts
+                leader = first(parts)
+                N = leader.pg.meta.N
+                for pt in parts
+                    core._part_begin!(pt, eq_b, 0.0, dt)
+                end
+                core._parts_form_candidate!(devs, parts, eq_b, 1, dt, 0.0)
+                rhs!(full) = core._parts_rhs!(devs, parts, eq_b, 1, 0.0, full)
+                rhs(pt) = Array(reshape(view(parent(pt.ts.stages.K_E_stages[1]), 1:(N * pt.bs.nb)), N, pt.bs.nb))
+                rhs!(true)
+                isb = Array(view(leader.pg.core.is_boundary, 1:N))
+                x = [q[1] for q in Array(view(leader.pg.core.positions, 1:N))]
+                p = argmin(i -> isb[i] ? Inf : abs(x[i] - 0.758), 1:N)
+                for pt in parts
+                    stages = pt.ts.stages
+                    orders = Array(pt.pg.core.particle_orders); orders[p] = 2
+                    copyto!(pt.pg.core.particle_orders, orders)
+                    mask = zeros(Bool, length(parent(stages.work.dirty))); mask[p] = true
+                    copyto!(parent(stages.work.dirty), mask)
+                    core.expand_mask!(parent(stages.work.dirty), parent(stages.work.scratch), pt.pg, order_reach(stages.divergence_interpolator, EPD1()))
+                end
+                before = Array(view(parent(leader.ts.stages.work.dirty), 1:N))
+                rhs!(false)                                   # MOOD's partial pass
+                after = Array(view(parent(leader.ts.stages.work.dirty), 1:N))
+                partial = [rhs(pt) for pt in parts]
+                rhs!(true)                                    # the same orders, everything recomputed
+                ref = [rhs(pt) for pt in parts]
+                added = [i for i in 1:N if after[i] && !before[i]]
+                err(i) = maximum(maximum(abs, Kp[i, b] - Kf[i, b]) for (Kp, Kf) in zip(partial, ref) for b in axes(Kp, 2))
+                return added, maximum(err(i) for i in 1:N if !isb[i])
+            finally
+                set_backend!(PolyesterBackend())
+            end
+        end
+        for split in (false, true), backend in (PolyesterBackend(), KABackend(HyperCloudCore.KA.CPU()))
+            added, e = partial_vs_full(split, backend)
+            @test length(added) == 3                          # (the wall-added entries: still re-checked by MOOD)
+            @test e < 1e-13                                   # (measured 0.119 before the fix)
+        end
+    end
+
     @testset "The KernelAbstractions CPU backend runs the same kernels" begin
         function run(backend)
             set_backend!(backend)

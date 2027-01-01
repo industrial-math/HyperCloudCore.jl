@@ -7,6 +7,10 @@ break.
 
 ## Unreleased
 
+- Changed results: block runs with an explicit block source, conservative walls (`wall_faces`) and MOOD added the
+  source twice at a few wall-layer particles when MOOD lowered an order next to the wall (in HyperCloud: BGK and
+  mixture block relaxation with an explicit tableau). Fixed; other runs are unchanged.
+
 ## 0.12.6 (2027-01-01)
 
 - New opt-in `handback_plain_tolerance` of `wall_faces`: `:mirror_handback` can run without
