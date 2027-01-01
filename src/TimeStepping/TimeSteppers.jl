@@ -1113,7 +1113,7 @@ function _parts_rhs!(::_NoExchange, parts::Tuple{_StandardPart}, eq, i::Int, t_i
     ts = pt.ts
     args = (ts, eq, pt.pg, ts.K_E_stages[i], ts.K_X_stages[i], ts.K_V_stages[i], ts.V_stages[i], ts.Y_stages[i], t_i, full)
     walls = _scheme_flux(ts.divergence_interpolator)
-    if walls isa WallFaces && walls.handback !== nothing
+    if walls isa WallFaces && (walls.handback !== nothing || walls.host.trace !== nothing)
         compute_explicit_rhs!(args..., i)
     else
         compute_explicit_rhs!(args...)

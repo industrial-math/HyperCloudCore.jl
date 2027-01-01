@@ -12,6 +12,9 @@ break.
   mixture block relaxation with an explicit tableau). Fixed. Results can change when a MOOD partial pass adds
   wall-layer particles outside the original flux mask and an explicit block source contributes there; other runs
   (including IMEX runs without explicit sources) are unchanged.
+- New opt-in diagnostics: `wall_mass_trace!` traces the per-stage mass budget of the pairwise conservative-wall
+  closure (not hand-back), and `unmatched_wall_mirrors` checks the mirror symmetry of a cloud. Nothing changes
+  unless they are called.
 
 ## 0.12.6 (2027-01-01)
 

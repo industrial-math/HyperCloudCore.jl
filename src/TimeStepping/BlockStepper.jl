@@ -1453,6 +1453,12 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
     end
     if CLOSE_WALLS && walls isa WallFaces
         _wall_capacity!(walls.handback, walls, interp, keq, table, pg, parent(stages.Y_stages[i]), nb, backend)
+        # (the opt-in mass trace of the pairwise closure, `wall_mass_trace!`: host reductions around the emission pass)
+        trace = walls.host.trace
+        K_E = stages.K_E_stages[i]
+        before = trace === nothing ? nothing : _wall_trace_rate(walls, keq, pg, K_E, nb)
+        track_sources = trace !== nothing && !isempty(ts.explicit_sources) && !(stages.mood.criterion isa NoMOOD)
+        carry = track_sources ? _wall_trace_source_carry!(trace, pg, stages.work.dirty, i, full) : nothing
         _wall_factors!(walls, pg, UInt(i), stages.work.dirty, full)
         if walls.handback === nothing
             _launch_wall_emission!(backend, ts, keq, table, pg, i, N, nb, walls)
@@ -1460,6 +1466,11 @@ function _launch_flux!(backend::B, ts::BlockTimeStepper{D, W, T}, keq::E, table:
             args = (PerBlockEq(keq, table), PerBlock(stages.K_E_stages[i]), _BandFaces(walls), pg)
             foreach_block(_handback_emit_body!, backend, N, 1:nb, args; block_offset = off, list = _wall_layer_list!(walls, pg))
             _check_handback_emission!(walls, pg, backend, UInt(i), stages.K_E_stages[i], nb)
+        end
+        if trace !== nothing
+            track_sources && _wall_trace_source_rows!(trace, walls, pg, K_E, nb, i, false)
+            _wall_trace_finish!(trace, walls, keq, pg, interp, K_E, nb, UInt(i), i, full, before, stages.Y_stages[i], table,
+                                carry === nothing ? zero(before) : carry)
         end
     end
     return nothing
@@ -1782,6 +1793,14 @@ function _parts_rhs!(ex, parts, eq, i::Int, t_i, full::Bool)
     for n in eachindex(p1.ts.explicit_sources)
         full && _reduce_source!(ex, parts, eq, Val(:explicit), n, i, t_i, zero(_float_type(p1.ts)))
         _foreach_part(pt -> _launch_explicit_source!(pt.ts, pt.pg, pt.ts.explicit_sources[n], i, N, _num_local(pt.ts), t_i, full, snap), parts)
+    end
+    # (the opt-in wall mass trace, whole state only: the source increments of this pass; `_wall_trace_source_rows!`.
+    # Split runs, which refuse the trace, finish with the source launches above.)
+    if (ex isa _NoExchange || length(parts) == 1) && !isempty(p1.ts.explicit_sources) && !(p1.ts.stages.mood.criterion isa NoMOOD)
+        trace = flux isa WallFaces ? flux.host.trace : nothing
+        if trace !== nothing && haskey(trace.source_rows, i)
+            _wall_trace_source_rows!(trace, flux, p1.pg, p1.ts.stages.K_E_stages[i], _num_local(p1.ts), i, true)
+        end
     end
     return nothing
 end

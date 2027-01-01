@@ -51,6 +51,11 @@ HyperCloudCore.wall_species(::Burgers) = 1
 HyperCloudCore.wall_emission(::EmitFace, ::Burgers{T}, loc) where {T} = State{1, T}(one(T))
 HyperCloudCore.wall_mass(::Burgers{T}, U::State{1, T}) where {T} = SVector{1, T}(U[1])
 
+struct WallTraceMassSource <: AbstractExplicitBlockSource end
+HyperCloudCore.reduction_type(::WallTraceMassSource) = Float64
+HyperCloudCore.finalize_reduction(::WallTraceMassSource, m, dt_coeff, p, pg, t) = 0.0
+HyperCloudCore.block_source(::WallTraceMassSource, U, b, m, p, pg, t) = zero(U) .+ 0.001
+
 HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
     CentralDivergence(Float64, 2, 8, 1)
 
@@ -209,11 +214,19 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
             for i in 1:pg3.meta.N
                 pg3.rhos[i] = State{8, Float64}(ntuple(k -> ic(pg3.core.positions[i][1], k), 8))
             end
-            ts3 = GeneralRKTimeStepper(eq_f, MUSCL(Float64, 1, 8, order, MinmodLimiter(:hard), wall_faces(RusanovFlux(), eq_f, pg3)), MOOD(NoMOOD()),
+            w3 = wall_faces(RusanovFlux(), eq_f, pg3)
+            ts3 = GeneralRKTimeStepper(eq_f, MUSCL(Float64, 1, 8, order, MinmodLimiter(:hard), w3), MOOD(NoMOOD()),
                                        RK3_SSP_Tableau(Float64))
+            failed_pairs = Ref(0)
+            if (order, Rf) == (3, 3.5)
+                wall_mass_trace!(r -> (failed_pairs[] = max(failed_pairs[], sum(only, r.pairs.failed_by_patch))), w3)
+            end
             m3 = content(pg3)
             advance!((t, d) -> ts3(eq_f, pg3, t, d), 1.0, dt)
             @test abs(content(pg3) / m3 - 1) < 1e-12
+            if (order, Rf) == (3, 3.5)
+                @test failed_pairs[] > 0
+            end
         end
         # Shepard volumes: their content is conserved as well (it is not the mass: a particle on the wall gets a whole cell)
         pgs = full_grid(true; volumes = ShepardVolumes())
@@ -233,7 +246,35 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
             wb = wall_faces(RusanovFlux(), eq_b, pg_b)
             ts_b = BlockTimeStepper(eq_b, scheme(2, wb), mood_b, (), RK3_SSP_Tableau(Float64))
             mf, mb = content(pg_f), content(pg_b, bs)
-            advance!((t, d) -> (ts_f(eq_f, pg_f, t, d); ts_b(eq_b, pg_b, bs, t, d)), tend, dt)
+            trace = Dict{UInt, Any}()
+            wall_mass_trace!(r -> (trace[r.stage] = r), wb; patch_moments = true)
+            retries = inherited_retries = 0
+            mass_error = patch_error = emission_error = plain_error = 0.0
+            advance!(tend, dt) do t, d
+                empty!(trace)
+                before = content(pg_b, bs)
+                ts_f(eq_f, pg_f, t, d)
+                ts_b(eq_b, pg_b, bs, t, d)
+                after = content(pg_b, bs)
+                retries += count(r -> !r.full, values(trace))
+                measured = sum(i -> ts_b.stages.tableau.b_t[i] * only(trace[i].total), keys(trace))
+                mass_error = max(mass_error, abs(after - before - d * measured))
+                patch_error = max(patch_error, maximum(r -> abs(sum(first, r.patches.emission) - only(r.applied)), values(trace)))
+                for r in values(trace)
+                    if !r.full && abs(only(r.applied - r.increment)) > 1e-8
+                        inherited_retries += 1
+                        emission = sum(first, r.patches.emission)
+                        emission_error = max(emission_error, abs(only(r.emission) - emission))
+                        plain_error = max(plain_error, abs(only(r.plain) - (only(r.total - r.band) - emission)))
+                    end
+                end
+            end
+            @test mass_error < 2e-13
+            @test patch_error < 2e-13
+            @test (mood_b.criterion isa NoMOOD) == iszero(retries)
+            @test (mood_b.criterion isa NoMOOD) == iszero(inherited_retries)
+            @test emission_error < 2e-13
+            @test plain_error < 2e-13
             return block_vs_full(bs, view(pg_f.rhos, 1:pg_f.meta.N)), content(pg_f) / mf - 1, content(pg_b, bs) / mb - 1, ts_f, ts_b
         end
         dev, cf, cb, _, _ = both(MOOD(NoMOOD()), MOOD(NoMOOD()))
@@ -257,6 +298,10 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
         core = HyperCloudCore
         plain = MOOD(NoMOOD())
         @test_throws "first_block = 2" BlockDevices(eq_b, [part(1:1, plain), part(2:4, plain; first_block = 1)])
+        # (the opt-in mass trace needs the whole state on one device: a split run refuses it at its first flux pass)
+        traced = BlockDevices(eq_b, [part(1:2, plain), part(3:4, plain)])
+        wall_mass_trace!(identity, core._part_wall_faces(first(traced.parts)))
+        @test_throws "single-device block state" traced(0.0, dt)
         @testset "Mismatched closing tags" begin
             pg = grid(2, true)
             pg.geometry.bc_map[1] = MirrorBC(EmitWall(false))
@@ -441,6 +486,139 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
             @test length(added) == 3                          # (the wall-added entries: still re-checked by MOOD)
             @test e < 1e-13                                   # (measured 0.119 before the fix)
         end
+    end
+
+    @testset "Opt-in wall trace closes the measured stage budget" begin
+        function apply_trace(backend, enabled; tableau = RK3_SSP_Tableau(Float64), low_storage = false)
+            set_backend!(backend)
+            try
+                pg = full_grid(true)
+                # Restrict the emission on purpose so the test observes a nonzero clipping residual.
+                w = wall_faces(RusanovFlux(), eq_f, pg; cap = -0.5)
+                ts = GeneralRKTimeStepper(eq_f, scheme(8, w), MOOD(NoMOOD()), tableau; low_storage)
+                reports = Dict{Int, Any}()
+                wall_mass_trace!(r -> (reports[r.stage] = r), w)
+                enabled || wall_mass_trace!(nothing, w)
+                initial = content(pg)
+                ts(eq_f, pg, 0.0, dt)
+                return copy(view(pg.rhos, 1:pg.meta.N)), content(pg) - initial, reports, ts.tableau.b_t
+            finally
+                set_backend!(PolyesterBackend())
+            end
+        end
+        a, dm, trace, weights = apply_trace(PolyesterBackend(), true)
+        b, _, disabled, _ = apply_trace(PolyesterBackend(), false)
+        @test a == b
+        @test isempty(disabled)
+        @test !isempty(trace) && any(r -> only(r.clips.upper) > 0, values(trace))
+        @test abs(dm) > 1e-8
+        @test dm ≈ dt * sum(i -> weights[i] * only(trace[i].total), keys(trace)) atol = 2e-13
+        for r in values(trace)
+            @test r.total ≈ r.plain + r.band + r.emission atol = 2e-14
+            @test r.band + r.emission ≈ r.handover + r.receiving + r.clipping + r.return_error atol = 2e-14
+            @test sum(r.geometry.onesided) == 0
+            @test sum(r.pairs.by_patch) > 0
+            @test sum(only, r.sums.positive) > 0
+            @test abs(only(r.return_error)) < 2e-13
+        end
+        c, dk, ka_trace, _ = apply_trace(KABackend(HyperCloudCore.KA.CPU()), true)
+        @test c ≈ a
+        @test dk ≈ dm atol = 2e-13
+        @test all(i -> ka_trace[i].total ≈ trace[i].total, keys(trace))
+
+        _, dm, ars, weights = apply_trace(PolyesterBackend(), true; tableau = IMEX_ARS222_Tableau(Float64), low_storage = true)
+        @test sort!(collect(keys(ars))) == [1, 2, 3]
+        @test abs(dm - dt * sum(i -> weights[i] * only(ars[i].total), keys(ars))) < 1e-14
+
+        pg = full_grid(true)
+        @test isempty(unmatched_wall_mirrors(pg, 1))
+        inside = findall(!, view(pg.core.is_boundary, 1:pg.meta.N))
+        exact = [i for i in inside if all(j -> pg.core.positions[j][1] ≠ -pg.core.positions[i][1], inside)]
+        @test unmatched_wall_mirrors(pg, 1; atol = 1e-20) == exact
+        p, q = extrema(i -> pg.core.positions[i][1], inside)
+        i = only(filter(j -> pg.core.positions[j][1] == p, inside))
+        j = only(filter(k -> pg.core.positions[k][1] == q, inside))
+        pg.core.positions[i] += SVector(dx / 10)
+        @test sort(unmatched_wall_mirrors(pg, 1)) == sort([i, j])
+
+        # With a small nonzero centre, rounding the intermediate difference loses the exact mirror.
+        for T in (Float32, Float64)
+            pair = block_pg_1d(40, 2; T)
+            pair.core.is_boundary[1:pair.meta.N] .= true
+            pair.core.is_boundary[1:2] .= false
+            pair.core.positions[1] = SVector(one(T))
+            pair.core.positions[2] = SVector(-prevfloat(one(T)))
+            center = eps(T) / 4
+            for atol in (eps(T) / 16, eps(T) / 10000)
+                @test isempty(unmatched_wall_mirrors(pair, 1; center, atol))
+            end
+        end
+    end
+
+    @testset "Trace geometry follows the derivative weights" begin
+        pg = full_grid(true)
+        pg.core.volumes[div(pg.meta.N, 2)] *= 1.01
+        w = wall_faces(RusanovFlux(), eq_f, pg)
+        samples = Float64[]
+        wall_mass_trace!(r -> push!(samples, r.geometry.plain.face_l1), w)
+        for conservative_plain_weights in (false, true)
+            sc = MUSCL(Float64, 1, 8, 2, MinmodLimiter(:hard), w; streamed = true, conservative_plain_weights)
+            ts = GeneralRKTimeStepper(eq_f, sc, MOOD(NoMOOD()), RK3_SSP_Tableau(Float64))
+            ts(eq_f, pg, 0.0, dt)
+        end
+        @test first(samples) > 1e-3
+        @test last(samples) < 1e-13
+    end
+
+    @testset "Stationary tube patch impulse and counts" begin
+        spacing = 2 / 12
+        pg = ParticleGrid(get_rectangular_domain(Float64, (-1.0,), (1.0,); bc_map = bc(true)), (spacing,),
+                          ExponentialWeightFunction(1.0, 2.5spacing), 2; volume_estimator = MLSVolumes(2))
+        bs = BlockState(eq_b, pg)
+        set_block_states!((x, b) -> State{2, Float64}(1.0, 1.0), bs, pg)
+        w = wall_faces(RusanovFlux(), eq_b, pg)
+        sc = scheme(2, w)
+        ts = BlockTimeStepper(eq_b, sc, MOOD(NoMOOD()), (), RK3_SSP_Tableau(Float64))
+        reports = Any[]
+        wall_mass_trace!(r -> push!(reports, r), w; patch_moments = true)
+        ts(eq_b, pg, bs, 0.0, dt)
+        r = first(reports)
+        # Both sides of a closing slot have the same constant state. The momentum flux is
+        # therefore the sum of squared velocities times the signed face coefficient.
+        for tag in (1, 2)
+            slots = [(p, k) for p in interior_indices(pg) for k in pg.neighbor.ranges[p]
+                     if pg.core.is_boundary[pg.neighbor.indices[k]] && pg.core.tags[pg.neighbor.indices[k]] == tag]
+            momentum = -sum(v -> abs2(only(v)), sym) * sum(2pg.core.volumes[p] * only(sc.dweights[k]) for (p, k) in slots)
+            @test (tag == 1 ? momentum : -momentum) > 1
+            @test r.patches.base[tag] ≈ SVector(0.0, momentum) atol = 1e-13
+        end
+        @test r.pairs.by_patch == [3, 3]
+        @test all(iszero, r.pairs.failed_by_patch)
+        @test only.(r.sums.positive) == [0, 4, 4, 0]
+        @test only.(r.sums.fallback) == [0, 0, 0, 4]
+        @test all(iszero, r.sums.absent)
+    end
+
+    @testset "Explicit mass source stays out of MOOD retry transport" begin
+        pg = grid(2, true)
+        bs = BlockState(eq_b, pg)
+        set_block_states!((x, b) -> State{2, Float64}(ic(x[1], 2b - 1), ic(x[1], 2b)), bs, pg)
+        w = wall_faces(RusanovFlux(), eq_b, pg)
+        source = BlockSourceTerm(WallTraceMassSource())
+        ts = BlockTimeStepper(eq_b, scheme(2, w), MOOD(EPD1(), MOODu1(1e-3)), (source,), RK3_SSP_Tableau(Float64))
+        retries = 0
+        transport = plain = 0.0
+        wall_mass_trace!(w) do r
+            retries += !r.full
+            transport = max(transport, abs(only(r.total)))
+            plain = max(plain, abs(only(r.plain)))
+        end
+        initial = content(pg, bs)
+        advance!((t, d) -> ts(eq_b, pg, bs, t, d), 1.0, dt)
+        @test retries > 0
+        @test content(pg, bs) - initial ≈ 0.016 atol = 2e-13
+        @test transport < 2e-13
+        @test plain < 2e-13
     end
 
     @testset "The KernelAbstractions CPU backend runs the same kernels" begin

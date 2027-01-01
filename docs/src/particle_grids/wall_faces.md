@@ -13,7 +13,7 @@ With the face vectors $S_{ij} = 2 V_i c_{ij}$ of the divergence weights (they su
 The wall budget applies [`wall_mass`](@ref) to these terms for each species.
 
 - **The pairs with the ghosts.** A ghost carries one state: the mirror image across its face, and for a kinetic wall an emission that is balanced along the normal of that face at its wall point. The flux through a pair has the pair's own direction and weight. The two do not match anywhere exactly, and next to a corner they have nothing to do with each other: a ghost is also the neighbour of particles on the other face's side, and through such a pair gas is exchanged between the two sides of the corner through the solid. On the orifice of the mixture study (a vessel whose separating wall has an opening) 86 % of the scheme's mass rate went through the 4 % of the ghost pairs whose connecting line crosses another face than the one the ghost mirrors.
-- **The pair defects of the interior.** $S_{ij} + S_{ji}$ vanishes on a lattice with uniform volumes and lives where the volumes vary, which is next to the walls (the volumes of a quadrature are smaller there: half a cell for a particle on the wall). The MLS volumes vary over about a stencil's depth from the wall, the weights of a stencil cut by the wall are not antisymmetric either, so the defects reach two rings of particles beyond the ones that see a ghost.
+- **The pair defects of the interior.** $S_{ij} + S_{ji}$ vanishes on a lattice with uniform volumes and opposing derivative weights. Near a wall, the volumes of a quadrature are smaller (half a cell for a particle on the wall) and a stencil cut by the wall can have non-opposing weights. These effects reach the two rings of particles beyond the ones that see a ghost. MLS volumes can also vary on an interior lattice when the midpoint quadrature samples its stencils at different phases. Volume-weighted face vectors can then fail to cancel beyond the outer ring even when the derivative weights oppose each other.
 - **Pairs whose two slots carry different fluxes.** The usual defect $(S_{ij} + S_{ji})\cdot F^*_{ij}$ assumes $F^*_{ji} = F^*_{ij}$. With the ordinary displacement ordering, a zero displacement component puts the partner's state on the left in both slots. Different upwind states then matter where the face vectors have a component along that axis. Aligned fluxes can also use different orderings in the two slots when MOOD lowers an order.
 
 ## What `WallFaces` does
@@ -358,11 +358,44 @@ pair-flux passes. It reads the center population across all blocks for each elig
 reduces status before and after emission on a device. Relative performance against pairwise closure
 depends on the stencil, quadrature and backend.
 
+## Mass budget trace
+
+Attach `wall_mass_trace!(observe, walls)` to the configured stepper's `WallFaces` flux to
+sample signed transport mass rates of the pairwise closure (the trace refuses `:mirror_handback` walls and split
+block states). `sample.plain` is the part the closure never booked,
+`sample.band` is its booked outward flux with the sign reversed, and `sample.emission` is what
+the second pass returned. The handover, receiving-sum, clip and emission errors add up to
+`sample.band + sample.emission`. Counts of receiving sums and the booked flux are indexed by
+role plus one, in order plain, band, layer and outer ring. Failed closing slots are counted per
+species and patch. The geometry summary gives the sum of norms of the plain-pair face-vector
+defects. The fit and volume terms use the decomposition
+`2Vᵢcᵢⱼ + 2Vⱼcⱼᵢ = (Vᵢ+Vⱼ)(cᵢⱼ+cⱼᵢ) + (Vᵢ−Vⱼ)(cᵢⱼ−cⱼᵢ)`.
+The fit and volume vectors can cancel before the norm of their sum is taken.
+
+For a fixed grid, multiply each stage's latest sample by its explicit tableau weight and the step
+size. The sum is the transport contribution to the change in `Σ Vρ`. A partial MOOD evaluation
+replaces that stage's earlier sample. Collision and any other sources need their own budget.
+The standard pipeline requires an empty explicit source tuple when tracing. The single-device
+block pipeline tracks explicit source increments separately when MOOD can reuse rows.
+Split block runs retain their usual source and MOOD phases.
+Use `unmatched_wall_mirrors` separately to test point-cloud symmetry. It works with both closing
+walls and ordinary ghost boundaries and supports nonzero reflection centres at tight tolerances.
+The trace copies device data to the host when enabled.
+
+On the block pipeline, `patch_moments = true` additionally replays the wall slots and reports
+their signed moment rates in `sample.patches.base[tag]` and
+`sample.patches.emission[tag]`. Each vector uses the equation's linear `block_moments`
+ordering. For BGK walls at rest, the energy entry gives the heat transfer and
+there is zero mechanical wall work. The patch rates contain the wall exchange itself.
+The interior pair defects are in the global mass trace.
+
 ## API
 
 ```@docs
 WallFaces
 wall_faces
+wall_mass_trace!
+unmatched_wall_mirrors
 closes_wall_pairs
 wall_closure_mode
 mirror_handback_support
