@@ -419,6 +419,9 @@ HyperCloudCore.build_scheme(::Val{:WallTestScheme}, conf::Dict, context::Dict) =
                     mask = zeros(Bool, length(parent(stages.work.dirty))); mask[p] = true
                     copyto!(parent(stages.work.dirty), mask)
                     core.expand_mask!(parent(stages.work.dirty), parent(stages.work.scratch), pt.pg, order_reach(stages.divergence_interpolator, EPD1()))
+                    # (the last expansion hop leaves a copy of the mask in the scratch: clear it, so that the partial pass
+                    # has to take its own snapshot of the mask)
+                    fill!(parent(stages.work.scratch), false)
                 end
                 before = Array(view(parent(leader.ts.stages.work.dirty), 1:N))
                 rhs!(false)                                   # MOOD's partial pass

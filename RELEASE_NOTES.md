@@ -9,7 +9,9 @@ break.
 
 - Changed results: block runs with an explicit block source, conservative walls (`wall_faces`) and MOOD added the
   source twice at a few wall-layer particles when MOOD lowered an order next to the wall (in HyperCloud: BGK and
-  mixture block relaxation with an explicit tableau). Fixed; other runs are unchanged.
+  mixture block relaxation with an explicit tableau). Fixed. Results can change when a MOOD partial pass adds
+  wall-layer particles outside the original flux mask and an explicit block source contributes there; other runs
+  (including IMEX runs without explicit sources) are unchanged.
 
 ## 0.12.6 (2027-01-01)
 
