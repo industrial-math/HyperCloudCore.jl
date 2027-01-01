@@ -87,6 +87,14 @@ are solved one after another. The right-hand side of a solved block stage is the
 by ``\Delta t\, a_{ii}``. With several implicit sources, the standard stepper evaluates their right-hand sides
 at the final solved stage state.
 
+The sum of increments keeps the stiff limit but makes the splitting of several implicit terms **first order** in the
+non-stiff regime: two mean relaxations with `τ = (0.5, 1.0)` differ from the run with the one combined source
+`τ₁τ₂/(τ₁+τ₂)` by 3.2e-4 → 3.9e-5 for `Δt = 0.02 → 0.0025` (ratio 2.0, at `t = 0.2`), while for `τ = (1e-6, 2e-6)` the state
+stays 5e-10 off equilibrium. The standard stepper, in contrast, does not reach the stiff limit with two stiff implicit
+sources (0.27 off equilibrium against 9e-7 for one combined source). The measured table is in
+[Several implicit sources](@ref "Several implicit sources"). Combine interacting implicit sources into one
+[`BlockSourceTerm`](@ref); building a stepper with more than one implicit source warns once.
+
 An implicit stage whose diagonal and entire RHS column are zero can omit its source evaluations. The
 last stage still reduces each block source in this case, so its parameters remain available after the step.
 

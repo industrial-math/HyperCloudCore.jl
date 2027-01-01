@@ -7,6 +7,10 @@ break.
 
 ## Unreleased
 
+- A stepper built with more than one implicit source now logs a warning once (standard stepper: not asymptotic
+  preserving, the stiff limit is not reached; block stepper: first order in the splitting). Results are unchanged;
+  combine interacting implicit sources into one source term. Measurements in the changelog.
+
 ## 0.12.6 (2027-01-01)
 
 - New opt-in `handback_plain_tolerance` of `wall_faces`: `:mirror_handback` can run without
