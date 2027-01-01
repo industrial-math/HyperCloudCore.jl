@@ -305,24 +305,42 @@ for each axis. Try increasing the support radius or using more particle rows acr
 By default (`handback_plain_tolerance = :strict` of [`wall_faces`](@ref)) setup refuses a plain pair whose
 volume-weighted coefficients $a = V_p c_{pq}$ and $b = V_q c_{qp}$ do not oppose to roundoff
 ($|a + b| \le 64\epsilon(T)\max(|a|, |b|)$), as on a jittered cloud or a 3-D cloud with varying MLS volumes
-without the projection. A nonnegative real bound `tol` runs such clouds instead. The unbooked plain-pair
-fluxes then change the integrated mass at the rate $-\sum_{\text{pairs}} 2(a + b)\cdot m(F^*_{pq})$, which the
-closure does not return. Setup measures the relative plain-pair defect
+without the projection. A nonnegative real bound `tol` permits running such clouds without the projection. The
+unbooked plain-pair fluxes then change the integrated mass at the rate
+
+```math
+-2 \sum_{\text{plain pairs}} \left[ a \cdot m(F^*_{pq}) + b \cdot m(F^*_{qp}) \right],
+```
+
+which the closure does not return, with $m(F^*_{pq})$ the mass part of the flux evaluated in the slot of $p$
+towards $q$ (and $F^*_{qp}$ in the slot of $q$). When both slots evaluate the same interface flux
+($F^*_{qp} = F^*_{pq}$, as with either flux at full reconstruction order) this is
+$-2 \sum (a + b) \cdot m(F^*_{pq})$; AlignedRusanov sorts by the directed weight on rows of reduced order, so the two
+slots can differ there. With open faces the total transport mass rate is then the signed open flux plus this
+rate. Setup measures the relative plain-pair defect
 
 ```math
 \text{rel} = \frac{\sum_{\text{plain pairs}} |a + b|}{\sum_{\text{plain pairs}} \tfrac12 (|a| + |b|)},
 ```
 
 the normalisation of [`HyperCloudCore.conservation_defect`](@ref) restricted to the plain pairs (unordered pairs whose particles
-are both outside the three wall rings), and warns once when it exceeds `tol` (never when every pair passes the strict test). [`handback_plain_defect`](@ref)
-returns it with the largest per-pair defect and the pair counts (also under `:strict`, where it is a roundoff
-number). `rel` is a property of the cloud and its weights only: the drift also scales with the mass-flux variation
-of the flow, and its sign changes from cloud to cloud. Measured (closed 2-D BGK lid box, lid 0.1, Nv = 8², τ = 0.05,
-25 % jitter, no projection): rel = 0.137 / 0.152 / 0.152 and a relative mass drift of −1.9e-5 / +6.2e-5 /
-−5.3e-5 per unit time at 16² / 32² / 64², i.e. |drift| ≈ (1.4–4.1)e-4 rel per unit time, not shrinking with
-the resolution. A jittered 3-D cloud behaves alike (rel 0.140 at 16³, drift 1e-5 to 1e-4 per unit time in the
-test fixture). Lattice clouds give rel at roundoff and are unchanged. The bound only decides the warning: the
-run is the same for every `tol`.
+are both outside the three wall rings). Both sums are accumulated in at least `Float64` and the ratio is rounded to
+the grid's precision once. The closure warns once when `rel > tol` and at least one pair fails the strict test
+(`rel == tol` does not warn; `Inf` never warns); the warning names the defect, the bound, the failing pairs and the
+projection as the remedy. [`handback_plain_defect`](@ref) returns `rel` with the largest per-pair defect and the
+pair counts (also under `:strict`), as measured by the last successful preparation. The value of
+`handback_plain_tolerance` is always validated, also without hand-back tags, and has no effect on other wall
+policies or on the projection flag of the scheme.
+
+`rel` measures the geometry and the weights only. The drift also depends on the flow (no mass flux, no drift) and
+on cancellation over the cloud, so `rel` does not bound it and the drift need not grow monotonically with `rel`.
+Measured (closed 2-D BGK lid box, lid 0.1, Nv = 8², τ = 0.05, 25 % jitter, no projection): rel = 0.137 / 0.152 /
+0.152 and a relative mass drift of −1.9e-5 / +6.2e-5 / −5.3e-5 per unit time at 16² / 32² / 64², not shrinking with
+the resolution; in the collisionless test fixture, other jitter seeds of the same 32² cavity drift up to 4e-4 per
+unit time. A jittered 3-D cloud behaves alike (rel 0.140 at 16³, drift 1e-5 to 1e-4 per unit time in the test
+fixture). A lattice cloud whose pairs pass the strict test runs as under `:strict`, with rel at roundoff; a
+roundoff-sized `rel` alone does not imply that every pair passes it. The bound only decides the warning: the run is
+the same for every `tol`.
 
 Hand-back checkpoints carry the MLS volume provenance as a Boolean. Restoring a checkpoint
 without that provenance requires updating MLS volumes before using the policy. A malformed

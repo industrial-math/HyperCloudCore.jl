@@ -98,7 +98,7 @@ and before the weights are prepared, otherwise `(; rel, max, pairs, defective, t
   `a = V_p c_pq`, `b = V_q c_qp` the volume-weighted divergence weights of the pair (Euclidean norms). A pair is
   plain when neither particle is in the three wall rings, so its flux is not booked by the hand-back ledger.
   This is the normalisation of [`HyperCloudCore.conservation_defect`](@ref) (`equal.rel`, `total.rel`), restricted to the
-  plain pairs; it is a round-off number for projected weights and on lattice clouds;
+  plain pairs; it is a round-off number for projected weights and on lattice clouds that pass the strict test;
 - `max`: the largest per-pair `|a + b| / max(|a|, |b|)`;
 - `pairs`: the number of unordered plain pairs, `defective`: how many of them fail the strict test
   `|a + b| <= 64 eps(T) max(|a|, |b|)`;
