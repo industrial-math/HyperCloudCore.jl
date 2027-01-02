@@ -32,9 +32,30 @@ end
     blocks = (BlockSourceTerm(MeanRelaxation(tau1)), BlockSourceTerm(MeanRelaxation(tau2)))
     reference = (MeanRelaxationFull(tau1 * tau2 / (tau1 + tau2)),)
     for backend in (PolyesterBackend(), KABackend(HyperCloudCore.KA.CPU()))
-        dev, _, _ = relaxation_runs(blocks, reference, IMEX_ARS222_Tableau(Float64); N = 25, tend = 0.1, backend)
+        # (two implicit sources warn once per stepper build in a `@test_logs` capture; a real session logs it once)
+        dev = @test_logs (:warn, r"first order in the splitting") begin
+            relaxation_runs(blocks, reference, IMEX_ARS222_Tableau(Float64); N = 25, tend = 0.1, backend)[1]
+        end
         @test dev < 1e-5
     end
+end
+
+@testset "Several implicit sources warn once per pipeline" begin
+    eq = LinearAdvection(((0.0,),), Float64)
+    interp = CentralDivergence(Float64, 1, 1, 2)
+    tab = IMEX_ARS222_Tableau(Float64)
+    # standard stepper: not asymptotic preserving
+    @test_logs (:warn, r"not asymptotic preserving") GeneralRKTimeStepper(eq, interp, MOOD(NoMOOD()),
+        (MeanRelaxationFull(1e-6), MeanRelaxationFull(2e-6)), tab)
+    # one implicit source (and none): no warning
+    @test_logs GeneralRKTimeStepper(eq, interp, MOOD(NoMOOD()), (MeanRelaxationFull(1e-6),), tab)
+    @test_logs GeneralRKTimeStepper(eq, interp, MOOD(NoMOOD()), (), tab)
+    # block stepper: first order in the splitting; explicit sources do not count
+    eqb = DiscreteTransport(Val(2), [(-1.5,), (-0.5,), (0.25,), (0.75,), (1.0,), (1.25,), (1.75,), (2.0,)])
+    interpb = MUSCL(Float64, 1, 2, 2, MinmodLimiter(:hard), RusanovFlux())
+    @test_logs (:warn, r"first order in the splitting") BlockTimeStepper(eqb, interpb,
+        (BlockSourceTerm(MeanRelaxation(1e-6)), BlockSourceTerm(MeanRelaxation(2e-6))), tab)
+    @test_logs BlockTimeStepper(eqb, interpb, (BlockSourceTerm(MeanRelaxation(1e-6)), BlockSourceTerm(ExplicitMeanRelaxation(0.1))), tab)
 end
 
 struct DecisionsMover <: GridMover end

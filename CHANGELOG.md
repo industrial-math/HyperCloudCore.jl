@@ -24,6 +24,17 @@ changelog.
   (MOODu1, τ = 0.05, t = 0.3) the states moved by 3e-8 (RK1) and 6e-10 (RK3). Runs without an explicit block source,
   without conservative walls, without MOOD, IMEX runs without explicit sources, the standard pipeline and
   `:mirror_handback` (which refuses MOOD) are bit for bit unchanged.
+- Several implicit sources: the consequences are documented (time stepper and block state pages, docstrings of
+  `GeneralRKTimeStepper` / `BlockTimeStepper`) and building a stepper with more than one implicit source now warns
+  once per pipeline: the standard stepper is "not asymptotic preserving" (it evaluates `S_I(Y_k)` of all sources at
+  the stage state; two relaxations with `τ = (1e-6, 2e-6)` stay 0.27 off equilibrium at `Δt = 0.02`, 0.11 at
+  `Δt = 0.0025`, where the one combined source `τ₁τ₂/(τ₁+τ₂)` gives 9e-7; with `τ = (0.5, 1.0)` it keeps second order),
+  the block stepper is "first order in the splitting" (sum of the sources' increments: the stiff limit is kept, 5e-10
+  off equilibrium, but in the non-stiff regime the error against the combined source is 3.2e-4 → 3.9e-5 for
+  `Δt = 0.02 → 0.0025`, ratio 2.0). Measured on a 1-D transport of 8 velocities with ARS222 at `t = 0.2`
+  (hyperclouddev-T220, from the T6 triage item 5). Advice: combine interacting implicit sources into one source term.
+  No result changes (a two-source block and standard run is bit-identical with the warning disabled); HyperCloud
+  builds one implicit source per run and is not affected.
 
 ## 0.12.6 (2027-01-01)
 

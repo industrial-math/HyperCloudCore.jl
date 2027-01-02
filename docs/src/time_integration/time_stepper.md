@@ -66,7 +66,7 @@ All buffers (per-stage states $Y_k$ and right-hand sides $K_{E,k}$, $K_{I,k}$, p
 
 1. Copy $U^n$ (and the positions $x^n$ on a moving grid). Reset every particle's order to the scheme's maximum.
 2. For each stage $k = 1, \dots, s$:
-   1. **Form $Y_k$** from the explicit predictor, then solve the diagonal implicit relation when there are implicit sources and `abs(a[k, k]) > sqrt(eps(T))`. Compute $K_{I,k}$ when it is needed, then apply boundary conditions. A solve with a single implicit source gives $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$. With several implicit sources or a diagonal at or below the solve threshold in magnitude, evaluate $S_I(Y_k)$ directly. Without implicit sources the predictor and stage omit $K_I$. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
+   1. **Form $Y_k$** from the explicit predictor, then solve the diagonal implicit relation when there are implicit sources and `abs(a[k, k]) > sqrt(eps(T))`. Compute $K_{I,k}$ when it is needed, then apply boundary conditions. A solve with a single implicit source gives $K_{I,k} = (Y_k - Y_k^{\text{pred}}) / (\Delta t\, a_{kk})$. With several implicit sources or a diagonal at or below the solve threshold in magnitude, evaluate $S_I(Y_k)$ directly (with several stiff implicit sources this does not reach the stiff limit, see [Several implicit sources](@ref)). Without implicit sources the predictor and stage omit $K_I$. On a moving grid, also form $X_k = x^n + \Delta t \sum_{j<k} \tilde a_{kj} K_{X,j}$.
    2. **MOOD checkpoint** ($k \ge 2$): with an explicit SSP tableau, test the forward Euler substep $W_{k-1} = Y_{k-1} + (\Delta t / C)\,K_{E,k-1}$ against the neighbourhood of $Y_{k-1}$; with any other tableau (or with `mood_substeps = false`), test $Y_k$ against the neighbourhood of $U^n$. Wherever it fails, lower orders, recompute $K_{E,k-1}$ only where it changed, re-form $Y_k$, and repeat until nothing fails. Details are on the [MOOD page](@ref "Multi-Dimensional Optimal Order Detection (MOOD)").
    3. **Move** the grid to $X_k$ (moving grids only).
    4. **Explicit RHS:** pre-gather pass (`update_content!`, every particle, boundary particles included so that both sides of a wall pair carry a reconstruction; up to about 20 % of a step in 3-D, where the ghost band is half the cloud), then flux pass (interior particles; on a domain with [moving pieces](@ref "Moving Boundaries") the moving-grid path runs with grid velocity zero, the pieces' ghosts are placed at every stage time and the cloud is swept after the step), giving $K_{E,k}$ and, on a moving grid, the grid velocities $K_{X,k}$.
@@ -104,7 +104,27 @@ geometry and the end of the step are shared. The features of the two pipelines a
 | `evaluate_source(st, U, i, pg, t)` | explicit and implicit | $S(U)$ at particle `i` |
 | `implicit_solve(st, U_in, γ, i, pg, t)` | implicit | Solve $U - \gamma\, S(U) = U_{\text{in}}$, with $\gamma = \Delta t\, a_{kk}$ |
 
-Several implicit sources are applied one after another in `implicit_solve` (a splitting within the stage). If they interact strongly, combine them into one source term.
+### Several implicit sources
+
+Several implicit sources are applied one after another in `implicit_solve` (a splitting within the stage), not solved
+jointly. The consequences were measured with a 1-D transport of 8 velocities, ARS222 and two mean relaxations against
+the same pipeline's run with the one combined source `τ₁τ₂/(τ₁+τ₂)` (`t = 0.2`, error against that run):
+
+| regime | `Δt` | standard stepper: two vs one source | block stepper: two vs one source |
+|:--|:--|:--|:--|
+| `τ = (0.5, 1.0)` | `0.02 → 0.0025` | 2.1e-5 → 3.2e-7, ratios 4.00 (second order) | 3.2e-4 → 3.9e-5, ratios 2.0 (first order) |
+| `τ = (1e-6, 2e-6)` | `0.02 → 0.0025` | 0.34 → 0.14; the state is 0.27 → 0.11 off equilibrium (one source: 9e-7) | 3.9e-6 at every `Δt`; 5e-10 off equilibrium |
+
+- **Standard stepper:** with two or more stiff implicit sources the stiff limit is **not reached** (the stepper is not
+  asymptotic preserving): the state stays 0.27 off equilibrium where one combined source gives 9e-7. In the non-stiff
+  regime it keeps second order.
+- **Block stepper:** the stiff limit is kept, but the splitting is **first order** in the non-stiff regime
+  (see [Source terms in two passes](@ref "Source terms in two passes")).
+- With one source the two pipelines agree to 1e-15 in both regimes.
+
+**Advice:** combine the implicit sources into one source term. Building a stepper with more than one implicit
+source logs a warning once per session (per pipeline). HyperCloud builds one implicit source per run, so only
+sources written against this package directly are affected.
 
 ## Running a simulation
 

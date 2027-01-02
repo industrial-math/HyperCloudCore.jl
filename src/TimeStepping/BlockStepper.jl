@@ -817,6 +817,12 @@ reduction over the blocks at the stage state; implicit ones are solved at stages
 `abs(a_ii) > sqrt(eps(T))` (the reduction with `dt_coeff = Δt a_ii`, then the solve per block, the right-hand side
 `K_I = (U_out − U_in) / (Δt a_ii)`; several implicit terms one after another, as in the standard stepper) and
 evaluated explicitly at the others. Implicit block sources require an IMEX tableau with at least one solve stage.
+
+With several implicit sources the right-hand side of a solved stage is the sum of the sources' increments: the
+stiff limit is kept (two relaxations with `τ = 1e-6, 2e-6` stay within 5e-10 of equilibrium), but the splitting is
+**first order** in the non-stiff regime (error 3.2e-4 → 3.9e-5 for `Δt = 0.02 → 0.0025`, ratio 2, where the one
+combined source `τ₁τ₂/(τ₁+τ₂)` gives second order). Combine interacting sources into one `BlockSourceTerm`;
+building a stepper with more than one implicit source warns once.
 The explicit part of the tableau may be any explicit RK method. The standard stepper can evaluate its point
 sources explicitly in every stage and warns when the tableau has no solve stage.
 
@@ -908,6 +914,7 @@ function BlockTimeStepper(eq::HyperbolicPDE{D, W, T}, sb::StageBuffers{D, W, T},
     explicit_sts = filter(st -> !_is_implicit(st), sources)
     implicit_sts = filter(_is_implicit, sources)
     _implicit_sources_tableau(sb.tableau, !isempty(implicit_sts), :block)     # (refuses a tableau without an implicit diagonal)
+    _warn_several_implicit(length(implicit_sts), :block)
     AT = typeof(parent(sb.rho_n)).name.wrapper
     gw  = Growable{Space{D, T}}(AT)
     gs  = Growable{State{W, T}}(AT)
