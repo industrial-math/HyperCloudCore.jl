@@ -458,6 +458,8 @@ end
 function _parts_flux!(devs::BlockDevices, parts, eq, i, t_i, full, N, faces::WallFaces)
     _check_split_handback_faces(faces)
     length(parts) == 1 && return _parts_flux!(_NoExchange(), parts, eq, i, t_i, full, N, faces)
+    any(pt -> (h = _part_wall_faces(pt).host; h !== nothing && h.trace !== nothing), parts) &&
+        throw(ArgumentError("wall mass tracing requires a single-device block state"))
     _foreach_part(parts) do pt
         ts, pg = pt.ts, pt.pg
         interp = ts.stages.divergence_interpolator

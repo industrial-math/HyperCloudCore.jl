@@ -574,6 +574,11 @@ end
     end
 end
 
+@testset "The wall mass trace refuses hand-back walls" begin
+    s = handback_channel(HandbackGas(Val(9), HANDBACK_NODES))
+    @test_throws "pairwise closure only" wall_mass_trace!(identity, s.w)
+end
+
 include("mirror_handback_regressions.jl")
 include("mirror_handback_open.jl")
 include("mirror_handback_tolerance.jl")

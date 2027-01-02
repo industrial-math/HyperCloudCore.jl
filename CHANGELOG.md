@@ -24,6 +24,16 @@ changelog.
   (MOODu1, τ = 0.05, t = 0.3) the states moved by 3e-8 (RK1) and 6e-10 (RK3). Runs without an explicit block source,
   without conservative walls, without MOOD, IMEX runs without explicit sources, the standard pipeline and
   `:mirror_handback` (which refuses MOOD) are bit for bit unchanged.
+- Add `wall_mass_trace!`, an opt-in host observer of the mass budget of the pairwise conservative-wall closure
+  (`wall_faces` without `:mirror_handback`): one sample per transport evaluation (MOOD retries included) with the
+  per-species stage rates `total = plain + band + emission`, the handover, receiving and clipping parts, receiving-sum,
+  clip, failed-pair and order counters, a cached plain-pair geometry summary, and optional per-tag linear moment rates
+  of the closing slots and their emission (`patch_moments = true`, block pipeline). Disabled by default: no kernel
+  argument or buffer changes and no behaviour change without it. Stages are the tableau rows, also with low storage;
+  explicit block source increments are excluded from MOOD retry budgets. Fixed grid, stationary walls, standard
+  stepper without explicit sources or single-device block stepper; refused with hand-back walls and split block states.
+- Add `unmatched_wall_mirrors(pg, axis; center, atol)`, a host check for interior particles without a reflected
+  partner (fused reflection about nonzero centres, bounded bins for tight tolerances).
 
 ## 0.12.6 (2027-01-01)
 

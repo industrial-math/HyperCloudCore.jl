@@ -218,6 +218,7 @@ mutable struct _WallFacesHost{VI <: AbstractVector{Int}, SF, HS}
     field_setup::SF              # host launch data for the static per-ghost emissions
     checked_conditions::Vector{Pair{Int, AbstractBoundaryCondition}}
     handback_setup::HS
+    trace::Any                   # opt-in stage observer (host only, `wall_mass_trace!`)
 end
 
 """
@@ -271,8 +272,8 @@ end
 end
 
 # The same faces with another slot array and host part. SHARED is false or the selected box face bit mask.
-@inline _wall_with(w::WallFaces{F, SHARED, LOC}, slot, host) where {F, SHARED, LOC} =
-    WallFaces{F, SHARED, LOC}(w.inner, w.closing, w.loctag, w.faces, w.ehalf, w.motion, w.wtag, w.role, w.rev, w.half, w.lhalf, w.loc, slot,
+@inline _wall_with(w::WallFaces{F, SHARED, LOC}, slot, host, rev = w.rev) where {F, SHARED, LOC} =
+    WallFaces{F, SHARED, LOC}(w.inner, w.closing, w.loctag, w.faces, w.ehalf, w.motion, w.wtag, w.role, rev, w.half, w.lhalf, w.loc, slot,
                             w.resid, w.out, w.zz, w.r2, w.mu, w.mtab, w.cap, w.first, w.static_field, host, w.handback)
 
 Adapt.adapt_structure(to, w::WallFaces{F, SHARED, LOC}) where {F, SHARED, LOC} =
@@ -437,7 +438,7 @@ function wall_faces(flux::NumericalFluxFunction, eq, pg::ParticleGrid{D, M, T}; 
                                                Growable{R}(AT), adapt(AT, mtab), T(cap), first_block, field_cache,
                                                _WallFacesHost(tags, moving, -1, -1, WeakRef(nothing), Growable{Int}(AT), 0, 1, -1,
                                                               WeakRef(nothing), Any[], UInt[], 0, nothing, 0, nothing, blocks, field_setup,
-                                                              Pair{Int, AbstractBoundaryCondition}[], handback_setup), handback)
+                                                              Pair{Int, AbstractBoundaryCondition}[], handback_setup, nothing), handback)
     if w.handback === nothing
         _refresh_wall_field!(w, pg, backend)
     else
@@ -1288,6 +1289,7 @@ function _prepare_wall_faces!(w::WallFaces, pg::ParticleGrid, dw, fit = nothing)
     host.weight_owner = WeakRef(dw)
     host.layer = nothing
     host.split = nothing
+    host.trace === nothing || (host.trace.geometry = nothing)
     return nothing
 end
 # The motion of the moving pieces at the time of the pass (the boundary time of the grid: the ghosts were placed there):
@@ -1450,6 +1452,17 @@ end
 # no device kernel compiles)
 @inline _mark_unclosed(z::SVector{L, T}, m::T) where {L, T} = map(x -> ifelse(x > zero(x), x, m), z)
 @inline _hand_over(a::T, z::T, e::T) where {T} = z > zero(T) ? (a / z) * e : z < zero(T) ? a / -z : zero(T)
+# The unbounded return factor, also read by the host mass trace.
+@inline function _wall_unclipped_factor(p, r2, zz, role, indices, ranges)
+    @inbounds begin
+        μ = _safe_ratio.(r2[p], zz[p])
+        for k in ranges[p]
+            q = indices[k]
+            role[q] == 0x02 && (μ += _safe_ratio.(r2[q], zz[q]))
+        end
+        return μ
+    end
+end
 # The factor of a layer particle; `mu` gets what the emission pass has to apply now (the factor minus what the
 # right-hand side holds already: all of it after a full pass and for a particle whose fluxes were recomputed).
 # A partial pass (MOOD lowered orders) changes the residuals next to the particles it recomputes, and through the factors
@@ -1459,12 +1472,8 @@ end
 @inline function _wall_mu_body!(p, mu, applied, r2, zz, role, indices, ranges, cap, dirty, full)
     @inbounds begin
         role[p] == 0x02 || return nothing
-        μ = _safe_ratio.(r2[p], zz[p])
-        for k in ranges[p]
-            q = indices[k]
-            role[q] == 0x02 && (μ += _safe_ratio.(r2[q], zz[q]))
-        end
-        μ = clamp.(μ, -one(cap), cap)                 # (a wall emits no less than nothing)
+        raw = _wall_unclipped_factor(p, r2, zz, role, indices, ranges)
+        μ = clamp.(raw, -one(cap), cap)                 # (a wall emits no less than nothing)
         if full || dirty[p]
             mu[p] = μ
         else
@@ -1572,6 +1581,10 @@ function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y,
     key = w.handback === nothing || stage === nothing ? _wall_key(ts.K_E_stages, K_E) : UInt(stage)
     keq = w.handback === nothing ? eq : w.host.handback_setup.keq
     _wall_capacity!(w.handback, w, interp, keq, nothing, pg, Y, 1, backend)
+    # (the opt-in mass trace of the pairwise closure, `wall_mass_trace!`: host reductions around the emission pass)
+    trace = w.host.trace
+    trace === nothing || isempty(ts.explicit_sources) || throw(ArgumentError("wall mass tracing in the standard stepper requires no explicit sources"))
+    before = trace === nothing ? nothing : _wall_trace_rate(w, eq, pg, K_E, 1)
     _wall_factors!(w, pg, key, ts.work.dirty, full)
     if w.handback === nothing
         _wall_listed_paths(_wall_emit_body!, backend, interp, _wall_layer_list!(w, pg), (eq, K_E, w, interp, pg, Val(:all), zero(State{M, T})), Val(6))
@@ -1579,6 +1592,7 @@ function _wall_closure!(w::WallFaces, ts, eq, pg::ParticleGrid{D, M, T}, K_E, Y,
         foreach_listed(_handback_emit_body!, backend, _wall_layer_list!(w, pg)..., (keq, K_E, _BandFaces(w), pg))
         _check_handback_emission!(w, pg, backend, key, K_E, 1)
     end
+    trace === nothing || _wall_trace_finish!(trace, w, eq, pg, interp, K_E, 1, key, something(stage, key), full, before, Y, nothing)
     return nothing
 end
 # A pass of the wall faces over the listed particles that contracts flux differences with the scheme's slot weights: on a
